@@ -92,14 +92,15 @@ METHOD_TEXT = {
     'atoms -artifacts': 'without every qlet labelled eye, muscle, heart, line noise or channel noise',
     'atoms -brain': 'without the qlets labelled brain (negative control: it should damage the brain signal)',
     'atoms brain only': 'keeps only the qlets labelled brain',
-    'ASR': 'artifact subspace reconstruction, calibrated on the same patient\'s clean windows',
+    'ASR': 'artifact subspace reconstruction (cutoff 20, the default), calibrated on the same patient\'s clean windows',
+    'ASR 5': 'artifact subspace reconstruction on the channels at cutoff 5 (standard deviations of the clean window rms), calibrated on the same patient\'s clean windows: the cutoff that damages the brain signal about as much as ASR atoms 1.5',
     'ICLabel': 'ICA, then components labelled as artifact by ICLabel are removed',
     'ASR atoms 1.5': 'ASR on the qlet gains: per atom, channel components stronger than 1.5 x the patient\'s clean rms are set to zero',
     'ASR atoms 1.5 + atoms -line': 'that ASR, then without the qlets labelled line noise or channel noise',
 }
 
 
-GENERAL = ('backbone64', 'ASR', 'ICLabel', 'ASR atoms 1.5', 'ASR atoms 1.5 + atoms -line')   # shown in every noise column
+GENERAL = ('backbone64', 'ASR', 'ASR 5', 'ICLabel', 'ASR atoms 1.5', 'ASR atoms 1.5 + atoms -line')   # shown in every noise column
 MATCHED = {'eyem': 'atoms -eye', 'eye': 'atoms -eye', 'musc': 'atoms -muscle', 'muscle': 'atoms -muscle', 'elec': 'atoms -artifacts', 'electrode': 'atoms -artifacts', 'line': 'atoms -line'}
 
 

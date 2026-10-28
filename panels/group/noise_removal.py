@@ -29,7 +29,7 @@ HOW = {'TUAR': ("How the artifacts are defined. Artifact windows: 5 s windows of
 MARKERS = ('o', 's', '^', 'D')
 HATCH = ('', '//', '..', 'xx')
 ATOM_ASR = ('ASR atoms 1.5', 'ASR atoms 1.5 + atoms -line')                # from the pretrain panel task_filter_atom_asr (--asr-tag _combo), same patients as task_filter_artifacts
-SHOW = ('backbone64', 'multi-task 0.5', 'multi-task 0.1', 'atoms -eye', 'atoms -muscle', 'atoms -line', 'atoms -artifacts', 'atoms -brain', 'atoms brain only', 'ASR', 'ICLabel', *ATOM_ASR)
+SHOW = ('backbone64', 'multi-task 0.5', 'multi-task 0.1', 'atoms -eye', 'atoms -muscle', 'atoms -line', 'atoms -artifacts', 'atoms -brain', 'atoms brain only', 'ASR', 'ASR 5', 'ICLabel', *ATOM_ASR)
 WHAT = {'eye left': 'frontal 1-10 Hz power', 'muscle left': '30-90 Hz power', 'peak left': 'peak amplitude²', 'pair left': 'peak amplitude² of the annotated bipolar pair', 'mpair left': '30-90 Hz power of the annotated pairs', 'line left': '59-61 Hz power (real line noise)'}
 NAME = {'eyem': 'eye movement', 'musc': 'muscle', 'elec': 'electrode', 'eyem_musc': 'eyem + musc', 'musc_elec': 'musc + elec', None: 'line noise'}
 
@@ -93,11 +93,12 @@ def draw_all(ctx, full):
         except FileNotFoundError:
             continue
         methods, cols, recs = [str(m) for m in z['methods']], drop_pooled_muscle([str(c) for c in z['cols']]), [str(r) for r in z['recipes']]; col = color_of(recs); n = len(recs)
-        mcol = {'backbone64': '#555555', 'ASR': '#1baf7a', 'ICLabel': '#eda100', 'multi-task 0.5': '#eb6834', 'multi-task 0.1': '#b3410f', **{m: c for m, (c, _) in ATOM_COLORS.items()}, 'ASR atoms 1.5': '#e377c2', 'ASR atoms 1.5 + atoms -line': '#d62728'}
+        mcol = {'backbone64': '#555555', 'ASR': '#1baf7a', 'ASR 5': '#1baf7a', 'ICLabel': '#eda100', 'multi-task 0.5': '#eb6834', 'multi-task 0.1': '#b3410f', **{m: c for m, (c, _) in ATOM_COLORS.items()}, 'ASR atoms 1.5': '#e377c2', 'ASR atoms 1.5 + atoms -line': '#d62728'}
         fig, ax = plt.subplots(3, len(cols), figsize=(3.6 * len(cols), 13.5), squeeze=False); w = 0.8 / n
-        shown = methods if full else [m for m in methods if any(m in column_methods(methods, c.split('__')[0]) for c in cols)]
+        keep = lambda ms: ms if full or 'ASR 5' not in methods else [m for m in ms if m != 'ASR']        # ASR at its default cutoff 20 removes almost nothing: the figure compares against cutoff 5
+        shown = methods if full else [m for m in methods if any(m in keep(column_methods(methods, c.split('__')[0])) for c in cols)]
         for j, key in enumerate(cols):
-            k, sc = key.split('__', 1); a = ax[0, j]; ms = methods if full else column_methods(methods, k); ix = [methods.index(m) for m in ms]; x = np.arange(len(ms))
+            k, sc = key.split('__', 1); a = ax[0, j]; ms = methods if full else keep(column_methods(methods, k)); ix = [methods.index(m) for m in ms]; x = np.arange(len(ms))
             for i, r in enumerate(recs):                                      # row 1: removal against damage, one marker shape per recipe, one colour per method
                 mk = MARKERS[i % len(MARKERS)]
                 for m in ms:
