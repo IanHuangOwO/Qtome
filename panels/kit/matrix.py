@@ -4,7 +4,7 @@ import numpy as np
 
 
 def annotated_matrix(ax, mean, std, row_labels, col_labels, vmin, vmax, cmap, title=None, fontsize=7, outline_diag=False):
-    """mean, std [R, C] (NaN cells stay blank). Every cell reads 'mean' over '±std'; the text turns white on dark cells."""
+    """mean, std [R, C] (NaN cells stay blank; std None: no ±). Every cell reads 'mean' over '±std'; the text turns white on dark cells."""
     im = ax.imshow(np.ma.masked_invalid(mean), vmin=vmin, vmax=vmax, cmap=cmap, aspect='equal')
     ax.set_xticks(range(len(col_labels)), col_labels, rotation=45, ha='right', fontsize=fontsize)
     ax.set_yticks(range(len(row_labels)), row_labels, fontsize=fontsize)
@@ -13,7 +13,7 @@ def annotated_matrix(ax, mean, std, row_labels, col_labels, vmin, vmax, cmap, ti
         for j in range(mean.shape[1]):
             if np.isfinite(mean[i, j]):
                 dark = abs(mean[i, j] - mid) > 0.35 * (vmax - vmin) if cmap in ('RdBu_r', 'RdBu') else (mean[i, j] - vmin) > 0.6 * (vmax - vmin)
-                ax.text(j, i, f'{mean[i, j]:.2f}\n±{std[i, j]:.2f}', ha='center', va='center', fontsize=fontsize - 1,
+                ax.text(j, i, f'{mean[i, j]:.2f}' + ('' if std is None else f'\n±{std[i, j]:.2f}'), ha='center', va='center', fontsize=fontsize - 1,
                         color='white' if dark else 'black')
     if outline_diag:                                  # the diagonal is a reference (same task), not a pair of tasks
         for i in range(min(mean.shape)):

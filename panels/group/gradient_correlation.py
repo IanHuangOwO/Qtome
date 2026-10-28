@@ -32,12 +32,28 @@ def cross_task_cosine(ce):
     return mean, std
 
 
+def shuffle_null(ce, draws=100, seed=0):
+    """-> [task, task, group]: the same batch-mean cosine for two random halves of the pooled gradients of a task pair (gp.pooled_halves), mean over
+    the probe repeats and draws (symmetric; the diagonal is NaN): what the group's own shared direction gives without any task label."""
+    T, R, K, G, _ = ce.shape; rng = np.random.default_rng(seed)
+    out = np.full((T, T, G), np.nan)
+    for a in range(T):
+        for b in range(a + 1, T):
+            v = []
+            for r in range(R):
+                for _ in range(draws):
+                    x, y = gp.pooled_halves(ce, a, b, r, rng)
+                    v.append(np.einsum('kgd,kgd->gk', x, y).mean(-1))
+            out[a, b] = out[b, a] = np.nanmean(v, 0)
+    return out
+
+
 def compute(ctx):
     for g in ctx.groups:
         z = gp.gradients(ctx, g)
         mean, std = cross_task_cosine(z['ce'])
         save_npz(own_numbers(ctx, g, 'gradient_correlation.npz'), mean=mean, std=std, tasks=z['tasks'], groups=z['groups'],
-                 floor=np.array(1 / np.sqrt(z['ce'].shape[-1])))
+                 floor=np.array(1 / np.sqrt(z['ce'].shape[-1])), null=shuffle_null(z['ce']))
 
 
 def draw(ctx):
@@ -54,3 +70,10 @@ def draw(ctx):
                    note='How to read: the cosine says how much two tasks push a parameter group the same way (1 = the same direction, 0 = unrelated, -1 = opposite).\n'
                         'Single-batch gradients are noisy, so even one task against itself (outlined diagonal) agrees only weakly: judge a cell against the diagonal and the dashed floor, not against 1.')
         print(f'  -> {out}')
+        if 'null' in z:
+            out2 = own_figure(ctx, g, 'gradient_correlation_calibrated.png'); off = ~np.eye(len(tasks), dtype=bool)
+            matrix_row(out2, [z['null'][..., i] for i in range(len(groups))], [None] * len(groups), groups,
+                       tasks, tasks, -lim, lim, 'RdBu_r', f'{g}: the null of the cross-task gradient correlation: random halves of the pooled gradients of each task pair (no task label)\n'
+                       'compare with gradient_correlation.png: a cross-task cosine is task structure only where it is clearly above this', 'cosine', outline_diag=True,
+                       note='observed minus null, mean over task pairs: ' + ', '.join(f'{groups[i]} {np.nanmean(z["mean"][..., i][off] - z["null"][..., i][off]):+.3f}' for i in range(len(groups))))
+            print(f'  -> {out2}')

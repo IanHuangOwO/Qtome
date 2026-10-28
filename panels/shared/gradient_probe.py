@@ -244,3 +244,12 @@ def _selfcheck(bb='qlet_smoke', head='allatom', cell='BNCI2014001_impute64_loso_
     sk = {g: CountSketch(sum(p.numel() for n, p in params if group_of(n) == g), 64, 0, 'cuda') for g in GROUPS}
     assert torch.isfinite(sketched_gradient(task.ce_loss(b), params, sk)).all(), 'ce gradient: a group has none'
     assert torch.isfinite(sketched_gradient(task.rec_loss(b), params, sk)).all(), 'rec gradient: a group has none'
+
+
+def pooled_halves(ce, a, b, r, rng):
+    """The null of the cross-task panels: the 2K gradient rows of tasks a and b (probe repeat r, [2K, group, dim]) shuffled and cut into two pseudo-tasks
+    of K rows. It keeps what the groups' gradients share (a common direction, few effective dimensions) and removes only the task label, so a
+    cross-task value no larger than the one of two such halves shows no task structure."""
+    x = np.concatenate([ce[a, r], ce[b, r]])
+    p = rng.permutation(len(x)); K = ce.shape[2]
+    return x[p[:K]], x[p[K:]]

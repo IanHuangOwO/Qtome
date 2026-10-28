@@ -27,12 +27,29 @@ def alignment(ce, rec):
     return np.nanmean(c, 1), np.nanstd(c, 1), np.nanmean(conflict, 1), np.nanstd(conflict, 1)
 
 
+def permutation_null(ce, rec, draws=200, seed=0):
+    """Pair each reconstruction gradient with the classification gradient of a DIFFERENT batch of the same task and repeat (random permutations
+    without a fixed batch): the cosine this gives is what the group's own gradient structure produces without the same-trials pairing.
+    -> (lo, hi: 2.5th / 97.5th percentile of the null of the seed-mean cosine, mean null conflict share), each [task, group]."""
+    T, R, K, G, _ = ce.shape; rng = np.random.default_rng(seed)
+    cos, conf = [], []
+    for _ in range(draws):
+        p = rng.permutation(K)
+        while (p == np.arange(K)).any():
+            p = rng.permutation(K)
+        c = np.einsum('trkgd,trkgd->trkg', rec, ce[:, :, p])                  # [task, seed, batch, group]
+        cos.append(np.nanmean(np.nanmean(c, 2), 1)); conf.append(np.nanmean(np.nanmean(np.where(np.isnan(c), np.nan, c < 0), 2), 1))
+    cos = np.stack(cos)
+    return np.nanpercentile(cos, 2.5, 0), np.nanpercentile(cos, 97.5, 0), np.nanmean(conf, 0)
+
+
 def compute(ctx):
     for g in ctx.groups:
         z = gp.gradients(ctx, g)
         cm, cs, pm, ps = alignment(z['ce'], z['rec'])
+        lo, hi, nconf = permutation_null(z['ce'], z['rec'])
         save_npz(own_numbers(ctx, g, 'pretrain_alignment.npz'), cos_mean=cm, cos_std=cs, conflict_mean=pm, conflict_std=ps,
-                 tasks=z['tasks'], groups=z['groups'], floor=np.array(1 / np.sqrt(z['ce'].shape[-1])))
+                 tasks=z['tasks'], groups=z['groups'], floor=np.array(1 / np.sqrt(z['ce'].shape[-1])), null_lo=lo, null_hi=hi, null_conflict=nconf)
 
 
 def draw(ctx):
@@ -54,3 +71,14 @@ def draw(ctx):
         fig.savefig(out, dpi=130, bbox_inches='tight')
         plt.close(fig)
         print(f'  -> {out}')
+        if 'null_lo' in z:
+            fig, (a1, a2) = plt.subplots(1, 2, figsize=(2.0 * len(groups) + 3, 0.5 * len(tasks) + 3.4))
+            half = np.maximum(z['null_hi'], -z['null_lo']); outside = (z['cos_mean'] > z['null_hi']) | (z['cos_mean'] < z['null_lo'])
+            im1 = annotated_matrix(a1, z['cos_mean'], z['cos_std'], tasks, groups, -lim, lim, 'RdBu_r', 'observed cosine (outlined: outside the null)')
+            for (i, j) in zip(*np.nonzero(outside)):
+                a1.add_patch(plt.Rectangle((j - 0.5, i - 0.5), 1, 1, fill=False, ec='k', lw=2))
+            im2 = annotated_matrix(a2, half, None, tasks, groups, 0.0, lim, 'YlGnBu', 'null: 95% half-width of the cosine with unpaired batches')
+            fig.colorbar(im1, ax=a1, fraction=0.04); fig.colorbar(im2, ax=a2, fraction=0.04)
+            fig.suptitle(f'{g}: reconstruction vs classification gradients, against batches paired by chance (outlined = observed seed-mean outside the null)', fontweight='bold')
+            out2 = own_figure(ctx, g, 'pretrain_alignment_calibrated.png'); fig.savefig(out2, dpi=130, bbox_inches='tight'); plt.close(fig)
+            print(f'  -> {out2}; outside the null: {int(outside.sum())} of {outside.size} cells')
