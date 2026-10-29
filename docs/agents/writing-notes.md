@@ -35,3 +35,15 @@ related: ["[[other-note]]"]
 Start from `docs/_templates/`, save the note in the folder of its type (Obsidian's Templates plugin reads that folder). After adding or closing a note run
 `python -m tools.misc.doc_index` to rebuild `docs/Home.md`. In text, name another note as `[[note]]` or `[[note|label]]`; name a
 file as a plain path. Outside `docs/` (code comments, CLAUDE.md) write the path, `docs/notes/<note>.md`.
+
+## Figures that were deleted
+
+`docs/figures/` is regenerable and not backed up. Removed on 2026-10-29 to save about 230 MB: the per-epoch reconstruction snapshots
+(`figures/runs/<backbone>/pretrain/recon/`, redraw with `python analyze.py pretrain --run <backbone> --panel snapshot`) and the per-fold finetune
+training dashboards (`*fold*_training_dashboard.png`, redraw with `--panel training_dashboard` on the finetune stage). A report that needs a figure
+to outlive its run copies it into `docs/files/<report>/`.
+
+## Vault backup
+
+`docs/` is its own git repository (separate from the main repo, which tracks only `docs/agents/`). It tracks the notes, templates, scripts and small
+tables; `figures/`, PDFs, `*.pt`, `*.npz` and `agents/` are ignored. Commit it at each topic change with the report; push only to a remote the user names.

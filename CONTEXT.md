@@ -2,8 +2,8 @@
 
 An EEG foundation model: **Qlet** (called Qtome before 2026-10-27, MeSAE before 2026-10-06) turns multi-channel EEG into per-patch sparse qlet codes, pretrained by
 masked reconstruction, then read by a small head on a frozen backbone. The retired MeFSQ model (discrete
-FSQ codes; terms Expert, Code, Codebook, Expert View, pre-/post-VQ feature) is documented in
-`docs/notes/decisions/0001-moe-style-quantization.md`, `0002`, `0013` -- only relevant when reading those.
+FSQ codes; terms Expert, Code, Codebook, Expert View, pre-/post-VQ feature) is gone from the
+code and its decision notes were removed; `docs/notes/decisions/0013-fuse-tokenizer-and-pretrain-into-one-run.md` records the switch.
 
 ## Data
 
@@ -73,7 +73,7 @@ spatial bias, on or off together (`spatial_embedding`).
 
 **Tokenizer phase**: epochs 1..`tokenizer_epochs`: every block runs with temporal attention only (no
 spatial attention, no coordinate embedding), unmasked, so the AtomBank learns from single-channel content
-(docs/notes/decisions/0003-qtome-two-stage-masked-training.md, 0013).
+(docs/notes/decisions/0013-fuse-tokenizer-and-pretrain-into-one-run.md).
 
 **Masked phase**: the rest of the same run: spatial attention and the coordinate embedding on, masked
 reconstruction with the mask curriculum counted from here. qlets stay trainable unless `freeze_atoms`.

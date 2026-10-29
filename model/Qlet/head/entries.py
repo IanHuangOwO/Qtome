@@ -40,6 +40,27 @@ class AtomPowerEntry(_Entry):
         return torch.log(self.time(a.pow(2) + b.pow(2)) + 1e-12).flatten(1)
 
 
+class AtomPowerSmoothEntry(AtomPowerEntry):
+    """atom_power for a fixed-phase bank (b = 0): a^2 swings between 0 and the full amplitude as the phase moves through
+    a patch, so before the log it is (1) mixed across qlets by a learned non-negative matrix (columns sum to 1, init near
+    identity: neighbouring-frequency qlets pool, like the quadrature partner a free bank has) and (2) averaged over the
+    patch and its two neighbours (patches overlap by half). Same width as atom_power."""
+    def __init__(self, e):
+        super().__init__(e)
+        S = e['num_atoms']
+        self.mix = nn.Parameter(-4.0 + 8.0 * torch.eye(S))
+
+    def forward(self, a, b):
+        a, b = _window(self.e, a, b)
+        B, N, K, S = a.shape
+        w = torch.nn.functional.softplus(self.mix); w = w / w.sum(0, keepdim=True)
+        p = torch.einsum('bnks,st->bnkt', a.pow(2) + b.pow(2), w)
+        p = p.permute(0, 2, 3, 1).reshape(B * K * S, 1, N)                       # patch axis last; B, K, S are adjacent
+        p = torch.nn.functional.avg_pool1d(p, 3, 1, padding=1, count_include_pad=False)
+        p = p.reshape(B, K, S, N).permute(0, 3, 1, 2)
+        return torch.log(self.time(p) + 1e-12).flatten(1)
+
+
 class RawBandEntry(_Entry):
     """FFT band power (BANDS) of the mixed raw patches."""
     source = 'raw'
@@ -120,6 +141,17 @@ class SignedABEntry(_Entry):
         return torch.cat([torch.einsum('rn,bnkm->bkmr', self.q, self.atom(t)) for t in (a, b)], dim=1).flatten(1)
 
 
+class SignedAEntry(SignedABEntry):
+    """signed_ab on a alone, for a fixed-phase bank (b = 0): the same factored pipeline without the zero b half.
+    -> [B, K * atom_rank * time_rank]."""
+    @staticmethod
+    def dim(e, K):
+        return K * int(e['atom_rank']) * int(e['time_rank'])
+
+    def forward(self, a, b):
+        return torch.einsum('rn,bnkm->bkmr', self.q, self.atom(a)).flatten(1)
+
+
 def _latent_proj(e, m):
     """z's D -> m projection. latent_proj 'learned': trained with the head. 'pca': frozen here, set
     by train_finetune.py's run_one to the top-m principal axes of the run's TRAINING-trial z
@@ -153,7 +185,7 @@ class LatentSignedEntry(_Entry):
         return torch.einsum('rn,bnkm->bkmr', self.q, self.proj(z)).flatten(1)
 
 
-ENTRY_TYPES = {'atom_power': AtomPowerEntry, 'signed_ab': SignedABEntry, 'latent_signed': LatentSignedEntry,
+ENTRY_TYPES = {'atom_power': AtomPowerEntry, 'atom_power_smooth': AtomPowerSmoothEntry, 'signed_ab': SignedABEntry, 'signed_a': SignedAEntry, 'latent_signed': LatentSignedEntry,
                'raw_band': RawBandEntry, 'raw_signal': RawSignalEntry}
 
 
