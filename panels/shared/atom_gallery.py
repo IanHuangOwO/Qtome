@@ -28,7 +28,7 @@ def _log_signed(x):
 
 def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_recon,
                         psd_ch_x, psd_x, freqs, importance, cmap='YlOrRd',
-                        phase_ch_x=None, waveforms=None,
+                        phase_ch_x=None, waveforms=None, wave_info=None,
                         subject_id=None, trial_idx=None, epoch_tag='',
                         unit_label='Atom', n_per_row=5):
     """
@@ -51,6 +51,8 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
     psd_ch_x: [C, Q]. psd_x: [Q, C, F]. phase_ch_x: [C, Q] radians or None (Raw/Recon
     header cells never show phase — there's no atom/quadrature structure to a raw
     signal — and passing None here entirely skips the phase row for qlet cells too).
+    wave_info: source bank only (no phase): dict(freqs, spectra [Q, F], bands [nb] names, edges [nb, 2], band_values [Q, nb]): the phase cell of each block becomes the line plot
+    of the slot's wave spectrum (dB, bands shaded) and a row of bars (the error increase when the slot is removed, per band, % of the band's power) is added above the waveform.
     importance: [Q], qlet q = column q. All topo/PSD cells are log1p-scaled (see _log_pow), same reasoning as
     plot_atom_by_patch.
 
@@ -75,8 +77,10 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
     psd_h, phase_h = 1.4, 1.3
     wave_h = 0.8   # waveform row height (only present when waveforms given)
     has_wave = waveforms is not None
-    rows_per_block = 2 + (1 if has_wave else 0)
-    block_h = psd_h + phase_h + (wave_h if has_wave else 0)
+    has_band = wave_info is not None
+    band_h = 0.9
+    rows_per_block = 2 + (1 if has_band else 0) + (1 if has_wave else 0)
+    block_h = psd_h + phase_h + (band_h if has_band else 0) + (wave_h if has_wave else 0)
     n_per_row = max(2, n_per_row)  # header needs 2 blocks (Raw, Full Recon) side by side
     n_atom_rows = math.ceil(Q / n_per_row) if Q else 0
     n_cols = n_per_row * 2
@@ -85,7 +89,7 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
     suptitle_in, margin_in = 1.6, 0.15
     fig_w = (topo_w + right_w) * n_per_row + bar_w
     fig_h = (psd_h + phase_h) + block_h * n_atom_rows + suptitle_in + margin_in
-    block_ratios = [psd_h, phase_h] + ([wave_h] if has_wave else [])
+    block_ratios = [psd_h, phase_h] + ([band_h] if has_band else []) + ([wave_h] if has_wave else [])
     fig = plt.figure(figsize=(fig_w, fig_h))
     gs = fig.add_gridspec(total_rows, n_cols + 1,
                            height_ratios=[psd_h, phase_h] + block_ratios * n_atom_rows,
@@ -96,7 +100,9 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
                  f"({unit_label}s sorted by accumulated importance) — "
                  f"Sub {subject_id}, Trial {trial_idx}{epoch_tag}", fontsize=13, fontweight='bold')
 
-    def _cell(topo_row, block_col, power, psd_cf, phase_c, label, color, signed=False):
+    band_colors = plt.get_cmap('tab10')
+
+    def _cell(topo_row, block_col, power, psd_cf, phase_c, label, color, signed=False, q=None):
         # signed: qlet topos are the SIGNED trial-mean per-channel amp (the mixing/
         # topomap column, see extract_atom_gallery) — diverging RdBu_r, symmetric
         # limits, 0 = white, so dipole polarity reads directly (same rationale as
@@ -127,7 +133,15 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
         ax_psd.set_yticks([])
 
         ax_phase = fig.add_subplot(gs[topo_row + 1, right_col])
-        if phase_c is None:
+        if wave_info is not None and q is not None:
+            wf = wave_info['freqs']; sp = 10 * np.log10(wave_info['spectra'][q] + 1e-12)
+            for bi, (lo, hi) in enumerate(wave_info['edges']):
+                ax_phase.axvspan(lo, hi, color=band_colors(bi), alpha=0.18, lw=0)
+            ax_phase.plot(wf, sp, color='black', lw=0.8)
+            ax_phase.set_xlim(0, 100); ax_phase.set_ylim(sp.max() - 50, sp.max() + 3)
+            ax_phase.tick_params(labelsize=5); ax_phase.set_xlabel('Hz', fontsize=6)
+            ax_phase.set_title(f'{label} wave spectrum (dB)', fontsize=8, fontweight='bold', color=color)
+        elif phase_c is None:
             ax_phase.axis('off')
         else:
             # Cyclic colormap (twilight) so a bar's color itself carries the phase,
@@ -173,14 +187,28 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
         ax.set_title(f'{label} Waveform (pinned channel, whole trial)',
                      fontsize=7, fontweight='bold', color=color)
 
+    def _band_cell(row, block_col, q):
+        topo_col = block_col * 2
+        ax = fig.add_subplot(gs[row, topo_col:topo_col + 2])
+        v = wave_info['band_values'][q]
+        ax.bar(range(len(v)), v, color=[band_colors(bi) for bi in range(len(v))])
+        ax.axhline(0, color='gray', lw=0.4)
+        ax.set_xticks(range(len(v)))
+        ax.set_xticklabels([b[:3] for b in wave_info['bands']], fontsize=5)
+        ax.tick_params(axis='y', labelsize=5)
+        ax.set_title('error increase if removed (% of band power)', fontsize=6, color='dimgray')
+
     for i, q in enumerate(order):
         block_row, block_col = divmod(i, n_per_row)
         topo_row = header_rows + block_row * rows_per_block
         color = 'black'
         label = f'{unit_label} {q} ({importance[q]:.3f})'
         phase_c = phase_ch_x[:, q] if phase_ch_x is not None else None
-        _cell(topo_row, block_col, psd_ch_x[:, q], psd_x[q], phase_c, label, color, signed=True)
+        _cell(topo_row, block_col, psd_ch_x[:, q], psd_x[q], phase_c, label, color, signed=True, q=q)
         next_row = topo_row + 2
+        if has_band:
+            _band_cell(next_row, block_col, q)
+            next_row += 1
         if has_wave:
             _waveform_cell(next_row, block_col, waveforms[q], color, label)
 
@@ -192,6 +220,9 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
         fig.add_subplot(gs[topo_row, right_col]).axis('off')
         fig.add_subplot(gs[topo_row + 1, right_col]).axis('off')
         next_row = topo_row + 2
+        if has_band:
+            fig.add_subplot(gs[next_row, topo_col:topo_col + 2]).axis('off')
+            next_row += 1
         if has_wave:
             fig.add_subplot(gs[next_row, topo_col:topo_col + 2]).axis('off')
 

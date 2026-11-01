@@ -34,6 +34,11 @@ class PatchGridResult:
     freqs: np.ndarray
 
 
+def _decode(model, out):
+    """Every slot's unsummed content [G, C, S, L]: the qlet bank re-expands its (a, b) over its fixed templates; the source bank needs the patch's waves too."""
+    return model.atoms.decode(out.amp, out.waves) if hasattr(out, 'waves') else model.atoms.decode(out.amp)
+
+
 def _demean_hann_rfft(x: torch.Tensor, n_fft: int) -> torch.Tensor:
     """Demean + Hann-taper x along its last dim, THEN zero-pad to n_fft and rfft.
     Every PSD in this file is built from a single short patch_len window, far too short to resolve
@@ -68,7 +73,7 @@ def _atom_summary(model, x, coords, time_idx=None, valid_channels=None):
     average: a source arriving at random phase per patch partially cancels."""
     out = model.encode_atoms(x, coords, time_idx=time_idx, valid_channels=valid_channels)
     importance = out.h.sum(dim=0).cpu().numpy()                           # [S]
-    fp = model.atoms.decode(out.amp).mean(dim=0).transpose(0, 1)         # [S, C, L]
+    fp = _decode(model, out).mean(dim=0).transpose(0, 1)         # [S, C, L]
     ab = out.amp.mean(dim=0).transpose(0, 1)                              # [S, C, 2]
     return importance, fp, _signed_topo(ab), torch.atan2(ab[..., 1], ab[..., 0]), out
 
@@ -94,7 +99,7 @@ def extract_atom_gallery(model, x: torch.Tensor, coords: torch.Tensor,
     freqs = np.fft.rfftfreq(n_fft, d=(1.0 / fs) if fs else 1.0)
 
     # --- whole-trial waveform per qlet ---
-    D, H = model.atoms.templates()                                       # [S, L]
+    D, H = model.atoms.templates()                                       # [S, L] (the source bank's mean waves: not used for its waveforms)
     N = out.amp.shape[0]
     stride = getattr(model, 'patch_stride', None) or L
     T = (N - 1) * stride + L
@@ -103,7 +108,10 @@ def extract_atom_gallery(model, x: torch.Tensor, coords: torch.Tensor,
     waveforms = []
     for s in range(S):
         c = int(energy[:, s].argmax())    # ONE pinned channel for the whole waveform
-        seg = (out.amp[:, c, s, 0, None] * D[s] + out.amp[:, c, s, 1, None] * H[s]).cpu().numpy()   # [N, L]
+        if hasattr(out, 'waves'):                                          # source bank: the patch's own wave, amplitude only
+            seg = (out.amp[:, c, s, 0, None] * out.waves[:, s]).cpu().numpy()
+        else:
+            seg = (out.amp[:, c, s, 0, None] * D[s] + out.amp[:, c, s, 1, None] * H[s]).cpu().numpy()   # [N, L]
         acc, wsum = np.zeros(T, dtype=np.float32), np.zeros(T, dtype=np.float32)
         for n in range(N):
             acc[n * stride:n * stride + L] += seg[n]
@@ -122,7 +130,7 @@ def extract_atom_psd_by_patch(model, x: torch.Tensor, coords: torch.Tensor,
     """Every patch_stride-th patch of one trial (B=1): each qlet's signed topography, strength h and
     decoded-content spectrum at that patch, plus the patch's raw and full-reconstruction spectra."""
     out = model.encode_atoms(x, coords, time_idx=time_idx, valid_channels=valid_channels)
-    contribution = model.atoms.decode(out.amp)                           # [N, C, S, L]
+    contribution = _decode(model, out)                                   # [N, C, S, L]
     N, _, _, L = contribution.shape
     sel = list(range(0, N, patch_stride))
     n_fft = _n_fft(L, fs, freq_resolution)
@@ -142,3 +150,36 @@ def extract_atom_psd_by_patch(model, x: torch.Tensor, coords: torch.Tensor,
         raw_topo=raw.norm(dim=-1).cpu().numpy(), raw_psd=spectrum(raw),
         freqs=np.fft.rfftfreq(n_fft, d=(1.0 / fs) if fs else 1.0),
     )
+
+
+SOURCE_BANDS = (('delta', 0.5, 4), ('theta', 4, 8), ('alpha', 8, 13), ('beta', 13, 30), ('gamma', 30, 45), ('line', 47, 53), ('high', 53, 90))
+
+
+@torch.no_grad()
+def extract_source_info(model, x, coords, time_idx=None, valid_channels=None, fs=None, freq_resolution=None):
+    """Source bank only, one trial (B=1): the numbers the gallery adds to each slot (docs/notes/cards/2026-11-01-m100-anatomy.md): freqs [F], spec [S, F] power spectrum of the slot's
+    trial-mean wave, removal [S, nb] the increase of the reconstruction error power in each band when the slot's contribution is removed (2<e, c> + |c|^2 summed over the trial,
+    as a percentage of the band's target power), names / edges of the bands. Returns None for the qlet bank."""
+    if not hasattr(model.atoms, 'waves') or not hasattr(model.atoms, 'coef0'):
+        return None
+    out = model.encode_atoms(x, coords, time_idx=time_idx, valid_channels=valid_channels)
+    N, C, S, L = out.amp.shape[0], out.amp.shape[1], out.amp.shape[2], out.waves.shape[-1]
+    n_fft = _n_fft(L, fs, freq_resolution)
+    freqs = np.fft.rfftfreq(n_fft, d=(1.0 / fs) if fs else 1.0)
+    mean_w = torch.nn.functional.normalize(out.waves.mean(0), dim=-1)                   # [S, L]
+    f = _demean_hann_rfft(mean_w, n_fft)
+    spec = (f.real.pow(2) + f.imag.pow(2)).cpu().numpy()
+    xg = x[0].permute(1, 0, 2)                                                          # [N, C, L]
+    vc = valid_channels[0].bool() if valid_channels is not None else torch.ones(C, dtype=torch.bool, device=x.device)
+    ok = ((xg.abs().amax((1, 2)) > 0)[:, None] & vc[None])[..., None].float()           # real patch, real channel
+    e = (xg - out.recon) * ok
+    c = _decode(model, out) * ok[:, :, None]                                             # [N, C, S, L]
+    Fe, Fc, Fx = torch.fft.rfft(e, dim=-1), torch.fft.rfft(c, dim=-1), torch.fft.rfft(xg * ok, dim=-1)
+    d = 2 * (Fe[:, :, None].conj() * Fc).real + Fc.abs().pow(2)                         # [N, C, S, F']
+    fb = np.fft.rfftfreq(L, d=(1.0 / fs) if fs else 1.0)
+    rem = []
+    for _, lo, hi in SOURCE_BANDS:
+        sel = torch.as_tensor((fb >= lo) & (fb < hi), device=x.device)
+        rem.append((d[..., sel].sum((0, 1, 3)) / Fx.abs().pow(2)[..., sel].sum().clamp_min(1e-12) * 100).cpu().numpy())
+    return dict(src_freqs=freqs, src_spec=spec, src_removal=np.stack(rem, 1), src_bands=np.array([b[0] for b in SOURCE_BANDS]),
+                src_edges=np.array([[b[1], b[2]] for b in SOURCE_BANDS], dtype=float))

@@ -18,7 +18,7 @@ from model.Qlet.plugin import QletTrainer
 from panels.kit.timeseries import visualize_reconstruction
 from panels.kit.topomap import project_coords_2d
 from panels.shared.atom_gallery import plot_atom_gallery
-from panels.shared.atom_readout import extract_atom_gallery
+from panels.shared.atom_readout import extract_atom_gallery, extract_source_info
 
 
 @dataclass
@@ -247,6 +247,9 @@ def snapshot_numbers(bundle, config):
          'gal_phase': phase_topo, 'gal_waveforms': np.stack(waveforms),
          'meta': np.array(json.dumps({k: getattr(bundle, k) for k in _META})),
          'cfg': np.array(json.dumps({'preprocess_params': pp, 'training_params': {'visualize_params': viz}}))}
+    src = extract_source_info(bundle.psd_model, bundle.x_in, bundle.c_in, time_idx=bundle.t_in, valid_channels=bundle.vc_in, fs=fs, freq_resolution=fft_resolution)
+    if src is not None:                                              # source bank: the slot spectra and band contributions of the gallery
+        z.update(src)
     if bundle.mask_np is not None:
         z['mask_np'] = bundle.mask_np
     return z
@@ -333,6 +336,10 @@ def draw_gallery(bundle, config, out_dir, cmap='YlOrRd'):
     gal_importance, psd_ch_x_g, psd_x_g, gal_freqs, phase_ch_x_g = (z['gal_importance'], z['gal_topo'], z['gal_psd'],
                                                                     z['gal_freqs'], z['gal_phase'])
     waveforms_g = list(z['gal_waveforms'])
+    wave_info = None
+    if 'src_spec' in z:                                              # source bank: no phase (real amplitudes); the slot's wave spectrum and band contributions instead
+        wave_info = dict(freqs=z['src_freqs'], spectra=z['src_spec'], bands=[str(b) for b in z['src_bands']], edges=z['src_edges'], band_values=z['src_removal'])
+        phase_ch_x_g = None
 
     if psd_l_freq is not None and psd_h_freq is not None:
         band = (gal_freqs >= psd_l_freq) & (gal_freqs <= psd_h_freq)
@@ -345,8 +352,8 @@ def draw_gallery(bundle, config, out_dir, cmap='YlOrRd'):
     plot_atom_gallery(
         out_path, pos2d, raw_power, recon_power, psd_raw, psd_recon,
         psd_ch_x_g, psd_x_g, gal_freqs, gal_importance, cmap=cmap,
-        phase_ch_x=phase_ch_x_g, waveforms=waveforms_g,
+        phase_ch_x=phase_ch_x_g, waveforms=waveforms_g, wave_info=wave_info,
         subject_id=bundle.subject_id, trial_idx=bundle.trial_idx, epoch_tag=tagged_epoch_tag,
-        unit_label='Atom',
+        unit_label='Slot' if wave_info is not None else 'Atom',
     )
     print(f"  [snapshot] -> {out_path}")

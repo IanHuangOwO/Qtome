@@ -56,6 +56,10 @@ class SourceBank(nn.Module):
         w = F.normalize(self.coef0 @ self.B, dim=-1)
         return w, torch.zeros_like(w)
 
+    def decode(self, amp, waves):
+        """amp [G, C, K, 2] (b = 0) and the patch's waves [G, K, L] (forward()'s out.waves) -> each slot's contribution [G, C, K, L]; unlike the qlet's templates the waves depend on the patch."""
+        return amp[..., 0, None] * waves[:, None]
+
     @torch.no_grad()
     def dense_amp(self, z, rms=None, valid_channels=None):
         zn = self.input_norm(z); m = self._pool(zn, valid_channels)
