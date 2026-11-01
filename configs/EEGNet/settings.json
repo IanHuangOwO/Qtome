@@ -21,6 +21,7 @@
       "loso": {"band": [0.5, 40.0], "norm": "none", "time_length": 1.0, "_source": "ours, as BNCI2014008"},
       "fewshot": {"band": [0.5, 40.0], "norm": "none", "time_length": 1.0, "class_weights": true, "_source": "ours, as BNCI2014008"}
     },
+    "EEGMAT_workload": {"loso": {"band": [0.5, 40.0], "norm": "none", "time_length": 4.0, "_source": "ours (rest vs arithmetic: theta/alpha power, 4 s windows; Compass publishes no EEGNet setting for it)"}},
     "Nakanishi2015": {
       "loso": {"band": [6.0, 90.0], "norm": "none", "time_length": 4.0, "_source": "ours (SSVEP band, 4 s trials)"},
       "fewshot": {"band": [6.0, 90.0], "norm": "none", "time_length": 4.0, "_source": "ours (SSVEP band, 4 s trials)"}

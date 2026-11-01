@@ -1,0 +1,452 @@
+{
+    "data_metadata": {
+        "dataset_name": "EEGMAT_workload",
+        "dataset_info": {
+            "source_url": "https://physionet.org/content/eegmat/1.0.0/",
+            "file_format": "EDF",
+            "description": "36 subjects, 19ch EEG (10-20 system), resting baseline (_1) and mental-arithmetic task (_2) recordings, serial-subtraction task used to classify workload/performance quality.",
+            "task_type": "mental_workload",
+            "reference": "Zyma I, Tukaev S, Seleznov I, Kiyono K, Popov A, Chernykh M, Shpenkov O (2019). Electroencephalograms during Mental Arithmetic Task Performance. Data 4(1):14. doi:10.3390/data4010014",
+            "notes": "Label 0 = rest (_1), 1 = mental arithmetic (_2); first 60 s of each recording, 4 s windows. Channels A2-A1 and ECG dropped."
+        },
+        "acquisition": {
+            "sample_frequency": 500,
+            "window_size_seconds": 4.0,
+            "num_subjects": 36
+        },
+        "targets": {
+            "count": 2,
+            "type": "mental_workload",
+            "0": {
+                "label": "rest (baseline recording)"
+            },
+            "1": {
+                "label": "mental arithmetic"
+            }
+        },
+        "channels": {
+            "count": 19,
+            "system": "10-20 International System",
+            "1": {
+                "label": "Fp1"
+            },
+            "2": {
+                "label": "Fp2"
+            },
+            "3": {
+                "label": "F3"
+            },
+            "4": {
+                "label": "F4"
+            },
+            "5": {
+                "label": "F7"
+            },
+            "6": {
+                "label": "F8"
+            },
+            "7": {
+                "label": "T3"
+            },
+            "8": {
+                "label": "T4"
+            },
+            "9": {
+                "label": "C3"
+            },
+            "10": {
+                "label": "C4"
+            },
+            "11": {
+                "label": "T5"
+            },
+            "12": {
+                "label": "T6"
+            },
+            "13": {
+                "label": "P3"
+            },
+            "14": {
+                "label": "P4"
+            },
+            "15": {
+                "label": "O1"
+            },
+            "16": {
+                "label": "O2"
+            },
+            "17": {
+                "label": "Fz"
+            },
+            "18": {
+                "label": "Cz"
+            },
+            "19": {
+                "label": "Pz"
+            }
+        },
+        "event_onset_sample_note": "First 60 s of each EDF chopped into fixed non-overlapping windows, no cue/trigger -- no real onset to mark."
+    },
+    "data_structure": {
+        "0": {
+            "files": [
+                "raw/Subject00_1.edf",
+                "raw/Subject00_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "1": {
+            "files": [
+                "raw/Subject01_1.edf",
+                "raw/Subject01_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "2": {
+            "files": [
+                "raw/Subject02_1.edf",
+                "raw/Subject02_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "3": {
+            "files": [
+                "raw/Subject03_1.edf",
+                "raw/Subject03_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "4": {
+            "files": [
+                "raw/Subject04_1.edf",
+                "raw/Subject04_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "5": {
+            "files": [
+                "raw/Subject05_1.edf",
+                "raw/Subject05_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "6": {
+            "files": [
+                "raw/Subject06_1.edf",
+                "raw/Subject06_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "7": {
+            "files": [
+                "raw/Subject07_1.edf",
+                "raw/Subject07_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "8": {
+            "files": [
+                "raw/Subject08_1.edf",
+                "raw/Subject08_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "9": {
+            "files": [
+                "raw/Subject09_1.edf",
+                "raw/Subject09_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "10": {
+            "files": [
+                "raw/Subject10_1.edf",
+                "raw/Subject10_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "11": {
+            "files": [
+                "raw/Subject11_1.edf",
+                "raw/Subject11_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "12": {
+            "files": [
+                "raw/Subject12_1.edf",
+                "raw/Subject12_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "13": {
+            "files": [
+                "raw/Subject13_1.edf",
+                "raw/Subject13_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "14": {
+            "files": [
+                "raw/Subject14_1.edf",
+                "raw/Subject14_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "15": {
+            "files": [
+                "raw/Subject15_1.edf",
+                "raw/Subject15_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "16": {
+            "files": [
+                "raw/Subject16_1.edf",
+                "raw/Subject16_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "17": {
+            "files": [
+                "raw/Subject17_1.edf",
+                "raw/Subject17_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "18": {
+            "files": [
+                "raw/Subject18_1.edf",
+                "raw/Subject18_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "19": {
+            "files": [
+                "raw/Subject19_1.edf",
+                "raw/Subject19_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "20": {
+            "files": [
+                "raw/Subject20_1.edf",
+                "raw/Subject20_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "21": {
+            "files": [
+                "raw/Subject21_1.edf",
+                "raw/Subject21_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "22": {
+            "files": [
+                "raw/Subject22_1.edf",
+                "raw/Subject22_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "23": {
+            "files": [
+                "raw/Subject23_1.edf",
+                "raw/Subject23_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "24": {
+            "files": [
+                "raw/Subject24_1.edf",
+                "raw/Subject24_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "25": {
+            "files": [
+                "raw/Subject25_1.edf",
+                "raw/Subject25_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "26": {
+            "files": [
+                "raw/Subject26_1.edf",
+                "raw/Subject26_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "27": {
+            "files": [
+                "raw/Subject27_1.edf",
+                "raw/Subject27_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "28": {
+            "files": [
+                "raw/Subject28_1.edf",
+                "raw/Subject28_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "29": {
+            "files": [
+                "raw/Subject29_1.edf",
+                "raw/Subject29_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "30": {
+            "files": [
+                "raw/Subject30_1.edf",
+                "raw/Subject30_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "31": {
+            "files": [
+                "raw/Subject31_1.edf",
+                "raw/Subject31_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "32": {
+            "files": [
+                "raw/Subject32_1.edf",
+                "raw/Subject32_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "33": {
+            "files": [
+                "raw/Subject33_1.edf",
+                "raw/Subject33_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "34": {
+            "files": [
+                "raw/Subject34_1.edf",
+                "raw/Subject34_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        },
+        "35": {
+            "files": [
+                "raw/Subject35_1.edf",
+                "raw/Subject35_2.edf"
+            ],
+            "labels": [
+                0,
+                1
+            ]
+        }
+    }
+}

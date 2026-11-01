@@ -11,7 +11,7 @@ Benchmark: B = EEG-FM-Bench (arXiv 2508.17742), C = EEG-FM-Compass (arXiv 2601.1
 Event: where the event (cue / flash / stimulus) sits inside each compiled trial, seconds from the
 trial start -- the line time-axis plots draw. — = no event (windows cut from continuous recordings).
 
-## finetune (24 datasets, 2037.2 h compiled)
+## finetune (24 datasets, 2304.9 h compiled)
 
 | Dataset | Paradigm | Benchmark | Subjects | Ch | Native Hz | Classes | Event | Hours | Status |
 |---|---|---|---|---|---|---|---|---|---|
@@ -22,7 +22,7 @@ trial start -- the line time-axis plots draw. — = no event (windows cut from c
 | BNCI2014009 | P300 speller | C | 10 | 16 | 256 | 2 | 0.2 s | 4.8 | compiled (MOABB) |
 | BNCI2015001 | Motor imagery (hand/feet) | C | 12 | 13 | 512 | 2 | 1 s | 7.8 | compiled (MOABB) |
 | CHB_MIT | Seizure detection (pediatric) | C | 24 | 16 | 256 | 2 | — | 6.1 | compiled |
-| EEGMAT | Mental workload (arithmetic) | B, C | 36 | 19 | 500 | 2 | — | 0.6 | compiled |
+| EEGMAT_workload | Mental workload (rest vs arithmetic, Compass label) | B, C | 36 | 19 | 500 | 2 | — | 1.2 | compiled |
 | Kalunga2016 | SSVEP (4-class incl. rest; DEV) |  | 12 | 8 | 256 | 4 | -2 s | 0.5 | compiled (MOABB) |
 | Lee2019_ERP | P300 speller (continuous) |  | 54 | 62 | 1000 | none | — | 57.9 | compiled (MOABB) |
 | Nakanishi2015 | SSVEP (12-class) | C | 9 | 8 | 256 | 12 | 0 s | 1.8 | compiled (MOABB) |
@@ -34,15 +34,15 @@ trial start -- the line time-axis plots draw. — = no event (windows cut from c
 | SEED_VII | Emotion (7-class) | B |  |  |  |  |  |  | gated, not fetched (2026-09-24) |
 | Siena | Seizure detection (adult) | B | 14 | 29 | 512 | none | — | 140.1 | compiled |
 | Sleep_EDFx | Sleep staging | C | 78 | 2 | 100 | 5 | — | 1628.8 | compiled |
-| TUAB | Abnormal EEG (clinical) | B, C |  |  |  |  |  |  | fetched 2026-10-21, loader scaffolded (was gated, not fetched 2026-09-22) |
-| TUAR | Artifact detection (clinical) |  |  |  |  |  |  |  | no metadata |
-| TUEV | Event classification (clinical) | B |  |  |  |  |  |  | fetched 2026-10-21, loader scaffolded (was gated, not fetched 2026-09-24) |
-| TUSL | Slowing classification (clinical) | B |  |  |  |  |  |  | fetched 2026-10-21, loader scaffolded (was gated, not fetched 2026-09-24) |
+| TUAB | Abnormal EEG (clinical) | B, C | 2329 | 21 | 250 | 2 | — | 149.4 | compiled |
+| TUAR | Artifact detection (clinical) |  | 213 | 21 | 250 | 2 | — | 99.1 | compiled |
+| TUEV | Event classification (clinical) | B | 370 | 21 | 250 | 6 | — | 17.7 | compiled |
+| TUSL | Slowing classification (clinical) | B | 38 | 21 | 250 | 3 | — | 0.8 | compiled |
 | Wang2016_dev | SSVEP (40-class, phase-locked; DEV, raw shared with pretrain Wang2016) |  | 34 | 64 | 250 | 40 | -0.5 s | 9.1 | compiled (MOABB) |
 | Mimul-11 | Motor imagery (upper limb, 3-class) | B |  |  |  |  |  |  | open (GigaDB, Jeong 2020), not fetched |
 | HMC | Sleep staging | B |  |  |  |  |  |  | open (PhysioNet hmc-sleep-staging), not fetched |
 
-## pretrain (48 datasets, 2046.0 h compiled)
+## pretrain (49 datasets, 2457.8 h compiled)
 
 | Dataset | Paradigm | Benchmark | Subjects | Ch | Native Hz | Classes | Event | Hours | Status |
 |---|---|---|---|---|---|---|---|---|---|
@@ -91,13 +91,14 @@ trial start -- the line time-axis plots draw. — = no event (windows cut from c
 | SPIS | Resting state (eyes open/closed) |  | 10 | 64 | 256 | 2 | 0 s | 0.8 | compiled |
 | SRM_RestingState | Resting state |  | 111 | 64 | 1024 | 1 | 0 s | 10.1 | compiled |
 | STEW | Mental workload (multitasking) |  | 48 | 14 | 128 | 2 | — | 4.0 | compiled |
+| TUEG | Clinical resting EEG |  | 1000 | 22 | 250 | none | — | 411.8 | compiled |
 | UCSD_PD | Clinical: Parkinson's (rest) |  | 31 | 32 | 512 | 3 | — | 2.5 | compiled |
 | Wang2016 | SSVEP (40-class) |  | 34 | 64 | 250 | 40 | -0.5 s | 11.3 | compiled (MOABB) |
 | Weibo2014 | Motor imagery (7-class) |  | 10 | 60 | 200 | 7 | 1 s | 12.3 | compiled (MOABB) |
 
 ## pretrain candidates
 
-### Downloaded, not compiled (10 folders in `datas/pretrain/`, not in the corpus)
+### Downloaded, not compiled (9 folders in `datas/pretrain/`, not in the corpus)
 
 | Dataset | Paradigm | Subjects | Ch | Native Hz | Classes | Status | Why not compiled |
 |---|---|---|---|---|---|---|---|
@@ -109,7 +110,6 @@ trial start -- the line time-axis plots draw. — = no event (windows cut from c
 | LEMON | Resting state | 215 | 61 | 2500 | none | not compiled | raw > 100 GB, left out of corpus v2 for disk space (2026-10-05) |
 | Nieuwland2018_N400 | ERP (N400, sentence reading) | 356 | 74 | 500 | none | not compiled | raw > 100 GB, left out of corpus v2 for disk space (2026-10-05) |
 | Stieger2021 | Motor imagery (cursor control) | 62 | 60 | 1000 | 4 | not compiled (MOABB) | raw > 100 GB, left out of corpus v2 for disk space (2026-10-05) |
-| TUEG | Clinical resting EEG | 605 | 22 | 250 | none | not compiled |  |
 | Yang2025 | Motor imagery (multi-day) | 51 | 59 | 1000 | 2 | not compiled (MOABB) | raw > 100 GB, left out of corpus v2 for disk space (2026-10-05) |
 
 ### On hold, not downloaded (TB scale or gated)

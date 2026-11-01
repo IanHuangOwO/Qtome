@@ -51,8 +51,8 @@
       "ERP_Longitudinal": {
         "dataset_path": "datas/pretrain/ERP_Longitudinal"
       },
-      "EEGMAT": {
-        "dataset_path": "datas/finetune/EEGMAT"
+      "EEGMAT_workload": {
+        "dataset_path": "datas/finetune/EEGMAT_workload"
       },
       "BCMI_MusicEmotion": {
         "dataset_path": "datas/pretrain/BCMI_MusicEmotion"

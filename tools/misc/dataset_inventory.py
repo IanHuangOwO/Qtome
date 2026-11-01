@@ -22,7 +22,7 @@ PARADIGM = {
     'BNCI2014001': 'Motor imagery (4-class)', 'BNCI2014004': 'Motor imagery (L/R hand)',
     'BNCI2014008': 'P300 speller (ALS)', 'BNCI2014009': 'P300 speller',
     'BNCI2015001': 'Motor imagery (hand/feet)', 'CHB_MIT': 'Seizure detection (pediatric)',
-    'EEGMAT': 'Mental workload (arithmetic)', 'Nakanishi2015': 'SSVEP (12-class)', 'Kalunga2016': 'SSVEP (4-class incl. rest; DEV)',
+    'EEGMAT_workload': 'Mental workload (rest vs arithmetic, Compass label)', 'Nakanishi2015': 'SSVEP (12-class)', 'Kalunga2016': 'SSVEP (4-class incl. rest; DEV)',
     'Wang2016_dev': 'SSVEP (40-class, phase-locked; DEV, raw shared with pretrain Wang2016)',
     'PhysionetMI': 'Motor imagery (5-class)', 'SEED': 'Emotion (3-class)',
     'SEED_IV': 'Emotion (4-class)', 'SEED_V': 'Emotion (5-class)', 'SEED_VII': 'Emotion (7-class)',
@@ -88,7 +88,7 @@ PARADIGM = {
 # C = EEG-FM-Compass (arXiv 2601.17883). Notes on both: docs/notes/<arXiv id>_*.md (local, git-ignored).
 BENCH = {
     'BNCI2014001': 'B, C', 'BNCI2014004': 'C', 'BNCI2014008': 'C', 'BNCI2014009': 'C',
-    'BNCI2015001': 'C', 'CHB_MIT': 'C', 'EEGMAT': 'B, C', 'Nakanishi2015': 'C', 'PhysionetMI': 'B',
+    'BNCI2015001': 'C', 'CHB_MIT': 'C', 'EEGMAT_workload': 'B, C', 'Nakanishi2015': 'C', 'PhysionetMI': 'B',
     'SEED': 'B, C', 'SEED_V': 'B', 'SEED_VII': 'B', 'SEED_VIG': 'C', 'Siena': 'B',
     'Sleep_EDFx': 'C', 'Things_EEG2': 'B, C', 'TUAB': 'B, C', 'TUEV': 'B', 'TUSL': 'B', 'ADFTD': 'B',
 }
