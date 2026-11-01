@@ -9,7 +9,7 @@ _ENTRY_KEYS = ('time_pool', 'time_rank', 'window', 'spatial_k', 'atom_rank', 'la
 
 _HEAD_DEFAULTS = dict(features=[{'type': 'atom_power'}], spatial_k=8, time_pool='learned', time_rank=2,
                       window=None, atom_rank=4, latent_proj='learned', spatial_per_atom=False, dropout=0.5,
-                      latent_source='output')
+                      latent_source='output', gate=None, drop_atoms=None)
 
 
 def make_head_checkpoint(head, head_cfg, channel_idx, backbone_checkpoint):
@@ -45,6 +45,12 @@ def resolve_head_config(ft_params, **derived):
         bad = set(f) - {'type', *_ENTRY_KEYS}
         if bad:
             raise ValueError(f"features entry {f['type']!r}: unknown keys {sorted(bad)}; valid: {sorted(_ENTRY_KEYS)}")
+    g = cfg.get('gate')
+    if g is not None and not (isinstance(g, dict) and g.get('type') in ('l1', 'l0') and set(g) <= {'type', 'init'}):
+        raise ValueError(f"gate must be null or {{'type': 'l1'|'l0', 'init': <logit>}}, got {g!r}")
+    da = cfg.get('drop_atoms')
+    if da is not None and not (isinstance(da, list) and all(isinstance(i, int) and 0 <= i < cfg.get('num_atoms', 1 << 30) for i in da)):
+        raise ValueError(f"drop_atoms must be null or a list of qlet indices below num_atoms, got {da!r}")
     needs_np = False
     for name in names:
         e = _entry_cfg(cfg, name)

@@ -116,6 +116,8 @@ def run_one(config, run, source, head_cfg, new_head, tag, out_dir, logger, devic
     if tp.get('class_weight') == 'balanced':
         counts = np.bincount(y_all[run['train']], minlength=head_cfg['num_classes']).astype(float)
         cw = torch.tensor(counts.sum() / (len(counts) * np.maximum(counts, 1)), dtype=torch.float32, device=device)
+    l1_cls = float(tp.get('l1_cls', 0.0))
+    gate_lambda = float(tp.get('gate_lambda', 0.0))      # penalty of the head's learned qlet gate (model/Qlet/head/gate.py)
     gen = torch.Generator().manual_seed(seed)
     history = History()
     tail_start, hist, curves = max(0, E - 10), {}, {}
@@ -128,6 +130,10 @@ def run_one(config, run, source, head_cfg, new_head, tag, out_dir, logger, devic
             opt.zero_grad()
             logits = head(x)
             loss = F.cross_entropy(logits, y, weight=cw)
+            if l1_cls:                                                           # sparsity on the readout: the task keeps the features (qlets) it needs
+                loss = loss + l1_cls * head.cls[-1].weight.abs().sum()
+            if gate_lambda and head.gate is not None:
+                loss = loss + gate_lambda * head.gate.penalty()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(head.parameters(), max_norm=1.0)
             opt.step()

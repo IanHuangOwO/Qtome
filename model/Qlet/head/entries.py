@@ -11,6 +11,12 @@ BANDS = ((8.0, 13.0), (13.0, 30.0))   # mu, beta
 
 class _Entry(nn.Module):
     source = 'atom'
+    gates_input = False          # True: the head's qlet gate multiplies this entry's a, b input (its qlet axis is mixed inside); False: it multiplies the entry's output columns that belong to one qlet (qlet_columns)
+
+    @staticmethod
+    def qlet_columns(e, K):
+        """-> LongTensor [dim]: the qlet each output column belongs to, or None when the columns are not per qlet."""
+        return None
 
     def __init__(self, e):
         super().__init__()
@@ -34,6 +40,10 @@ class AtomPowerEntry(_Entry):
     @staticmethod
     def dim(e, K):
         return _pooled_dim(e, K, e['num_atoms'])
+
+    @staticmethod
+    def qlet_columns(e, K):                                      # flatten of [B, (N',) K, S]: the qlet is the fastest axis
+        return torch.arange(_pooled_dim(e, K, e['num_atoms'])) % e['num_atoms']
 
     def forward(self, a, b):
         a, b = _window(self.e, a, b)
@@ -118,6 +128,8 @@ class SignedABEntry(_Entry):
     but ~10^4 weights per class; the factoring is the regularisation. Carries evoked /
     phase-locked content only: induced (random-phase) power averages out, pair it with
     atom_power for that. -> [B, 2 * K * atom_rank * time_rank]."""
+    gates_input = True
+
     def __init__(self, e):
         super().__init__(e)
         M, R, N = int(e['atom_rank']), int(e['time_rank']), e['num_patches']

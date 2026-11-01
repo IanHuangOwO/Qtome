@@ -3,8 +3,9 @@ import torch
 import torch.nn as nn
 
 from model.Qlet.head.pooling import spatial_mix, PerAtomSpatial, FlatTimePool, LearnedTimePool
-from model.Qlet.head.config import feature_names, resolve_head_config, _entry_cfg, needs_atom, needs_raw, _entry_dim, feature_dim
+from model.Qlet.head.config import feature_names, resolve_head_config, _entry_cfg, needs_atom, needs_raw, _entry_dim, feature_dim, spatial_width
 from model.Qlet.head.entries import ENTRY_TYPES
+from model.Qlet.head.gate import QletGate
 
 
 def _selfcheck_head_modules():
@@ -81,6 +82,15 @@ class FeatureHead(nn.Module):
         # BatchNorm stands in for the probe's StandardScaler: log-powers are far from unit scale.
         self.cls = nn.Sequential(nn.BatchNorm1d(n_feat), nn.Dropout(cfg['dropout']),
                                  nn.Linear(n_feat, cfg['num_classes']))
+        # qlet gate (cfg 'gate' learned and/or 'drop_atoms' fixed): off by default, and then no parameter and no code path changes
+        g, drop = cfg.get('gate'), cfg.get('drop_atoms')
+        self.gate = QletGate(cfg['num_atoms'], g['type'] if g else None, g.get('init', 3.0) if g else 3.0, drop or ()) if (g or drop) else None
+        if self.gate is not None:
+            cols = []
+            for name, mod in self.entries.items():
+                c = None if mod.gates_input else type(mod).qlet_columns(_entry_cfg(cfg, name), spatial_width(cfg, name))
+                cols.append(torch.full((_entry_dim(cfg, name),), -1, dtype=torch.long) if c is None else c)
+            self.register_buffer('col_qlet', torch.cat(cols), persistent=False)         # [n_feat]: qlet of each output column, -1 = not per qlet
 
     def forward(self, inp):
         """inp: {'raw': [B, C, N', L] or absent, 'Qlet': [B, N', C, S, 2] or absent}."""
@@ -91,16 +101,26 @@ class FeatureHead(nn.Module):
             amp = inp['atom'].float() if 'atom' in inp else None
             latent = inp['latent'].float() if 'latent' in inp else None                # [B, N', C, D]
             outs = []
+            m = self.gate() if self.gate is not None else None                                   # [S]
             for name, mod in self.entries.items():
                 spatial = self.spatials[name] if name in self.spatials else None
                 if mod.source == 'raw':
                     outs.append(mod(spatial_mix(spatial, raw, 1)))                           # [B, K, N', L]
-                elif mod.source == 'latent':
+                    continue
+                if mod.source == 'latent':
                     outs.append(mod(spatial_mix(spatial, latent, 2)))                        # [B, N', K, D]
-                elif isinstance(spatial, PerAtomSpatial):
-                    outs.append(mod(spatial(amp[..., 0]), spatial(amp[..., 1])))              # each [B, N', K, S]
+                    continue
+                if isinstance(spatial, PerAtomSpatial):
+                    a, b = spatial(amp[..., 0]), spatial(amp[..., 1])                     # each [B, N', K, S]
                 else:
-                    outs.append(mod(spatial_mix(spatial, amp[..., 0], 2),
-                                    spatial_mix(spatial, amp[..., 1], 2)))                  # each [B, N', K, S]
+                    a, b = spatial_mix(spatial, amp[..., 0], 2), spatial_mix(spatial, amp[..., 1], 2)
+                if m is not None and mod.gates_input:                                       # signed entries mix the qlet axis inside: gate their input
+                    a, b = a * m, b * m
+                outs.append(mod(a, b))
             feat = torch.cat(outs, dim=1) if len(outs) > 1 else outs[0]
-        return self.cls(feat)
+        if m is None:
+            return self.cls(feat)
+        # power entries: the gate acts after BatchNorm (BatchNorm would cancel a gain on the log-power), before dropout and the readout
+        h = self.cls[0](feat)
+        h = h * torch.where(self.col_qlet >= 0, m[self.col_qlet.clamp(min=0)], h.new_ones(()))
+        return self.cls[2](self.cls[1](h))
