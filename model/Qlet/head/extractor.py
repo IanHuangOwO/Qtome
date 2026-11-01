@@ -38,7 +38,8 @@ class AtomExtractor(nn.Module):
                                             valid_channels=vmask)                       # [B, C, N, D]
         zg = z.permute(0, 2, 1, 3).reshape(B * N, C, -1)
         rg = rms.permute(0, 2, 1).reshape(B * N, C, 1)
-        amp = self.backbone.atoms.dense_amp(zg, rms=rg)
+        vg = {'valid_channels': vmask[:, None].expand(B, N, C).reshape(B * N, C)} if hasattr(self.backbone.atoms, 'waves') else {}   # source bank pools over real channels only, as in pretraining
+        amp = self.backbone.atoms.dense_amp(zg, rms=rg, **vg)
         amp = amp.reshape(B, N, C, -1, 2).float() * vmask.float()[:, None, :, None, None]
         amp = amp[:, :, self.channel_idx]                                                 # [B, N, Cv, S, 2]
         if return_z:   # z for the latent_* head entries: [B, N, Cv, D]

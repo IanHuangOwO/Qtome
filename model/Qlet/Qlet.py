@@ -4,6 +4,7 @@ import torch
 import torch.nn as nn
 
 from model.Qlet.atom_bank import AtomBank
+from model.Qlet.source_bank import SourceBank, source_kwargs
 from model.Qlet.embeddings import RelativeSpatialBias, SpatialTemporalEmbeddings
 from model.Qlet.encoder import TSAEncoder
 from model.Qlet.head.config import make_head_checkpoint, needs_atom, needs_raw, needs_latent
@@ -71,6 +72,7 @@ class QletPretrain(nn.Module):
         n_shared_ffn_experts=1,
         ffn_top_k=2,
         patch_stride=None,
+        source=None,
     ):
         super().__init__()
         self.patch_len = patch_len
@@ -94,7 +96,8 @@ class QletPretrain(nn.Module):
         # every block's spatial attention (RelativeSpatialBias), on or off together (the ablation).
         self.spatial_bias = RelativeSpatialBias(enc_depth, spatial_heads) if spatial_embedding else None
 
-        self.atoms = AtomBank(embed_dim, patch_len, n_atoms=n_atoms, hidden_width=atom_hidden_width, hidden_layers=atom_hidden_layers)
+        # source: dict -> shared waves x per-channel amplitude (branch source-decomp), else the qlet dictionary
+        self.atoms = SourceBank(embed_dim, patch_len, n_atoms=n_atoms, hidden_width=atom_hidden_width, **source_kwargs(source)) if source else AtomBank(embed_dim, patch_len, n_atoms=n_atoms, hidden_width=atom_hidden_width, hidden_layers=atom_hidden_layers)
         # convenience alias — viz/checker code reads it off the model directly
         self.n_atoms = self.atoms.n_atoms
         self.atoms_frozen = False
