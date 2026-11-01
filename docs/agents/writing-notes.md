@@ -46,4 +46,10 @@ to outlive its run copies it into `docs/files/<report>/`.
 ## Vault backup
 
 `docs/` is its own git repository (separate from the main repo, which tracks only `docs/agents/`). It tracks the notes, templates, scripts and small
-tables; `figures/`, PDFs, `*.pt`, `*.npz` and `agents/` are ignored. Commit it at each topic change with the report; push only to a remote the user names.
+tables; `figures/`, PDFs, `*.pt`, `*.npz` and `agents/` are ignored. Commit it at each topic change with the report; push only to a remote the user names. There is no remote: the off-disk copy is a `git bundle` on the Expansion drive (`.../cnelab_model_trainer/qtome/docs_vault_2026-10-30.bundle`; restore with `git clone <bundle> docs`), written 2026-10-30 when the pre-restructure copy `docs_backup_2026-10-28` was deleted. Write a fresh bundle after big changes (`git bundle create <path> --all`, then `git bundle verify`).
+
+## The paper as markdown
+
+The paper is LaTeX (`docs/paper/main.tex`, `sections/*.tex`). `docs/paper/paper.md` is a generated copy for the vault and for agents: run
+`python docs/paper/make_md.py` after editing the .tex (needs `pandoc` on PATH, or `PANDOC=/path/to/pandoc`; `pip install pypandoc_binary` brings one).
+Never edit `paper.md` by hand. Citations stay `[@key]`, equations `$...$`, figures link to `docs/paper/figures/`.
