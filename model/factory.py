@@ -39,15 +39,19 @@ def build_from_checkpoint(ckpt):
     bc = dict(ckpt['build_config'])
     if bc['model_type'] == 'Qtome':                                    # checkpoints trained before the 2026-10-27 rename
         bc['model_type'] = 'Qlet'
+    sd = ckpt['model_state_dict']
+    if bc['model_type'] == 'Qlet' and ('atoms.coef0' not in sd or any('.norm_time.' in k for k in sd)):
+        raise ValueError("this Qlet backbone has the qlet dictionary (AtomBank) or pre-norms, both removed 2026-11-04: only the SourceBank / no-pre-norm design can be rebuilt "
+                         "(results of the older backbones stay in their output dirs)")
     model = MODEL_REGISTRY[bc['model_type']].build(bc['model_params'], bc['num_channels'])
-    model.load_state_dict(ckpt['model_state_dict'])
+    model.load_state_dict(sd)
     return model
 
 
 def optimizer_param_groups(model, weight_decay):
     """Splits model.parameters() into decay/no-decay groups for AdamW — ndim<=1 params
     (LayerNorm/RMSNorm weights, every bias) get weight_decay=0.0, everything else (linear/
-    conv/embedding matrices, AtomBank's W_down/W_out/u, ...) gets the configured decay.
+    conv/embedding matrices, SourceBank's coef0 / MLPs, ...) gets the configured decay.
     Standard BERT/ViT-style recipe: decaying a norm's gain or a bias toward zero fights the
     norm's job and has no overfitting-prevention upside (biases have no capacity to
     memorize on their own), so excluding them is a strict improvement, not a tunable

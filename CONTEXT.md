@@ -40,20 +40,17 @@ split keeps a person on one side for the whole cohort.
 
 ## Model
 
-**qlet** (quadrature wavelet-like unit; called *Q-atom* before 2026-10-27 and *stamp* before 2026-10-06; `atom` in code identifiers): a learned unit-norm template `D` (50 samples) plus its derived quadrature partner `H` (Hilbert:
-rFFT bins rotated -90 degrees). A qlet contributes `a*D + b*H` to a channel: amplitude `sqrt(a^2+b^2)`,
-phase `atan2(b, a)`, the shape unchanged at any phase.
+**qlet** (called *Q-atom* before 2026-10-27 and *stamp* before 2026-10-06; `atom` in code identifiers): one of K = 24 unit-norm waves of a patch position (a mix of 100 cosine basis functions, per-slot prior + a network of the pooled z), shared by all channels; each channel only scales it by its own amplitude `a`. Until 2026-11-04 a qlet was a learned template `D` plus its Hilbert quadrature partner `H` (`a*D + b*H`, a static dictionary); that bank was removed.
 
-**qlet code**: the `(a, b)` pair per patch, channel and qlet: `[N', C, S, 2]`. `a^2+b^2` is
-phase-invariant power (induced activity, e.g. motor-imagery ERD); signed `(a, b)` keeps phase-locked
-content (evoked responses, P300).
+**qlet code**: the `(a, b)` pair per patch, channel and qlet: `[N', C, S, 2]`, b = 0 since 2026-11-04 (the SourceBank has no phase term). `a^2` is
+power (induced activity, e.g. motor-imagery ERD); signed `a` keeps phase-locked content (evoked responses, P300).
 
-**Static dictionary**: every qlet is active at every patch position, shared by all channels, each channel
+**Every qlet is active** at every patch position, shared by all channels, each channel
 with its own gains -- so a qlet's per-channel gains form a **mixing column** (an ICA-style topography).
 Routed (top-k selected) qlets were removed (docs/notes/decisions/0022-routed-stamps-removed.md; `routed-stamps` branch).
 
-**Sparsity budget**: `2 * n_atoms` free scalars per channel must stay well below
-`patch_len` (50), or the active slots fit any patch and it stops being sparse coding (docs/notes/decisions/0011-matching-pursuit-residual-loss.md).
+**Sparsity budget**: the free scalars per channel (`2 * n_atoms` for the old quadrature qlets, `n_atoms` now) must stay well below
+`patch_len`, or the active slots fit any patch and it stops being sparse coding (docs/notes/decisions/0011-matching-pursuit-residual-loss.md).
 
 **Residual ordering** (`mp_loss`): matching-pursuit grading -- slots ranked by amplitude, each graded against
 the residual the higher ranks leave (detached), so duplicate atoms earn nothing. Only while qlets train.
@@ -62,7 +59,7 @@ the residual the higher ranks leave (detached), so duplicate atoms earn nothing.
 2 between stages and upsampled back through gated skips. The encoder is now one stack at full patch resolution; the
 pooled backbones (up to `qlet_tiny_v4tr2`) can no longer be rebuilt.
 
-**z**: the encoder output before the AtomBank, `[N', C, 100]`. The qlet codes on visible input are close
+**z**: the encoder output before the SourceBank, `[N', C, 100]`. The qlet codes on visible input are close
 to a fixed projection of each patch onto the templates, so a head on qlet codes sees little of the
 encoder's context; `latent_*` head entries read z instead.
 
@@ -72,7 +69,7 @@ spatial bias, on or off together (`spatial_embedding`).
 ## Training
 
 **Tokenizer phase**: epochs 1..`tokenizer_epochs`: every block runs with temporal attention only (no
-spatial attention, no coordinate embedding), unmasked, so the AtomBank learns from single-channel content
+spatial attention, no coordinate embedding), unmasked, so the SourceBank learns from single-channel content
 (docs/notes/decisions/0013-fuse-tokenizer-and-pretrain-into-one-run.md).
 
 **Masked phase**: the rest of the same run: spatial attention and the coordinate embedding on, masked
@@ -105,18 +102,16 @@ subjects. Differences within +-3 points are ties at one pretrain seed.
 
 ## Current Qlet defaults
 
-What `configs/Qlet/pretrain.template.json` builds (2.26M parameters; the same at every corpus size):
+What `configs/Qlet/pretrain.template.json` builds (patch 100, stride 50, 8 blocks, 24 qlets; the same at every corpus size):
 
-| module | params | what |
-|---|---|---|
-| `SpatialTemporalEmbeddings` | 0.51M | patch 50 -> 100, learnable time position embedding, Fourier coordinate MLP |
-| `TSAEncoder` | 1.74M | 8 blocks at full patch resolution (one stage since 2026-10-13); block = temporal attention -> spatial attention (+ relative spatial bias) -> MoE FFN (4 routed + 1 shared, top-2), LayerScale |
-| `AtomBank` | 0.01M | 16 qlets (sparsity budget 32 < 50) |
+| module | what |
+|---|---|
+| `SpatialTemporalEmbeddings` | patch 100 -> 100, Fourier coordinate MLP (FoPE gives time position inside the attention) |
+| `TSAEncoder` | 8 blocks at full patch resolution; block = temporal attention -> spatial attention (+ relative spatial bias) -> MoE FFN (4 routed + 1 shared, top-2), LayerScale, no norm in front of the sub-layers |
+| `SourceBank` | 24 shared waves per patch, per-channel amplitudes |
 
-Loss: patch MSE + per-atom `mp` (weight 1; qlets ranked per patch by strength) + `ffn_lb` (0.01);
-visible samples weighted 0.1 in the masked phase. Removed: trial MSE (ADR 0021), STFT (0019), nested (0018).
-50 epochs, 10 tokenizer. Masking: mixture (draw probability / max ratio: channel_cluster 0.35 / 0.3, random_channel 0.35 / 0.3, random_token runs 0.20 / 0.4, time_block 0.10 / 0.4)
-+ channel subsampling. Channels: native layout, MNE template positions. Finetune head: atom_power + signed_ab (all-atom; atom_power + latent_signed is the stronger head).
+Loss: nested reconstruction (strongest 3 / 6 / 12 / 24 qlets, weights 1/8, 1/8, 1/4, 1/2) + `ffn_lb` (0.01); visible samples weighted 0.1. One phase (`tokenizer_epochs` 0), 50 epochs. Masking: mixture (draw probability / max ratio: channel_cluster 0.35 / 0.3, random_channel 0.35 / 0.3, random_token runs 0.20 / 0.4, time_block 0.10 / 0.4)
++ channel subsampling. Channels: native layout, MNE template positions. Finetune head: atom_power + signed_ab (signed_a reads a alone).
 
 **Unit**: umbrella term in shared tooling (`model/base_*`, `tools/`) for whatever a model codes per patch --
 a qlet for Qlet. Plugins: `model/<Name>/plugin.py`, docs/notes/decisions/0004-model-plugin-base-classes.md.

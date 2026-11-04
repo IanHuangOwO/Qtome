@@ -129,7 +129,8 @@ Key fields (templates show defaults):
   `nested_weights`; it replaced the MP loss, removed with `mp_weight`, docs/notes/decisions/0018-nested-reconstruction-loss.md; spectral whitening of the error
   was tested and removed 2026-10-18), `spatial_embedding` (true: Fourier electrode-coordinate
   embedding + per-block directional relative spatial bias; false: neither -- the spatial ablation).
-- `model_params.Qlet.pretrain.source` (optional, branch `source-decomp`, 2026-11-01): replaces the qlet bank by `SourceBank` (`model/Qlet/source_bank.py`): K = `atom_bank.n_atoms` waves shared by all channels of a patch, each channel only scaling every wave (fixed phase, no a / b), waves = per-slot prior + a network of the channel-pooled z in `source.n_basis` (100) cosine basis functions, then the same encoder, masks and nested loss (`loss.nested_sizes` <= K). Kept setups `qlet_tiny_src_k24 / k48 / k64`: masked MSE 5 to 12% below the qlet on dense masks and hidden channels, gamma reconstructed, probe level with the qlet; the slots are band filters with a front-back scalp gradient, not ICA-like sources; two adaptive slots carry the window-adaptation (docs/notes/reports/2026-10-31-source-decomposition-report.md). Absent = the qlet bank.
+  (no norm in front of the temporal / spatial / FFN sub-layers since 2026-11-04, the only design: 32 LayerNorms instead of 56; masked MSE within -0.5..+1.3% of the same backbone with them and loso level over 5 cells, 67.6 vs 67.7, one seed; the post-sub-layer norms and the block-end norm stay; the `pre_norm` switch was removed, a config with `pre_norm: true` raises and a checkpoint with pre-norms no longer loads).
+- The bank (the only one since 2026-11-04, `model/Qlet/source_bank.py`, `atom_bank.n_atoms` = K slots, `hidden_width`): K waves shared by all channels of a patch, each channel only scaling every wave (fixed phase, no a / b: amp is `[G, C, K, 2]` with b = 0 so the heads read the `[a, b]` layout), waves = per-slot prior + a network of the channel-pooled z in `patch_len` cosine basis functions; the amplitude network reads the channel's normalised z and the pooled z, no raw patch-rms factor (variant C of docs/notes/cards/2026-11-02-source-design-variants.md; the k24 rms factor, `amp_raw`, `rms_in`, the qlet dictionary `AtomBank` and the earlier source setups were removed; their backbones, `qlet_*` and `qlet_tiny_src_*`, can no longer be rebuilt, results stay in their output dirs; a config with `source.use_rms|amp_raw|rms_in` set to a non-default value raises). Masked MSE 5 to 12% below the qlet dictionary on dense masks and hidden channels, probe level with it; the slots are band filters with a front-back scalp gradient, not ICA-like sources (docs/notes/reports/2026-10-31-source-decomposition-report.md). Downstream judging: loso with the filter head (`atom_power` + `signed_ab`, or `signed_a`: b is 0), not the dense ridge probe.
 - `preprocess_params`: `canonical_channels` (a `montages.json` name or a list; every EEG channel
   of the dataset is kept, non-10-10 ones in free slots, > 64 channels reduced to the 64 sites, coordinates = MNE's
   template position for the channel name -- docs/notes/decisions/0023-real-channel-coordinates.md; the 10-10-only `grid` layout and the datasets' own
@@ -188,8 +189,8 @@ A new pretrained backbone follows `docs/agents/adding-a-model.md` (plugin); a ne
 
 ## Architecture
 
-**Qlet**: an EEG tokenizer. A TSA encoder feeds a static qlet dictionary (AtomBank: every qlet active at
-every patch; each reconstructs a patch as `a*D + b*H`, D a template and H its quadrature partner), trained by
+**Qlet**: an EEG tokenizer. A TSA encoder feeds the SourceBank (K = 24 qlets active at every patch: waves shared
+by all channels, each channel scaling every wave with its own amplitude), trained by
 masked reconstruction (nested loss: qlets ranked per patch by strength, docs/notes/decisions/0018-nested-reconstruction-loss.md). Routed (top-k) qlets were removed (docs/notes/decisions/0022-routed-stamps-removed.md; code on the `routed-stamps`
 branch). The default downstream head reads only the qlets: qlet power (`atom_power`, induced band power: MI) and the
 signed qlet gains (`signed_ab`: phase-locked / P300). The stronger head swaps `signed_ab` for the signed encoder
@@ -213,7 +214,7 @@ datas/<split>/<Name>/loader.py  compile time only; MOABB datasets have none (met
 
 - Backbone, one file each in `model/Qlet/`: `embeddings.py` (`SpatialTemporalEmbeddings`, `RelativeSpatialBias`, FoPE), `ffn.py` (MoE FFN),
   `encoder.py` (`TSABlock`: temporal attention -> spatial attention -> MoE FFN, LayerScale; `TSAEncoder`: 8 blocks at full patch
-  resolution, no pooling; padded channels and padded tail patches are masked out of attention), `atom_bank.py` (`AtomBank`),
+  resolution, no pooling; padded channels and padded tail patches are masked out of attention), `source_bank.py` (`SourceBank`),
   `patches.py` (overlap-add, fold). Finetune side in `model/Qlet/head/`: `extractor.py` (`AtomExtractor`: qlet codes and optionally z
   from the frozen backbone), `entries.py` (the `ENTRY_TYPES` registry), `config.py` (defaults, validation, widths), `pooling.py`,
   `feature_head.py` (`FeatureHead`).

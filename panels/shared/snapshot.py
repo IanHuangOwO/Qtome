@@ -338,7 +338,7 @@ def draw_gallery(bundle, config, out_dir, cmap='YlOrRd'):
     waveforms_g = list(z['gal_waveforms'])
     wave_info = None
     if 'src_spec' in z:                                              # source bank: no phase (real amplitudes); the slot's wave spectrum and band contributions instead
-        wave_info = dict(freqs=z['src_freqs'], spectra=z['src_spec'], bands=[str(b) for b in z['src_bands']], edges=z['src_edges'], band_values=z['src_removal'])
+        wave_info = dict(freqs=z['src_freqs'], spectra=z['src_spec'], lo=z['src_spec_lo'] if 'src_spec_lo' in z else None, hi=z['src_spec_hi'] if 'src_spec_hi' in z else None, bands=[str(b) for b in z['src_bands']], edges=z['src_edges'], band_values=z['src_removal'])
         phase_ch_x_g = None
 
     if psd_l_freq is not None and psd_h_freq is not None:

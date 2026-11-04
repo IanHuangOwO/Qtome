@@ -19,7 +19,7 @@ from IO.channels import get_standard_coords
 from IO.dataset import build_dataset_from_config
 from IO.preprocessing import slice_patches
 from model.Qlet.finetune.feature_cache import subjects_of
-from model.Qlet.atom_bank import AtomBank
+from model.Qlet.source_bank import SourceBank
 from model.factory import load_finetune_checkpoint
 from panels.shared.groups import own_numbers
 from panels.core.numbers import load_npz, save_npz
@@ -129,22 +129,17 @@ class Task:
 
 def atom_code(extractor, x, coords, time_idx, valid, impute):
     """AtomExtractor.forward (model/Qlet/head/extractor.py) with gradients: the same computation, but that forward and
-    AtomBank.dense_amp are both @torch.no_grad, so the body is repeated here (check: panels/shared/gradient_probe._selfcheck)."""
+    SourceBank.dense_amp are both @torch.no_grad, so the body is repeated here (check: panels/shared/gradient_probe._selfcheck)."""
     bb = extractor.backbone
     B, C, N, _ = x.shape
-    rms = x.float().pow(2).mean(-1).sqrt()                                                  # [B, C, N]
     vmask, masked = valid, None
     if impute:
         miss = ~valid
         masked = miss[:, :, None].expand(B, C, N)
-        d = torch.cdist(coords.float(), coords.float()).masked_fill(miss[:, None, :], float('inf'))
-        nn_idx = d.topk(min(3, int(valid.sum(1).min())), dim=-1, largest=False).indices
-        nn_rms = torch.gather(rms[:, None].expand(B, C, C, N), 2, nn_idx[..., None].expand(-1, -1, -1, N)).mean(2)
-        rms = torch.where(miss[:, :, None], nn_rms, rms)
         vmask = torch.ones_like(valid)
     z, _ = bb.stage_features(x, coords, time_idx=time_idx, bool_masked_pos=masked, valid_channels=vmask)
     zg = z.permute(0, 2, 1, 3).reshape(B * N, C, -1)
-    amp = AtomBank.dense_amp.__wrapped__(bb.atoms, zg, rms=rms.permute(0, 2, 1).reshape(B * N, C, 1))
+    amp = SourceBank.dense_amp.__wrapped__(bb.atoms, zg, valid_channels=vmask[:, None].expand(B, N, C).reshape(B * N, C))
     amp = amp.reshape(B, N, C, -1, 2).float() * vmask.float()[:, None, :, None, None]
     return amp[:, :, extractor.channel_idx]
 

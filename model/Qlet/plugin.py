@@ -8,8 +8,21 @@ from model.base_trainer import BaseTrainer
 from model.base_plugin import BasePlugin
 
 
+def _check_removed(bp):
+    """Options removed 2026-11-04 (SourceBank variant C, no pre-norms, is the only design): their default-equivalent values still load, anything else raises."""
+    src = bp.get('source') or {}
+    for k, ok in (('use_rms', False), ('amp_raw', False), ('rms_in', False), ('adapt', True)):
+        if src.get(k, ok) != ok:
+            raise ValueError(f"model_params.Qlet.pretrain.source.{k} was removed 2026-11-04 (variant C is the only design); backbones trained with it can no longer be rebuilt")
+    if src.get('n_basis', bp.get('patch_len', 20)) != bp.get('patch_len', 20):
+        raise ValueError("source.n_basis was removed 2026-11-04 (the basis has patch_len functions)")
+    if bp.get('pre_norm', False):
+        raise ValueError("pre_norm=true was removed 2026-11-04 (no norm in front of the sub-layers); backbones trained with it can no longer be rebuilt")
+
+
 def build_model(bp, num_channels):
     """bp: config['model_params']['Qlet']['pretrain']."""
+    _check_removed(bp)
     sb = bp.get('atom_bank', {})
     moe_ffn = bp.get('moe_ffn', {})
 
@@ -24,7 +37,6 @@ def build_model(bp, num_channels):
         spatial_embedding=bp.get('spatial_embedding', True),
         n_atoms=sb.get('n_atoms', 16),
         atom_hidden_width=sb.get('hidden_width', 16),
-        atom_hidden_layers=sb.get('hidden_layers', 1),
         n_routed_ffn_experts=moe_ffn.get('n_routed_experts', 4),
         n_shared_ffn_experts=moe_ffn.get('n_shared_experts', 1),
         ffn_top_k=moe_ffn.get('top_k', 2),
@@ -32,7 +44,6 @@ def build_model(bp, num_channels):
         # above) — the shared build_model(bp, num_channels) interface
         # (model/factory.py) doesn't pass preprocess_params through.
         patch_stride=bp.get('patch_stride'),
-        source=bp.get('source'),
     )
 
 

@@ -96,6 +96,9 @@ def extract_atom_gallery(model, x: torch.Tensor, coords: torch.Tensor,
     n_fft = _n_fft(L, fs, freq_resolution)
     fft_c = _demean_hann_rfft(fp.float(), n_fft)                          # [S, C, F]
     psd_x = (fft_c.real.pow(2) + fft_c.imag.pow(2)).cpu().numpy()
+    if hasattr(out, 'waves'):   # source bank: its waves change per patch, so average the per-patch power spectra (the FFT of the patch-mean content lets different waves cancel)
+        f_n = _demean_hann_rfft(_decode(model, out).float(), n_fft)       # [N, C, S, F]
+        psd_x = (f_n.real.pow(2) + f_n.imag.pow(2)).mean(0).permute(1, 0, 2).cpu().numpy()
     freqs = np.fft.rfftfreq(n_fft, d=(1.0 / fs) if fs else 1.0)
 
     # --- whole-trial waveform per qlet ---
@@ -157,8 +160,7 @@ SOURCE_BANDS = (('delta', 0.5, 4), ('theta', 4, 8), ('alpha', 8, 13), ('beta', 1
 
 @torch.no_grad()
 def extract_source_info(model, x, coords, time_idx=None, valid_channels=None, fs=None, freq_resolution=None):
-    """Source bank only, one trial (B=1): the numbers the gallery adds to each slot (docs/notes/cards/2026-11-01-m100-anatomy.md): freqs [F], spec [S, F] power spectrum of the slot's
-    trial-mean wave, removal [S, nb] the increase of the reconstruction error power in each band when the slot's contribution is removed (2<e, c> + |c|^2 summed over the trial,
+    """Source bank only, one trial (B=1): the numbers the gallery adds to each slot (docs/notes/cards/2026-11-01-m100-anatomy.md): freqs [F], spec [S, F] strength-weighted mean over patches of the power spectrum of the slot's own wave (src_spec_lo / _hi: 10th / 90th percentile across patches), removal [S, nb] the increase of the reconstruction error power in each band when the slot's contribution is removed (2<e, c> + |c|^2 summed over the trial,
     as a percentage of the band's target power), names / edges of the bands. Returns None for the qlet bank."""
     if not hasattr(model.atoms, 'waves') or not hasattr(model.atoms, 'coef0'):
         return None
@@ -166,9 +168,11 @@ def extract_source_info(model, x, coords, time_idx=None, valid_channels=None, fs
     N, C, S, L = out.amp.shape[0], out.amp.shape[1], out.amp.shape[2], out.waves.shape[-1]
     n_fft = _n_fft(L, fs, freq_resolution)
     freqs = np.fft.rfftfreq(n_fft, d=(1.0 / fs) if fs else 1.0)
-    mean_w = torch.nn.functional.normalize(out.waves.mean(0), dim=-1)                   # [S, L]
-    f = _demean_hann_rfft(mean_w, n_fft)
-    spec = (f.real.pow(2) + f.imag.pow(2)).cpu().numpy()
+    f = _demean_hann_rfft(out.waves, n_fft)                                              # [N, S, F] each patch's own wave
+    pw = f.real.pow(2) + f.imag.pow(2)
+    wt = out.h.pow(2) / out.h.pow(2).sum(0).clamp_min(1e-12)                             # [N, S] patches weighted by the slot's strength there
+    spec = (pw * wt[..., None]).sum(0).cpu().numpy()
+    spec_lo, spec_hi = (np.percentile(pw.cpu().numpy(), q, axis=0) for q in (10, 90))   # spread across patches, unweighted
     xg = x[0].permute(1, 0, 2)                                                          # [N, C, L]
     vc = valid_channels[0].bool() if valid_channels is not None else torch.ones(C, dtype=torch.bool, device=x.device)
     ok = ((xg.abs().amax((1, 2)) > 0)[:, None] & vc[None])[..., None].float()           # real patch, real channel
@@ -181,5 +185,5 @@ def extract_source_info(model, x, coords, time_idx=None, valid_channels=None, fs
     for _, lo, hi in SOURCE_BANDS:
         sel = torch.as_tensor((fb >= lo) & (fb < hi), device=x.device)
         rem.append((d[..., sel].sum((0, 1, 3)) / Fx.abs().pow(2)[..., sel].sum().clamp_min(1e-12) * 100).cpu().numpy())
-    return dict(src_freqs=freqs, src_spec=spec, src_removal=np.stack(rem, 1), src_bands=np.array([b[0] for b in SOURCE_BANDS]),
+    return dict(src_freqs=freqs, src_spec=spec, src_spec_lo=spec_lo, src_spec_hi=spec_hi, src_removal=np.stack(rem, 1), src_bands=np.array([b[0] for b in SOURCE_BANDS]),
                 src_edges=np.array([[b[1], b[2]] for b in SOURCE_BANDS], dtype=float))

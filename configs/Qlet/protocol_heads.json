@@ -7,12 +7,12 @@
         {
           "type": "atom_power",
           "time_pool": "learned",
-          "time_rank": 2
+          "time_rank": 8
         },
         {
           "type": "signed_ab",
           "atom_rank": 4,
-          "time_rank": 2
+          "time_rank": 8
         }
       ],
       "spatial_k": 8,
@@ -62,12 +62,12 @@
         {
           "type": "atom_power",
           "time_pool": "learned",
-          "time_rank": 2
+          "time_rank": 8
         },
         {
           "type": "signed_ab",
           "atom_rank": 4,
-          "time_rank": 2
+          "time_rank": 8
         }
       ],
       "spatial_k": 8,

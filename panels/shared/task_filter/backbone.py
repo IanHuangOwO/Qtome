@@ -4,10 +4,19 @@ import torch
 
 from IO.preprocessing import slice_patches
 from model.factory import build_from_checkpoint
-from model.Qlet.atom_bank import AtomBank
 from model.Qlet.head.extractor import AtomExtractor
 from model.Qlet.patches import overlap_add_patches
 from panels.shared.task_filter.cells import CHANNELS, FS, layout, names, slot_map
+
+
+def _quadrature(D):
+    """D [M, L] unit templates -> each row's Hilbert quadrature partner (rFFT rotated by -90 degrees, DC / Nyquist zeroed, unit norm). Was AtomBank._quadrature
+    (the qlet bank, removed 2026-11-04): this file reads the archived qlet backbones' state ('atoms.D'), which build_from_checkpoint can no longer load."""
+    Fd = torch.fft.rfft(D.float(), dim=-1) * (-1j)
+    Fd[..., 0] = 0
+    if D.shape[-1] % 2 == 0:
+        Fd[..., -1] = 0
+    return torch.nn.functional.normalize(torch.fft.irfft(Fd, n=D.shape[-1], dim=-1), dim=-1).to(D.dtype)
 
 
 class Backbone:
@@ -19,7 +28,7 @@ class Backbone:
         self.model = build_from_checkpoint(ck).eval()
         D = ck['model_state_dict']['atoms.D']; P = np.abs(np.fft.rfft((D - D.mean(1, keepdim=True)).numpy(), axis=1)) ** 2
         self.freqs = np.fft.rfftfreq(D.shape[1], 1 / FS)[P.argmax(1)]    # [S] peak of each template's spectrum
-        D = torch.nn.functional.normalize(D, dim=-1); self.D, self.H = D.numpy(), AtomBank._quadrature(D).numpy()
+        D = torch.nn.functional.normalize(D, dim=-1); self.D, self.H = D.numpy(), _quadrature(D).numpy()
 
     def patches(self, g):                                                 # gains [B, N, C, S, 2] -> patches [B, C, N, L]
         g = g.numpy() if torch.is_tensor(g) else g

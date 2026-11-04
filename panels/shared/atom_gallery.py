@@ -137,6 +137,8 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
             wf = wave_info['freqs']; sp = 10 * np.log10(wave_info['spectra'][q] + 1e-12)
             for bi, (lo, hi) in enumerate(wave_info['edges']):
                 ax_phase.axvspan(lo, hi, color=band_colors(bi), alpha=0.18, lw=0)
+            if wave_info.get('lo') is not None:
+                ax_phase.fill_between(wf, 10 * np.log10(wave_info['lo'][q] + 1e-12), 10 * np.log10(wave_info['hi'][q] + 1e-12), color='gray', alpha=0.35, lw=0)
             ax_phase.plot(wf, sp, color='black', lw=0.8)
             ax_phase.set_xlim(0, 100); ax_phase.set_ylim(sp.max() - 50, sp.max() + 3)
             ax_phase.tick_params(labelsize=5); ax_phase.set_xlabel('Hz', fontsize=6)

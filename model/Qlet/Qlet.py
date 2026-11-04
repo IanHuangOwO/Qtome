@@ -3,8 +3,7 @@ from types import SimpleNamespace
 import torch
 import torch.nn as nn
 
-from model.Qlet.atom_bank import AtomBank
-from model.Qlet.source_bank import SourceBank, source_kwargs
+from model.Qlet.source_bank import SourceBank
 from model.Qlet.embeddings import RelativeSpatialBias, SpatialTemporalEmbeddings
 from model.Qlet.encoder import TSAEncoder
 from model.Qlet.head.config import make_head_checkpoint, needs_atom, needs_raw, needs_latent
@@ -40,19 +39,18 @@ class QletPretrain(nn.Module):
     length-invariant (each patch keeps its own embedding, for temporal localization of
     events within a trial).
 
-    Pipeline: encoder -> AtomBank (dictionary of fixed per-atom waveform templates, each
-    presented at a per-channel, per-atom amplitude/phase read off that atom's own
-    bottleneck) -> reconstruction, summed directly in patch space (no separate decoder
-    stage); the dictionary is static (every qlet active everywhere).
+    Pipeline: encoder -> SourceBank (K waves shared by all channels of a patch position, each channel
+    scaling every wave by its own amplitude) -> reconstruction, summed directly in patch space (no
+    separate decoder stage); every qlet is active everywhere.
 
     Trains in two phases of one run (train_pretrain.py, CONTEXT.md:
     Tokenizer stage / Masked stage):
     - enter_tokenizer_phase(): every block runs with temporal mixing only (spatial
       attention and the coordinate embedding off), no masking (bool_masked_pos=None) —
-      encoder + AtomBank train jointly on single-channel features, so the qlet dictionary
+      encoder + SourceBank train jointly on single-channel features, so the qlet dictionary
       isn't built from cross-channel-mixed input.
     - enter_masked_phase(freeze_atoms): every block runs, spatial attention + coord
-      embedding on, bool_masked_pos set. AtomBank optionally frozen.
+      embedding on, bool_masked_pos set. SourceBank optionally frozen.
     The phase is a buffer, so any load_state_dict restores it (_restore_phase).
     """
     def __init__(
@@ -67,12 +65,10 @@ class QletPretrain(nn.Module):
         spatial_embedding=True,
         n_atoms=16,
         atom_hidden_width=16,
-        atom_hidden_layers=1,
         n_routed_ffn_experts=4,
         n_shared_ffn_experts=1,
         ffn_top_k=2,
         patch_stride=None,
-        source=None,
     ):
         super().__init__()
         self.patch_len = patch_len
@@ -96,8 +92,8 @@ class QletPretrain(nn.Module):
         # every block's spatial attention (RelativeSpatialBias), on or off together (the ablation).
         self.spatial_bias = RelativeSpatialBias(enc_depth, spatial_heads) if spatial_embedding else None
 
-        # source: dict -> shared waves x per-channel amplitude (branch source-decomp), else the qlet dictionary
-        self.atoms = SourceBank(embed_dim, patch_len, n_atoms=n_atoms, hidden_width=atom_hidden_width, **source_kwargs(source)) if source else AtomBank(embed_dim, patch_len, n_atoms=n_atoms, hidden_width=atom_hidden_width, hidden_layers=atom_hidden_layers)
+        # K shared waves x per-channel amplitudes (the qlets); the qlet dictionary (AtomBank) was removed 2026-11-04
+        self.atoms = SourceBank(embed_dim, patch_len, n_atoms=n_atoms, hidden_width=atom_hidden_width)
         # convenience alias — viz/checker code reads it off the model directly
         self.n_atoms = self.atoms.n_atoms
         self.atoms_frozen = False
@@ -119,7 +115,7 @@ class QletPretrain(nn.Module):
         channels enough for that stage's loss without it).
 
         Was originally meant to let amp_i(z_c) become position-aware even while qlets
-        stay single-channel (AtomBank can't otherwise tell "alpha at Oz" from "alpha at
+        stay single-channel (SourceBank can't otherwise tell "alpha at Oz" from "alpha at
         Fz" when the raw content happens to coincide) — a real idea, just not one the
         Tokenizer stage's own reconstruction objective rewards learning. enable_spatial
         (below) now enables this alongside cross-channel attention in the Pretrain
@@ -150,7 +146,7 @@ class QletPretrain(nn.Module):
 
     def freeze_atoms(self):
         """
-        End of Tokenizer stage: lock AtomBank so the Masked stage's frozen reconstruction
+        End of Tokenizer stage: lock SourceBank so the Masked stage's frozen reconstruction
         target stops moving: two-stage/sequential rather than joint-warmup-then-freeze.
         """
         for p in self.atoms.parameters():
@@ -179,15 +175,14 @@ class QletPretrain(nn.Module):
 
     @torch.no_grad()
     def encode_atoms(self, x, coords, time_idx=None, valid_channels=None):
-        """Unmasked qlet code for analysis/viz: AtomBank output (recon [G, C, L], amp
-        [G, C, n_atoms, 2] with rms, h [G, n_atoms]; G = B*N positions, b*N + n), no ranked contents.
-        Same per-channel rms as forward() -- without it amp lacks its raw-amplitude factor."""
+        """Unmasked qlet code for analysis/viz: SourceBank output (recon [G, C, L], amp
+        [G, C, n_atoms, 2] h [G, n_atoms]; G = B*N positions, b*N + n), no ranked contents.
+        """
         B, C, N, L = x.shape
         z, _ = self.stage_features(x, coords, time_idx=time_idx, valid_channels=valid_channels)
         z_g = z.permute(0, 2, 1, 3).reshape(B * N, C, -1)
-        rms = x.permute(0, 2, 1, 3).reshape(B * N, C, L).pow(2).mean(dim=-1, keepdim=True).sqrt()
         vc_g = None if valid_channels is None else valid_channels.unsqueeze(1).expand(B, N, C).reshape(B * N, C)
-        return self.atoms(z_g, rms=rms, valid_channels=vc_g)
+        return self.atoms(z_g, valid_channels=vc_g)
 
     def forward(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None):
         """
@@ -196,12 +191,12 @@ class QletPretrain(nn.Module):
         pass real masks only in the Masked stage, once temporal/spatial mixing are enabled
         and the qlets are frozen (see enable_temporal/enable_spatial/freeze_atoms).
         valid_channels: [B, C] bool, True=real (not zero-padded) channel, or None. Passed into
-        AtomBank (padded channels stay out of h) and carried through on the returned
+        SourceBank (padded channels stay out of h) and carried through on the returned
         SimpleNamespace so get_loss/_recon_loss can exclude padded channels from the loss — a
         zero-padded channel's "reconstruction" is meaningless signal, not a real target. Padded
         channels still decode/reconstruct like any other.
         returns SimpleNamespace(recon [B,C,N,L], h [G, n_atoms] qlet strengths and amp
-        [G, C, n_atoms, 2] (G = B*N patch positions, b*N + n; AtomBank.decode re-expands amp),
+        [G, C, n_atoms, 2] (G = B*N patch positions, b*N + n; SourceBank.decode re-expands amp),
         ranked [B, C, N, n_atoms, L] (every qlet's content, strongest first per patch: the nested loss), ffn_lb_loss scalar (TSABlock MoEFFN routers, summed across blocks), FFN
         router health.
         """
@@ -209,46 +204,26 @@ class QletPretrain(nn.Module):
 
         z, ffn_lb_loss = self.stage_features(x, coords, time_idx=time_idx, bool_masked_pos=bool_masked_pos,
                                               valid_channels=valid_channels)  # [B, C, N, D]
-        # Channel-grouped layout for AtomBank: [B, C, N, *] -> permute to [B, N, C, *]
+        # Channel-grouped layout for SourceBank: [B, C, N, *] -> permute to [B, N, C, *]
         # then merge (B, N) — adjacent after the permute, so the merge is a safe reshape
         # (docs/agents/reshape-pitfalls.md; permute forces a copy, contiguity handled by
         # reshape itself). One group = one patch position with all its channels.
         G = B * N
         z_g = z.permute(0, 2, 1, 3).reshape(G, C, -1)          # [G, C, D]
-        x_g = x.permute(0, 2, 1, 3).reshape(G, C, L)           # [G, C, L] — for the per-channel rms
-
-        # Per-channel raw-input RMS — the amplitude signal the LayerNorm stack erased
-        # from z (embed.norm -> per-block norm_out -> atoms.input_norm), multiplied back
-        # into every amp inside AtomBank. Masked positions get 1.0: their true patch is
-        # hidden from the encoder, so feeding its RMS would leak the target's amplitude
-        # into masked reconstruction — the encoder must predict a masked patch's loudness
-        # through z, same as it always did.
-        rms = x_g.pow(2).mean(dim=-1, keepdim=True).sqrt()     # [G, C, 1]
 
         vc_g = None
         if valid_channels is not None:
             # [B, C] -> broadcast over N -> [G, C]: real channels only in h.
             vc_g = valid_channels.unsqueeze(1).expand(B, N, C).reshape(G, C)
 
-        if bool_masked_pos is not None:
-            mask_g = bool_masked_pos.permute(0, 2, 1).reshape(G, C, 1)
-            # Masking is generated channel-agnostic (IO/masking.py never sees
-            # valid_channels), so a padded channel's patch can land inside the mask —
-            # gate the override on valid-AND-masked, not masked alone, or a padded
-            # channel's rms gets force-set to 1.0 here, fabricating a nonzero amp/recon
-            # for a channel that's always exactly 0.
-            if vc_g is not None:
-                mask_g = mask_g & vc_g.unsqueeze(-1)
-            rms = torch.where(mask_g, torch.ones_like(rms), rms)
-
-        out = self.atoms(z_g, rms=rms, valid_channels=vc_g, rank=True)
+        out = self.atoms(z_g, valid_channels=vc_g, rank=True)
 
         recon = out.recon.reshape(B, N, C, L).permute(0, 2, 1, 3)  # back to [B, C, N, L]
 
         return SimpleNamespace(
             recon=recon,
             h=out.h,
-            amp=out.amp,   # [G, C, n_atoms, 2] (G = B*N), for AtomBank.decode
+            amp=out.amp,   # [G, C, n_atoms, 2] (G = B*N), for SourceBank.decode
             # [B, C, N, S, L] (G = B*N rows split into adjacent B, N): rank-ordered content, the nested loss
             ranked=out.ranked.reshape(B, N, C, *out.ranked.shape[2:]).permute(0, 2, 1, 3, 4),
             ffn_lb_loss=ffn_lb_loss,
@@ -307,7 +282,7 @@ class QletPretrain(nn.Module):
                     mse_patch_weight=1.0, unmasked_weight=1.0, nested_sizes=None, nested_weights=None):
         """Recon loss: the nested reconstruction loss (docs/notes/decisions/0018-nested-reconstruction-loss.md; adopted 2026-10-17 over 3 seeds,
         docs/notes/cards/2026-10-17-nested-loss-retest.md) -- per patch, sum_k w_k * |x - (strongest s_k qlets)|^2,
-        qlets ranked per patch by strength (ranked [B, C, N, S, L], AtomBank.forward), nothing detached. The last
+        qlets ranked per patch by strength (ranked [B, C, N, S, L], SourceBank.forward), nothing detached. The last
         size is every qlet, so that term is the plain patch MSE (nested_sizes [S] + nested_weights [1] is plain MSE,
         bit-identical). The smaller sets penalise a qlet that repeats a stronger one's content: the anti-duplicate
         job of the MP residual loss it replaced (ADR 0011; MP code removed 2026-10-17). Defaults: NESTED_FRACTIONS /

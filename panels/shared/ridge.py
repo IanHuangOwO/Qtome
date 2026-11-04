@@ -1,8 +1,7 @@
 """Closed-form probe pieces shared by the ridge-probe panels (ridge_probe, atom_vs_raw, coord_robustness): the Compass cells, the
-alpha grid, the PCA of the latent z, and the qlet hidden features."""
+alpha grid and the PCA of the latent z."""
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 
 DATASETS = (('BNCI2014004', 'mi_loso'), ('BNCI2014001', 'mi_loso'), ('BNCI2014008', 'p300_loso'))
@@ -20,49 +19,21 @@ def _pca_axes(tokens, n):
 
 
 def _atom_bank(checkpoint):
-    """The trained AtomBank of a pretrain checkpoint (rebuilt from its build_config)."""
+    """The trained SourceBank of a pretrain checkpoint (rebuilt from its build_config)."""
     from model.factory import build_from_checkpoint
     return build_from_checkpoint(torch.load(checkpoint, map_location='cpu', weights_only=False)).atoms.eval()
 
 
-@torch.no_grad()
-def atom_hidden(z, bank, chunk=256):
-    """z [T, N', Cv, D] (the cached encoder output the qlets read) -> qlet hidden u [T, N', Cv, S * K]:
-    every qlet's MLP hidden GELU(LN(z) W_down_s + b_down_s), qlets concatenated (AtomBank._amp's first map)."""
-    assert bank.hidden_layers == 1, 'the u probes read the first hidden map of a one-hidden-layer AtomBank'
-    out = []
-    for c in z.split(chunk):
-        u = F.gelu(torch.einsum('tncd,sdk->tncsk', bank.input_norm(c.float()), bank.W_down) + bank.b_down)
-        out.append(u.flatten(-2))
-    return torch.cat(out)
-
-
-@torch.no_grad()
-def token_rms(amp, u, bank):
-    """Per-token input rms [T, N', Cv, 1], recovered from the cached amp = (u w_amp + b_amp) * rms by least
-    squares over the qlets (the cache keeps amp and z, not rms)."""
-    out = []
-    for a, h in zip(amp.split(256), u.split(256)):
-        pre = torch.einsum('tncsk,skj->tncsj', h.unflatten(-1, (bank.W_down.shape[0], -1)), bank.w_amp) + bank.b_amp
-        out.append((a.float() * pre).sum((-2, -1)) / pre.pow(2).sum((-2, -1)).clamp_min(1e-12))
-    return torch.cat(out).unsqueeze(-1)
-
-
 def _features(feature, data, checkpoint):
-    """The token features a probe reads [T, N', Cv, F]: 'z' (as cached), 'atom_hidden' (u), 'ln_z' (z after the
-    qlet bank's LayerNorm: z without its scale), 'atom_hidden_rms' (u times the token's input rms: scale put
-    back) or 'ab' (the cached signed qlet gains a, b, rms included)."""
+    """The token features a probe reads [T, N', Cv, F]: 'z' (as cached), 'ln_z' (z after the bank's LayerNorm: z without its
+    scale) or 'ab' (the cached signed qlet gains a, b). The qlet bank's hidden-map features (atom_hidden, atom_hidden_rms) were
+    removed 2026-11-04 with the qlet bank."""
     z = data.z.float()
     if feature == 'z':
         return z
     if feature == 'ab':
         return data.amp.float().flatten(-2)
+    assert feature == 'ln_z', feature
     bank = _atom_bank(checkpoint)
-    if feature == 'ln_z':
-        with torch.no_grad():
-            return torch.cat([bank.input_norm(c) for c in z.split(256)])
-    u = atom_hidden(z, bank)
-    if feature == 'atom_hidden':
-        return u
-    assert feature == 'atom_hidden_rms', feature
-    return u * token_rms(data.amp, u, bank)
+    with torch.no_grad():
+        return torch.cat([bank.input_norm(c) for c in z.split(256)])

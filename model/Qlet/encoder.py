@@ -11,7 +11,6 @@ class TSABlock(nn.Module):
     def __init__(self, dim, num_heads=8, mlp_ratio=4., dropout=0.0,
                  n_routed_ffn_experts=4, n_shared_ffn_experts=1, ffn_top_k=2):
         super().__init__()
-        self.norm_time = nn.LayerNorm(dim)
         # Same nn.MultiheadAttention as spatial_attn below, over the PATCH axis N
         # instead of the channel axis C — so temporal mixing goes through PyTorch's
         # fused SDPA/flash kernels too. Softmax attention is a convex combination of v,
@@ -26,7 +25,6 @@ class TSABlock(nn.Module):
         # counteract a tiny scale_t/s/ffn init, which is exactly what branch_max measures.
         self.norm_time_out = nn.LayerNorm(dim)
 
-        self.norm_space = nn.LayerNorm(dim)
         # dropout here is on the attention WEIGHTS themselves (nn.MultiheadAttention's own
         # `dropout` arg), on top of drop_s below which drops the branch's output — two
         # different regularization points, same shared `dropout` value.
@@ -34,18 +32,13 @@ class TSABlock(nn.Module):
         self.drop_s = nn.Dropout(dropout)
         self.norm_space_out = nn.LayerNorm(dim)  # see norm_time_out
 
-        self.norm_ffn = nn.LayerNorm(dim)
         self.ffn = MoEFFN(dim, hidden_dim=int(dim * mlp_ratio), n_routed=n_routed_ffn_experts,
                            n_shared=n_shared_ffn_experts, top_k=ffn_top_k,
                            dropout=dropout)
         self.norm_ffn_out = nn.LayerNorm(dim)  # see norm_time_out
 
-        # norm_time/norm_space/norm_ffn are pre-norm (normalize the input to each
-        # sub-layer) — nothing caps the residual stream x itself after three unbounded
-        # adds, so later blocks operating on an already-inflated x can blow up further
-        # (observed: block_norm_10/11 growing ~13x over 17 Pretrain epochs while a frozen
-        # SAE dictionary downstream can't adapt to the drifting scale, see dead_feature_rate
-        # climb). This final norm caps x's own magnitude every block.
+        # No norm in front of the sub-layers (the pre-norms were removed 2026-11-04: masked MSE tied, loso level over 5 cells). Nothing caps the residual
+        # stream x after three unbounded adds, so this final norm caps x's own magnitude every block; each branch is normalised on its way out (norm_*_out).
         self.norm_out = nn.LayerNorm(dim)
 
         # LayerScale (Touvron et al., CaiT) on all three residual branches: a learnable
@@ -164,24 +157,23 @@ class TSABlock(nn.Module):
         self.last_branch_max = None
 
         if self.temporal_active:
-            x_norm_t = self.norm_time(x_flat)
             kpm_t = None if valid_patches is None else \
                 (~valid_patches.bool()).repeat_interleave(C, dim=0)             # [B*C, N], True = ignore
-            attn_out_t = self._temporal_attention(x_norm_t, kpm_t, temporal_rot)
+            attn_out_t = self._temporal_attention(x_flat, kpm_t, temporal_rot)
             self._watch(attn_out_t)
             attn_out_t = self.norm_time_out(attn_out_t)
             x_flat = x_flat + self.drop_t(self.scale_t * attn_out_t)
 
         x_space = x_flat.view(B, C, N, D).permute(0, 2, 1, 3).reshape(B * N, C, D)
         if self.spatial_active:
-            x_norm = self.norm_space(x_space).view(B, N, C, D)
+            x_norm = x_space.view(B, N, C, D)
             attn_out = self._spatial_attention(x_norm, valid_channels, spatial_bias).reshape(B * N, C, D)
             self._watch(attn_out)
             attn_out = self.norm_space_out(attn_out)
             x_space = x_space + self.drop_s(self.scale_s * attn_out)
         x_flat = x_space.view(B, N, C, D).permute(0, 2, 1, 3).reshape(B * C, N, D)
 
-        ffn_out, ffn_lb_loss = self.ffn(self.norm_ffn(x_flat))
+        ffn_out, ffn_lb_loss = self.ffn(x_flat)
         self._watch(ffn_out)
         ffn_out = self.norm_ffn_out(ffn_out)
         x_flat = x_flat + self.scale_ffn * ffn_out

@@ -30,8 +30,7 @@ PRESETS = {'standard', 'quick'}
 
 
 def ridge_probe(config, checkpoint, out_path, n_pca=8, datasets=DATASETS, pool=1, feature='z'):
-    """pool > 1: average `pool` adjacent z tokens first (train_finetune.pool_tokens). feature: 'z' or
-    'atom_hidden' (the probe reads every qlet's MLP hidden instead of z; same PCA pipeline)."""
+    """pool > 1: average `pool` adjacent z tokens first (train_finetune.pool_tokens). feature: 'z' (default), 'ln_z' or 'ab'."""
     from model.Qlet.finetune.sources import pool_tokens
     res = {}
     for ds, proto in datasets:
