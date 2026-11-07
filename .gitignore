@@ -24,3 +24,4 @@ __pycache__/
 !/docs/agents/
 graphify-out/
 ._*
+/datas/**/ica_cache

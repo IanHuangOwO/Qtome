@@ -20,6 +20,7 @@ the filter output's mean power spectrum, so the same frequencies are removed wit
 Per subject, then mean +- SE over subjects; paired differences with their own standard error."""
 import glob
 import json
+import os
 
 import numpy as np
 import torch
@@ -140,21 +141,35 @@ def asr_clean(noisy, calib, chans, cutoff=20):
     return np.stack(np.split(asr.transform(_raw(noisy, chans)).get_data(), len(noisy), -1)).astype(np.float32)
 
 
-def iclabel_clean(noisy, chans, thr=0.8, keep=None):
+def iclabel_clean(noisy, chans, thr=0.8, keep=None, n_components=None, cache_dir=None):
     """-> cleaned trials, number of components removed. Extended infomax ICA and ICLabel on the average-referenced copy
-    (ICLabel's training reference); components labelled eye, muscle, heart, line noise or channel noise with probability
+    (ICLabel's training reference), n_components channels - 1 unless given (fewer when the trials have lost dimensions); components labelled eye, muscle, heart, line noise or channel noise with probability
     > thr are removed, and what they carry is subtracted from the trials in their own reference.
-    keep: filled with the fitted `ica` and `classes`, the ICLabel class of every component ('uncertain' under thr), for ic_power."""
+    keep: filled with the fitted `ica`, `classes` (the ICLabel class of every component, 'uncertain' under thr), and `labels` / `proba` (the top class and its probability), for ic_power.
+    cache_dir: the fitted ICA and ICLabel's output are kept there (a dataset's `ica_cache` folder), named by a hash of the trials, channels, n_components and the library versions; thr is applied
+    after loading, so one fit serves every threshold."""
+    import hashlib
     import mne
+    import mne_icalabel
     from mne_icalabel import label_components
     raw = _raw(noisy, chans).set_eeg_reference('average', projection=False)
-    ica = mne.preprocessing.ICA(n_components=len(chans) - 1, method='infomax', fit_params=dict(extended=True), random_state=0).fit(raw)
-    lab = label_components(raw, ica, method='iclabel')
+    nc = len(chans) - 1 if n_components is None else n_components
+    if cache_dir:
+        key = hashlib.sha1(np.ascontiguousarray(noisy).tobytes() + ','.join(chans).encode() + f'{nc}|{mne.__version__}|{mne_icalabel.__version__}|infomax-extended'.encode()).hexdigest()[:20]
+        stem = os.path.join(cache_dir, key); os.makedirs(cache_dir, exist_ok=True)
+    if cache_dir and os.path.exists(stem + '-ica.fif') and os.path.exists(stem + '.npz'):
+        ica = mne.preprocessing.read_ica(stem + '-ica.fif', verbose='ERROR'); z = np.load(stem + '.npz'); lab = {'labels': [str(l) for l in z['labels']], 'y_pred_proba': z['proba']}
+    else:
+        ica = mne.preprocessing.ICA(n_components=nc, method='infomax', fit_params=dict(extended=True), random_state=0).fit(raw)
+        lab = label_components(raw, ica, method='iclabel')
+        if cache_dir:                                                                                 # written under a temporary name, then renamed: a stopped run leaves no half file
+            ica.save(stem + '.tmp-ica.fif', overwrite=True, verbose='ERROR'); os.replace(stem + '.tmp-ica.fif', stem + '-ica.fif')
+            np.savez(stem + '.tmp.npz', labels=np.array(lab['labels']), proba=np.asarray(lab['y_pred_proba'])); os.replace(stem + '.tmp.npz', stem + '.npz')
     short = {'muscle artifact': 'muscle', 'eye blink': 'eye', 'heart beat': 'heart'}                  # mne-icalabel's names -> panels.shared.noise.CLASSES
     classes = [short.get(l, l) if p > thr else 'uncertain' for l, p in zip(lab['labels'], lab['y_pred_proba'])]
     ica.exclude = [i for i, c in enumerate(classes) if c not in ('brain', 'other', 'uncertain')]
     if keep is not None:
-        keep.update(ica=ica, classes=classes)
+        keep.update(ica=ica, classes=classes, labels=[short.get(l, l) for l in lab['labels']], proba=np.asarray(lab['y_pred_proba']))
     removed = raw.get_data() - ica.apply(raw.copy()).get_data()
     return noisy - np.stack(np.split(removed, len(noisy), -1)).astype(np.float32), len(ica.exclude)
 

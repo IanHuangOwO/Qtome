@@ -41,6 +41,13 @@ def compute(ctx):
                 mu, se = mean_se([s[0][k] for s in st])
                 out[f'{ds}__{r}__{k}'] = mu; out[f'{ds}__{r}__{k}_se'] = se if len(st) > 1 else st[0][1][k]
             out[f'{ds}__{r}__share'] = np.mean([s[2] for s in st], 0)
+            if all(f'{ds}__ctl_share' in z for z in v):                                  # control: the methods run on the ICA-cleaned windows (damage; raw = the cleaned windows, 1 | 0 | 1)
+                ctl = {k: np.mean([np.nanmean(z[f'{ds}__ctl_{k}'], 0) for z in v], 0) for k in ('rrmse_t', 'rrmse_f', 'cc')}
+                ctl['kept'] = np.mean([np.nanmean(z[f'{ds}__ctl_share'][:, :, 0] / z[f'{ds}__ctl_share'][:, :1, 0], 0) for z in v], 0)
+                lines.append(f'  {r}, control on the ICA-cleaned windows: brain kept | RRMSE_t | RRMSE_f | CC against those windows (raw = 1 | 0 | 0 | 1)')
+                for j, m in enumerate(methods):
+                    lines.append(f'    {m:28s} ' + ' | '.join(f'{ctl[k][j]:5.2f}' for k in ('kept', 'rrmse_t', 'rrmse_f', 'cc')))
+                out.update({f'{ds}__{r}__ctl_{k}': val for k, val in ctl.items()})
             lines.append(f'  {r} ({len(st)} seeds, {len(v[0][f"{ds}__share"])} recordings in the first):')
             for j, m in enumerate(methods):
                 lines.append(f'    {m:28s} ' + ' | '.join(f'{out[f"{ds}__{r}__{k}"][j]:5.2f}' for k in ('left', 'kept', 'rrmse_t', 'rrmse_f', 'cc')))
