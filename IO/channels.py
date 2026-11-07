@@ -31,6 +31,7 @@ NON_EEG_CHANNELS = {
     'ECG', 'EKG',
     'A1', 'A2', 'M1', 'M2',
     'REF', 'LREF', 'RREF',
+    'CB1', 'CB2',                                  # cerebellar leads: no template site, so no position (they were kept by a polar fallback in some datasets only)
     'STI', 'STIM', 'STATUS', 'TRIGGER',
 }
 

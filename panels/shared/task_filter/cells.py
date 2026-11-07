@@ -12,6 +12,7 @@ from model.Qlet.head.feature_head import FeatureHead
 
 MONT = json.load(open('configs/montages.json'))['10-10']['channels']
 CHANNELS = [m['label'] for m in MONT]                                     # the 64 slots, in slot order
+OLD_TO_NEW = {'T3': 'T7', 'T4': 'T8', 'T5': 'P7', 'T6': 'P8'}              # the 10-20 names IO/dataset.py maps onto the 10-10 sites (A1 / A2 -> TP9 / TP10 stay out: ear references)
 FS = 200                                                                  # sample rate
 
 
@@ -32,7 +33,9 @@ def slot_map(ds):
     """{label: slot} of a dataset's channels (labels of the 10-10 montage in its own case: SEED's FP1 is Fp1, as IO/dataset.py matches them);
     a channel outside the montage takes the next free slot, as IO/dataset.py does."""
     canon = {m.upper(): m for m in CHANNELS}
-    lab = [canon.get(v['label'].strip().upper(), v['label']) for v in json.load(open(f'datas/finetune/{ds}/metadata.json'))['data_metadata']['channels'].values() if isinstance(v, dict)]
+    raw = [v['label'] for v in json.load(open(f'datas/finetune/{ds}/metadata.json'))['data_metadata']['channels'].values() if isinstance(v, dict)]
+    lab = [canon.get(v.strip().upper(), v) for v in raw]
+    lab = [canon[OLD_TO_NEW[l.upper()]] if l.upper() in OLD_TO_NEW and OLD_TO_NEW[l.upper()] in canon and canon[OLD_TO_NEW[l.upper()]] not in lab else l for l in lab]   # T3 -> T7 ...: as IO/dataset.py's aliases
     free = iter(i for i, m in enumerate(CHANNELS) if m not in lab)
     return lab, {n: CHANNELS.index(n) if n in CHANNELS else next(free) for n in lab}
 

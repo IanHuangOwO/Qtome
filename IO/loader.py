@@ -6,7 +6,7 @@ import numpy as np
 from abc import ABC, abstractmethod
 from typing import List, Dict, Optional, Tuple, Any
 
-from IO.channels import get_standard_coords
+from IO.channels import channel_xyz
 from IO.preprocessing import cut_event_window, cut_windows
 
 
@@ -340,7 +340,7 @@ def _eeg_names(raw):
     headsets type their quality / battery / timestamp columns EEG too; mastoid leads named 'Mastoid L' drop out)."""
     import mne
     return [raw.ch_names[i] for i in mne.pick_types(raw.info, eeg=True)
-            if not _NON_EEG.search(raw.ch_names[i]) and get_standard_coords(raw.ch_names[i]) is not None]
+            if not _NON_EEG.search(raw.ch_names[i]) and channel_xyz({'label': raw.ch_names[i]}) is not None]
 
 
 class BidsLoader(BaseSubjectLoader):

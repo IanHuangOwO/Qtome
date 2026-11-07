@@ -150,7 +150,8 @@ def iclabel_clean(noisy, chans, thr=0.8, keep=None):
     raw = _raw(noisy, chans).set_eeg_reference('average', projection=False)
     ica = mne.preprocessing.ICA(n_components=len(chans) - 1, method='infomax', fit_params=dict(extended=True), random_state=0).fit(raw)
     lab = label_components(raw, ica, method='iclabel')
-    classes = [l if p > thr else 'uncertain' for l, p in zip(lab['labels'], lab['y_pred_proba'])]
+    short = {'muscle artifact': 'muscle', 'eye blink': 'eye', 'heart beat': 'heart'}                  # mne-icalabel's names -> panels.shared.noise.CLASSES
+    classes = [short.get(l, l) if p > thr else 'uncertain' for l, p in zip(lab['labels'], lab['y_pred_proba'])]
     ica.exclude = [i for i, c in enumerate(classes) if c not in ('brain', 'other', 'uncertain')]
     if keep is not None:
         keep.update(ica=ica, classes=classes)
