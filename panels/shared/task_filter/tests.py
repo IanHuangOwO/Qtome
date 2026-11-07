@@ -141,13 +141,13 @@ def asr_clean(noisy, calib, chans, cutoff=20):
     return np.stack(np.split(asr.transform(_raw(noisy, chans)).get_data(), len(noisy), -1)).astype(np.float32)
 
 
-def iclabel_clean(noisy, chans, thr=0.8, keep=None, n_components=None, cache_dir=None):
+def iclabel_clean(noisy, chans, thr=0.8, keep=None, n_components=None, cache_dir=None, seed=0):
     """-> cleaned trials, number of components removed. Extended infomax ICA and ICLabel on the average-referenced copy
     (ICLabel's training reference), n_components channels - 1 unless given (fewer when the trials have lost dimensions); components labelled eye, muscle, heart, line noise or channel noise with probability
     > thr are removed, and what they carry is subtracted from the trials in their own reference.
     keep: filled with the fitted `ica`, `classes` (the ICLabel class of every component, 'uncertain' under thr), and `labels` / `proba` (the top class and its probability), for ic_power.
     cache_dir: the fitted ICA and ICLabel's output are kept there (a dataset's `ica_cache` folder), named by a hash of the trials, channels, n_components and the library versions; thr is applied
-    after loading, so one fit serves every threshold."""
+    after loading, so one fit serves every threshold. seed: the ICA's random_state (0 = the default, same cache keys as before; another seed gives a separate fit)."""
     import hashlib
     import mne
     import mne_icalabel
@@ -155,12 +155,12 @@ def iclabel_clean(noisy, chans, thr=0.8, keep=None, n_components=None, cache_dir
     raw = _raw(noisy, chans).set_eeg_reference('average', projection=False)
     nc = len(chans) - 1 if n_components is None else n_components
     if cache_dir:
-        key = hashlib.sha1(np.ascontiguousarray(noisy).tobytes() + ','.join(chans).encode() + f'{nc}|{mne.__version__}|{mne_icalabel.__version__}|infomax-extended'.encode()).hexdigest()[:20]
+        key = hashlib.sha1(np.ascontiguousarray(noisy).tobytes() + ','.join(chans).encode() + f'{nc}|{mne.__version__}|{mne_icalabel.__version__}|infomax-extended{f"|seed{seed}" if seed else ""}'.encode()).hexdigest()[:20]
         stem = os.path.join(cache_dir, key); os.makedirs(cache_dir, exist_ok=True)
     if cache_dir and os.path.exists(stem + '-ica.fif') and os.path.exists(stem + '.npz'):
         ica = mne.preprocessing.read_ica(stem + '-ica.fif', verbose='ERROR'); z = np.load(stem + '.npz'); lab = {'labels': [str(l) for l in z['labels']], 'y_pred_proba': z['proba']}
     else:
-        ica = mne.preprocessing.ICA(n_components=nc, method='infomax', fit_params=dict(extended=True), random_state=0).fit(raw)
+        ica = mne.preprocessing.ICA(n_components=nc, method='infomax', fit_params=dict(extended=True), random_state=seed).fit(raw)
         lab = label_components(raw, ica, method='iclabel')
         if cache_dir:                                                                                 # written under a temporary name, then renamed: a stopped run leaves no half file
             ica.save(stem + '.tmp-ica.fif', overwrite=True, verbose='ERROR'); os.replace(stem + '.tmp-ica.fif', stem + '-ica.fif')
