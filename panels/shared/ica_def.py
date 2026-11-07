@@ -77,3 +77,23 @@ def remove(w, chans, ica, idx):
     raw = _raw(w, chans).set_eeg_reference('average', projection=False); ica = ica.copy(); ica.exclude = [int(i) for i in idx]
     removed = raw.get_data() - ica.apply(raw.copy()).get_data()
     return np.stack(np.split(removed, len(w), -1))
+
+
+def soft_proba(x, chans, keep, ds):
+    """windows x (scaled as in fit) and the keep of fit(x) -> [n components, 7] ICLabel probabilities (brain, muscle, eye, heart, line noise, channel noise, other), cached next to the ICA fits.
+    No cut-off: the score of a window can weight each component's power by its probability of being an artifact (columns 1-5) or brain (column 0)."""
+    import hashlib
+    from mne_icalabel.iclabel import iclabel_label_components
+    key = hashlib.sha1(np.ascontiguousarray(x).tobytes() + ','.join(chans).encode() + keep['ica'].get_components().tobytes()).hexdigest()[:20]
+    path = f'datas/finetune/{ds}/ica_cache/{key}-soft.npy'
+    if os.path.exists(path):
+        return np.load(path)
+    p = np.asarray(iclabel_label_components(_raw(x.astype(np.float32) * 1e-5, chans).set_eeg_reference('average', projection=False), keep['ica'], inplace=False))
+    np.save(path + '.tmp.npy', p); os.replace(path + '.tmp.npy', path)
+    return p
+
+
+def soft_scores(p, proba):
+    """component power per window p [n, N] and ICLabel probabilities proba [n, 7] -> (soft artifact power [N], soft brain power [N], soft artifact share [N])."""
+    art, brain = (proba[:, 1:6].sum(1, keepdims=True) * p).sum(0), (proba[:, :1] * p).sum(0)
+    return art, brain, art / p.sum(0)
