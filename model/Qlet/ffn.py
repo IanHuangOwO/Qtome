@@ -1,54 +1,61 @@
-"""Feed-forward blocks of the encoder: the dense FFN, its router and the mixture-of-experts FFN."""
+"""Feed-forward blocks of the encoder: the SwiGLU expert, the DeepSeek-V3 router and the mixture-of-experts FFN."""
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
 class FFN(nn.Module):
+    """SwiGLU feed-forward (the expert form of DeepSeek-V3): fc2(silu(gate(x)) * fc1(x))."""
     def __init__(self, dim, hidden_dim, dropout=0.0):
         super().__init__()
         self.fc1 = nn.Linear(dim, hidden_dim)
-        self.act = nn.GELU()
+        self.gate = nn.Linear(dim, hidden_dim)
         self.drop = nn.Dropout(dropout)
         self.fc2 = nn.Linear(hidden_dim, dim)
 
     def forward(self, x):
         """ x: [B*C, N, D] """
-        return self.fc2(self.drop(self.act(self.fc1(x))))
+        return self.fc2(self.drop(F.silu(self.gate(x)) * self.fc1(x)))
 
 
 class FFNRouter(nn.Module):
     """
-    Lightweight per-token router for MoEFFN's routed Experts — distinct from FilterRouter
-    (dim, dot-product weight against a pooled per-Filter View): this one scores every raw
-    token directly via a plain nn.Linear gate, since MoEFFN routes at (B, C, N) token
-    granularity rather than over a small fixed pool of pre-pooled Views.
-
-    Same top-k softmax gating + Switch-Transformer-style load-balance loss formula as
-    FilterRouter, applied to a much larger token
-    count instead of a handful of Filters.
+    DeepSeek-V3 router for MoEFFN's routed experts. Each token scores every expert with an
+    independent sigmoid; the top-k are chosen by score + bias (the bias is a buffer, no
+    gradient: it only moves the choice, never the weight); the k weights are the chosen
+    scores normalised to sum 1. Balance comes from the bias (auxiliary-loss-free): after
+    every training forward an overloaded expert's bias drops by `bias_speed`, an
+    underloaded one's rises. lb_loss is V3's small complementary balance loss
+    (n_routed * sum f_i P_i, f = hard selection share, P = mean normalised score).
     """
-    def __init__(self, dim, n_routed, top_k):
+    def __init__(self, dim, n_routed, top_k, bias_speed=1e-3):
         super().__init__()
         self.n_routed = n_routed
         self.top_k = min(top_k, n_routed)
+        self.bias_speed = bias_speed
         self.gate = nn.Linear(dim, n_routed, bias=False)
+        self.register_buffer('bias', torch.zeros(n_routed))
 
     def forward(self, x):
         """x: [T, D] -> gate_mask [T, n_routed], lb_loss scalar"""
-        gate_logits = self.gate(x)  # [T, R]
-        topk_val, topk_idx = gate_logits.topk(self.top_k, dim=-1)
-        topk_weight = torch.softmax(topk_val, dim=-1).to(gate_logits.dtype)
-        gate_mask = torch.zeros_like(gate_logits).scatter_(-1, topk_idx, topk_weight)
+        score = torch.sigmoid(self.gate(x).float())                    # [T, R]
+        topk_idx = (score.detach() + self.bias).topk(self.top_k, dim=-1).indices
+        sel = torch.zeros_like(score).scatter_(-1, topk_idx, 1.0)
+        gate_mask = sel * score / (sel * score).sum(-1, keepdim=True)  # chosen scores, sum 1
+        gate_mask = gate_mask.to(x.dtype)
 
-        f = (gate_mask.detach() > 0).float().mean(dim=0)     # [R] hard selection frequency
-        p = torch.softmax(gate_logits, dim=-1).mean(dim=0)   # [R] dense prob, has grad
-        lb_loss = self.n_routed * ((f / (f.sum() + 1e-8)) * (p / (p.sum() + 1e-8))).sum()
+        f = sel.detach().mean(dim=0)                                   # [R] hard selection frequency
+        p = (score / score.sum(-1, keepdim=True)).mean(dim=0)          # [R] normalised score, has grad
+        lb_loss = self.n_routed * ((f / (f.sum() + 1e-8)) * p).sum()
+        if self.training and self.bias_speed:
+            with torch.no_grad():
+                self.bias -= self.bias_speed * torch.sign(f - f.mean())
         return gate_mask, lb_loss
 
 
 class MoEFFN(nn.Module):
     """
-    DeepSeekMoE-style FFN: n_routed Experts (top-k gated per token, competing for a fixed
+    DeepSeek-V3-style FFN (sigmoid gate, normalised top-k, bias balancing, SwiGLU experts): n_routed Experts (top-k gated per token, competing for a fixed
     per-token budget) + n_shared Experts (always active on every token, summed at full
     weight). Replaces the single dense FFN sub-layer in
     TSABlock.
@@ -64,7 +71,7 @@ class MoEFFN(nn.Module):
         super().__init__()
         self.n_routed = n_routed
         self.n_shared = n_shared
-        expert_hidden = max(8, hidden_dim // (n_shared + top_k))
+        expert_hidden = max(8, round(2 * hidden_dim / (3 * (n_shared + top_k))))  # SwiGLU has 3 matrices: 2/3 width keeps the parameters and compute of a GELU FFN
 
         self.routed_experts = nn.ModuleList([
             FFN(dim, expert_hidden, dropout=dropout) for _ in range(n_routed)

@@ -40,8 +40,8 @@ def build_from_checkpoint(ckpt):
     if bc['model_type'] == 'Qtome':                                    # checkpoints trained before the 2026-10-27 rename
         bc['model_type'] = 'Qlet'
     sd = ckpt['model_state_dict']
-    if bc['model_type'] == 'Qlet' and ('atoms.coef0' not in sd or any('.norm_time.' in k for k in sd)):
-        raise ValueError("this Qlet backbone has the qlet dictionary (AtomBank) or pre-norms, both removed 2026-11-04: only the SourceBank / no-pre-norm design can be rebuilt "
+    if bc['model_type'] == 'Qlet' and ('atoms.coef0' not in sd or not any(k.endswith('ffn.router.bias') for k in sd) or any('.norm_time.' in k for k in sd)):
+        raise ValueError("this Qlet backbone has the qlet dictionary (AtomBank), pre-norms or the softmax-GELU MoE FFN, all removed 2026-11-04/05: only the SourceBank / no-pre-norm / DeepSeek-V3 FFN design can be rebuilt "
                          "(results of the older backbones stay in their output dirs)")
     model = MODEL_REGISTRY[bc['model_type']].build(bc['model_params'], bc['num_channels'])
     model.load_state_dict(sd)

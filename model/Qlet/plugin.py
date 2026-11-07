@@ -49,7 +49,7 @@ def build_model(bp, num_channels):
 
 class QletTrainer(BaseTrainer):
     def compute_loss(self, model, x, out, mp, **hparams):
-        ffn_lb_weight = hparams.get('ffn_lb_weight', 0.01)
+        ffn_lb_weight = hparams.get('ffn_lb_weight', 0.0001)
         return model.get_loss(x, out.recon, out.ranked, bool_masked_pos=mp,
                                mse_patch_weight=hparams.get('mse_patch_weight', 1.0),
                                unmasked_weight=hparams.get('unmasked_weight', 1.0),

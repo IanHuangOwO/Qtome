@@ -6602,7 +6602,7 @@
         "loss": {
           "mse_patch_weight": 1.0,
           "unmasked_weight": 0.1,
-          "ffn_lb_weight": 0.01,
+          "ffn_lb_weight": 0.0001,
           "nested_sizes": [
             3,
             6,
