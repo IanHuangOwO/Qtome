@@ -83,6 +83,7 @@ def own_figure(ctx, group, name):
 
 
 METHOD_TEXT = {
+    'raw': 'the windows untouched (grounding: noise left 1, brain kept 1)',
     'backbone64': 'reconstruction through the encoder and all qlets, nothing removed (the cost of the model itself)',
     'multi-task 0.5': 'task filter keeping the 50% of the signal that the motor-imagery, P300 and SSVEP heads use',
     'multi-task 0.1': 'task filter keeping only the 10% of the signal the heads use most',
@@ -92,29 +93,12 @@ METHOD_TEXT = {
     'atoms -artifacts': 'without every qlet labelled eye, muscle, heart, line noise or channel noise',
     'atoms -brain': 'without the qlets labelled brain (negative control: it should damage the brain signal)',
     'atoms brain only': 'keeps only the qlets labelled brain',
-    'ASR': 'artifact subspace reconstruction (cutoff 20, the default), calibrated on the same patient\'s clean windows',
-    'ASR 5': 'artifact subspace reconstruction on the channels at cutoff 5 (standard deviations of the clean window rms), calibrated on the same patient\'s clean windows: the cutoff that damages the brain signal about as much as ASR atoms 1.5',
-    'ICLabel': 'ICA, then components labelled as artifact by ICLabel are removed',
-    'ASR atoms 1.5': 'ASR on the qlet gains: per atom, channel components stronger than 1.5 x the patient\'s clean rms are set to zero',
+    'ASR': 'artifact subspace reconstruction (cutoff 20, the default), calibrated on the recording\'s own windows',
+    'ASR 5': 'artifact subspace reconstruction on the channels at cutoff 5 (standard deviations of the window rms), calibrated on the recording\'s own windows: the cutoff that damages the brain signal about as much as ASR atoms 1.5',
+    'ICLabel': 'ICA, then components labelled as artifact by ICLabel are removed (the reference: noise left 0, brain kept 1 by construction)',
+    'ASR atoms 1.5': 'ASR on the qlet gains: per atom, channel components stronger than 1.5 x the recording\'s own rms are set to zero',
     'ASR atoms 1.5 + atoms -line': 'that ASR, then without the qlets labelled line noise or channel noise',
 }
-
-
-GENERAL = ('backbone64', 'ASR', 'ASR 5', 'ICLabel', 'ASR atoms 1.5', 'ASR atoms 1.5 + atoms -line')   # shown in every noise column
-MATCHED = {'eyem': 'atoms -eye', 'eye': 'atoms -eye', 'musc': 'atoms -muscle', 'muscle': 'atoms -muscle', 'elec': 'atoms -artifacts', 'electrode': 'atoms -artifacts', 'line': 'atoms -line'}
-
-
-def drop_pooled_muscle(keys):
-    """Column keys without the pooled muscle column of a window type that also has the annotated-pair one (TUAR: 30-90 Hz power of the annotated pairs replaces the
-    all-channel power in the figures; the pooled numbers stay in the .md tables)."""
-    return [k for k in keys if not (k.endswith('__muscle_left') and k.replace('__muscle_left', '__mpair_left') in keys)]
-
-
-def column_methods(methods, kind):
-    """The methods drawn in the column of one noise kind ('eyem_musc' = both): the general ones and the atom removal that matches the noise. The multi-task
-    filter and the other atom groups are left out of the figures (their numbers stay in the .md tables)."""
-    want = {MATCHED[t] for t in kind.split('_') if t in MATCHED}
-    return [m for m in methods if m in GENERAL or m in want]
 
 
 def describe(fig, methods, top=0.14):
@@ -124,10 +108,3 @@ def describe(fig, methods, top=0.14):
     for k, chunk in enumerate((lines[:half], lines[half:])):
         fig.text(0.01 + 0.5 * k, 0.005, '\n'.join(textwrap.fill(t, 95, subsequent_indent='    ') for t in chunk), fontsize=7.5, va='bottom', ha='left')
     return (0, top, 1, 0.97)
-
-
-def bar_legend(recipes, hatch=('', '//', '..', 'xx')):
-    """Legend handles for bars coloured by method: one grey hatched patch per recipe (only with several) and the grey control bar."""
-    from matplotlib.patches import Patch
-    h = [Patch(facecolor='#888888', hatch=hatch[i % len(hatch)], edgecolor='white', label=r) for i, r in enumerate(recipes)] if len(recipes) > 1 else []
-    return h + [Patch(facecolor='#cccccc', label='control (clean windows)')]

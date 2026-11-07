@@ -4,11 +4,11 @@ from model.Qlet.head.entries import ENTRY_TYPES, FEATURES_ALL
 
 # Per-entry keys: set at the top level as the default for every entry, or inside one entry.
 _ENTRY_KEYS = ('time_pool', 'time_rank', 'window', 'spatial_k', 'atom_rank', 'latent_proj',
-               'spatial_per_atom')
+               'spatial_per_atom', 'bands')
 
 
 _HEAD_DEFAULTS = dict(features=[{'type': 'atom_power'}], spatial_k=8, time_pool='learned', time_rank=2,
-                      window=None, atom_rank=4, latent_proj='learned', spatial_per_atom=False, dropout=0.5,
+                      window=None, atom_rank=4, latent_proj='learned', spatial_per_atom=False, bands=None, dropout=0.5,
                       latent_source='output', gate=None, drop_atoms=None)
 
 

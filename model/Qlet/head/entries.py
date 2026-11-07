@@ -72,16 +72,17 @@ class AtomPowerSmoothEntry(AtomPowerEntry):
 
 
 class RawBandEntry(_Entry):
-    """FFT band power (BANDS) of the mixed raw patches."""
+    """FFT band power of the mixed raw patches: BANDS (mu, beta), or the entry's own `bands` = [[lo, hi], ...] in Hz."""
     source = 'raw'
 
     def __init__(self, e):
         super().__init__(e)
-        self.time = _time_pool(e, len(BANDS))
+        self.bands = tuple(map(tuple, e.get('bands') or BANDS))
+        self.time = _time_pool(e, len(self.bands))
 
     @staticmethod
     def dim(e, K):
-        return _pooled_dim(e, K, len(BANDS))
+        return _pooled_dim(e, K, len(e.get('bands') or BANDS))
 
     def forward(self, x):
         e = self.e
@@ -89,7 +90,7 @@ class RawBandEntry(_Entry):
             x = x[:, :, _window_patches(e, x.shape[2], x.device)]
         sp = torch.fft.rfft(x, dim=-1).abs().pow(2)                                 # [B, K, N, bins]
         fr = torch.fft.rfftfreq(x.shape[-1], 1.0 / e['sample_freq']).to(sp.device)
-        p = torch.stack([sp[..., (lo <= fr) & (fr < hi)].sum(-1) for lo, hi in BANDS], -1)  # [B, K, N, 2]
+        p = torch.stack([sp[..., (lo <= fr) & (fr < hi)].sum(-1) for lo, hi in self.bands], -1)  # [B, K, N, n_bands]
         return torch.log(self.time(p.permute(0, 2, 1, 3)) + 1e-12).flatten(1)
 
 

@@ -10,8 +10,7 @@ from panels.shared.task_filter.cells import CHANNELS, FS, layout, names, slot_ma
 
 
 def _quadrature(D):
-    """D [M, L] unit templates -> each row's Hilbert quadrature partner (rFFT rotated by -90 degrees, DC / Nyquist zeroed, unit norm). Was AtomBank._quadrature
-    (the qlet bank, removed 2026-11-04): this file reads the archived qlet backbones' state ('atoms.D'), which build_from_checkpoint can no longer load."""
+    """D [M, L] unit waves -> each row's Hilbert quadrature partner (rFFT rotated by -90 degrees, DC / Nyquist zeroed, unit norm). Was AtomBank._quadrature."""
     Fd = torch.fft.rfft(D.float(), dim=-1) * (-1j)
     Fd[..., 0] = 0
     if D.shape[-1] % 2 == 0:
@@ -19,20 +18,39 @@ def _quadrature(D):
     return torch.nn.functional.normalize(torch.fft.irfft(Fd, n=D.shape[-1], dim=-1), dim=-1).to(D.dtype)
 
 
+class Gains(torch.Tensor):
+    """Gains [B, N, C, S, 2] of the source bank with the patches' own waves `.waves` [B, N, S, L] attached: its waves change per patch, so edited gains
+    (channel selection, the task filter, ASR / atom removal) can only be decoded with the waves they were encoded with. Torch ops keep the waves;
+    Backbone.patches fails loudly when they are missing or the batch no longer matches."""
+    waves = None
+
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        ret = super().__torch_function__(func, types, args, kwargs or {})
+        src = next((a for a in args if isinstance(a, Gains) and a.waves is not None), None)
+        if src is not None and isinstance(ret, Gains) and ret.waves is None:
+            ret.waves = src.waves
+        return ret
+
+
 class Backbone:
-    """The frozen backbone of output/Qlet/<backbone>: the model, its qlet templates D and quadrature partners H,
-    their dominant frequencies, and decoding of gains [B, N, C, S, 2] to waveforms [B, C, T]."""
+    """The frozen backbone of output/Qlet/<backbone>: the model, each slot's prior wave D (the source bank's mean wave: for peak frequencies), and decoding of
+    gains [B, N, C, S, 2] (a Gains tensor, from imputed_encoder) to waveforms [B, C, T] with the patches' own waves."""
 
     def __init__(self, bb):
         ck = torch.load(f'{bb}/pretrain/checkpoint/last.pth', map_location='cpu', weights_only=False)
         self.model = build_from_checkpoint(ck).eval()
-        D = ck['model_state_dict']['atoms.D']; P = np.abs(np.fft.rfft((D - D.mean(1, keepdim=True)).numpy(), axis=1)) ** 2
-        self.freqs = np.fft.rfftfreq(D.shape[1], 1 / FS)[P.argmax(1)]    # [S] peak of each template's spectrum
+        D = self.model.atoms.templates()[0].detach().cpu()
+        P = np.abs(np.fft.rfft((D - D.mean(1, keepdim=True)).numpy(), axis=1)) ** 2
+        self.freqs = np.fft.rfftfreq(D.shape[1], 1 / FS)[P.argmax(1)]    # [S] peak of each slot's prior wave
         D = torch.nn.functional.normalize(D, dim=-1); self.D, self.H = D.numpy(), _quadrature(D).numpy()
 
     def patches(self, g):                                                 # gains [B, N, C, S, 2] -> patches [B, C, N, L]
-        g = g.numpy() if torch.is_tensor(g) else g
-        return np.einsum('tncs,sl->tcnl', g[..., 0], self.D) + np.einsum('tncs,sl->tcnl', g[..., 1], self.H)
+        assert isinstance(g, Gains) and g.waves is not None and g.shape[0] == g.waves.shape[0] and g.shape[1] == g.waves.shape[1], \
+            'gains without their waves (or a different batch): decode only what imputed_encoder returned, through torch ops that keep the batch'
+        gt, w = g.as_subclass(torch.Tensor).detach().cpu().numpy(), g.waves.numpy()
+        assert not np.abs(gt[..., 1]).max() > 0, 'the source bank has no b gains'
+        return np.einsum('tncs,tnsl->tcnl', gt[..., 0], w)
 
     def decode(self, g):                                                  # -> [B, C, T], overlap-add at the 50% patch stride
         return overlap_add_patches(torch.from_numpy(self.patches(g)), self.D.shape[1] // 2).numpy()
@@ -53,8 +71,10 @@ def imputed_encoder(bb, ds, model, coords64):
         with torch.no_grad():
             for i in range(0, len(w), 64):
                 xp, _ = slice_patches(x[i:i + 64], pp['patch_length'], pp['patch_stride']); b, P = xp.shape[0], xp.shape[2]
-                out.append((ext64 if impute else ext)(xp, coords64[None].expand(b, -1, -1), torch.arange(P)[None].expand(b, P), valid[None].expand(b, -1), impute_missing=impute, return_z=want_z))
+                out.append((ext64 if impute else ext)(xp, coords64[None].expand(b, -1, -1), torch.arange(P)[None].expand(b, P), valid[None].expand(b, -1), impute_missing=impute, return_z=want_z, return_waves=not want_z))
         if want_z:
-            return torch.cat([o[0] for o in out]) * s_[:, :, :, None, None], torch.cat([o[1] for o in out])
-        return torch.cat(out) * s_[:, :, :, None, None]
+            raise NotImplementedError('the source bank panels decode with per-patch waves: want_z is not supported')
+        g = (torch.cat([o[0] for o in out]) * s_[:, :, :, None, None]).as_subclass(Gains)
+        g.waves = torch.cat([o[1] for o in out])
+        return g
     return encode

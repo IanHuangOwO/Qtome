@@ -63,7 +63,7 @@ def read_atoms(model, ds, keep, slots, device, bs=32):
     for ids, x, coords, t, valid in batches(ds, keep, bs):
         B, C, N, L = x.shape
         out = model.encode_atoms(x.to(device), coords.to(device), t.to(device), valid.to(device))
-        contrib = model.atoms.decode(out.amp)[:, slots.to(device)]                                  # [G, C*, S, L]
+        contrib = model.atoms.decode(out.amp, out.waves)[:, slots.to(device)]                                  # [G, C*, S, L]
         src = torch.einsum('gcsl,sc->gsl', contrib, w.to(device)).reshape(B, N, S, L).permute(0, 2, 1, 3)   # [B, S, N, L]
         sources.append(overlap_add_patches(src, model.patch_stride).cpu())                          # [B, S, T]
     return w.numpy(), torch.cat(sources).permute(1, 0, 2).reshape(S, -1).numpy(), (strength / count).float().numpy()

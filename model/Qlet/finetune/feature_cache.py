@@ -38,7 +38,7 @@ def _mne_version():
 
 
 _CODE_FILES = ('model/Qlet/Qlet.py', 'model/Qlet/patches.py', 'model/Qlet/embeddings.py', 'model/Qlet/ffn.py',
-               'model/Qlet/encoder.py', 'model/Qlet/atom_bank.py', 'model/Qlet/head/extractor.py',
+               'model/Qlet/encoder.py', 'model/Qlet/source_bank.py', 'model/Qlet/head/extractor.py',
                'model/Qlet/finetune/feature_cache.py')
 
 

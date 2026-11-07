@@ -140,18 +140,29 @@ def asr_clean(noisy, calib, chans, cutoff=20):
     return np.stack(np.split(asr.transform(_raw(noisy, chans)).get_data(), len(noisy), -1)).astype(np.float32)
 
 
-def iclabel_clean(noisy, chans, thr=0.8):
+def iclabel_clean(noisy, chans, thr=0.8, keep=None):
     """-> cleaned trials, number of components removed. Extended infomax ICA and ICLabel on the average-referenced copy
     (ICLabel's training reference); components labelled eye, muscle, heart, line noise or channel noise with probability
-    > thr are removed, and what they carry is subtracted from the trials in their own reference."""
+    > thr are removed, and what they carry is subtracted from the trials in their own reference.
+    keep: filled with the fitted `ica` and `classes`, the ICLabel class of every component ('uncertain' under thr), for ic_power."""
     import mne
     from mne_icalabel import label_components
     raw = _raw(noisy, chans).set_eeg_reference('average', projection=False)
     ica = mne.preprocessing.ICA(n_components=len(chans) - 1, method='infomax', fit_params=dict(extended=True), random_state=0).fit(raw)
     lab = label_components(raw, ica, method='iclabel')
-    ica.exclude = [i for i, (l, p) in enumerate(zip(lab['labels'], lab['y_pred_proba'])) if l not in ('brain', 'other') and p > thr]
+    classes = [l if p > thr else 'uncertain' for l, p in zip(lab['labels'], lab['y_pred_proba'])]
+    ica.exclude = [i for i, c in enumerate(classes) if c not in ('brain', 'other', 'uncertain')]
+    if keep is not None:
+        keep.update(ica=ica, classes=classes)
     removed = raw.get_data() - ica.apply(raw.copy()).get_data()
     return noisy - np.stack(np.split(removed, len(noisy), -1)).astype(np.float32), len(ica.exclude)
+
+
+def ic_power(w, chans, keep):
+    """trials [B, C, T] (volts) -> [n components] power each component of keep['ica'] puts into the channels (squared pattern norm x source power), on the average
+    reference; a fixed unmixing, so every method's output is read through the same components."""
+    raw = _raw(w, chans).set_eeg_reference('average', projection=False)
+    return (keep['ica'].get_components() ** 2).sum(0) * (keep['ica'].get_sources(raw).get_data() ** 2).mean(1)
 
 
 def subjects(ds):                                                         # compiled trials per subject, numeric order

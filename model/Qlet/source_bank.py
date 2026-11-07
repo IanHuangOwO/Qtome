@@ -51,10 +51,12 @@ class SourceBank(nn.Module):
         return amp[..., 0, None] * waves[:, None]
 
     @torch.no_grad()
-    def dense_amp(self, z, valid_channels=None):
+    def dense_amp(self, z, valid_channels=None, return_waves=False):
         zn = self.input_norm(z)
-        a = self._amp(zn, self._pool(zn, valid_channels))
-        return torch.stack([a, torch.zeros_like(a)], -1)
+        m = self._pool(zn, valid_channels)
+        a = self._amp(zn, m)
+        amp = torch.stack([a, torch.zeros_like(a)], -1)
+        return (amp, self.waves(m)) if return_waves else amp
 
     def forward(self, z, valid_channels=None, rank=False):
         zn = self.input_norm(z)

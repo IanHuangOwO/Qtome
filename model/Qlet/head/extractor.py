@@ -12,7 +12,7 @@ class AtomExtractor(nn.Module):
         self.register_buffer('channel_idx', torch.as_tensor(channel_idx, dtype=torch.long))
 
     @torch.no_grad()
-    def forward(self, x, coords, time_idx=None, valid_channels=None, impute_missing=False, return_z=False):
+    def forward(self, x, coords, time_idx=None, valid_channels=None, impute_missing=False, return_z=False, return_waves=False):
         """return_z: False, True / 'output' (the encoder output the qlets read) or 'bottleneck' (the
         deepest stage, linearly upsampled back to the patch grid)."""
         """impute_missing (experiment, 2026-09-25): feed every missing channel as the pretrain
@@ -30,11 +30,15 @@ class AtomExtractor(nn.Module):
                                             valid_channels=vmask)                       # [B, C, N, D]
         zg = z.permute(0, 2, 1, 3).reshape(B * N, C, -1)
         vg = vmask[:, None].expand(B, N, C).reshape(B * N, C)                             # the bank pools over real channels only, as in pretraining
-        amp = self.backbone.atoms.dense_amp(zg, valid_channels=vg)
+        if return_waves:   # the source bank's waves change per patch: [B, N, S, L] beside the gains (panels that decode edited gains)
+            amp, waves = self.backbone.atoms.dense_amp(zg, valid_channels=vg, return_waves=True)
+            waves = waves.reshape(B, N, *waves.shape[1:]).float()
+        else:
+            amp = self.backbone.atoms.dense_amp(zg, valid_channels=vg)
         amp = amp.reshape(B, N, C, -1, 2).float() * vmask.float()[:, None, :, None, None]
         amp = amp[:, :, self.channel_idx]                                                 # [B, N, Cv, S, 2]
         if return_z:   # z for the latent_* head entries: [B, N, Cv, D]
             if return_z == 'bottleneck':
                 z = self.backbone.encoder.upsample_bottleneck(N)
             return amp, z.permute(0, 2, 1, 3)[:, :, self.channel_idx].float()
-        return amp
+        return (amp, waves) if return_waves else amp
