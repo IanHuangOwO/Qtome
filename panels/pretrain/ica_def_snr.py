@@ -68,6 +68,7 @@ def draw(ctx):
             aucs[ds] = {k: np.nanmean(x) for k, x in v.items()}
     L += ['', '| dataset | AUC share | AUC absolute artifact power | AUC shuffled | precision (share > 0.5) | recall (share > 0.5) |', '|---|---|---|---|---|---|']
     L += [f'| {ds} | ' + ' | '.join(f'{a[k]:.2f}' for k in ('share', 'abs', 'shuffle', 'prec', 'rec')) + ' |' for ds, a in aucs.items()]
+    L += ['', 'artifact share = the window\'s artifact power / the window\'s power over all components (how much of the window is artifact, whatever its loudness; 0 to 1; a quiet window with one eye component scores high). absolute artifact power = the window\'s artifact power / the recording\'s median window total power (how loud the artifact is, in units of a typical window of that recording; 1 = as loud as a typical whole window; a loud brain-only window scores 0). The AUC is the chance that a random annotated artifact window scores higher than a random background window of the same recording (0.5 = no better than chance).']
     open(D.out('snr', 'all', 'md'), 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
     fig, ax = plt.subplots(1, 2, figsize=(15, 4.5)); pos, lab, col = [], [], []
     for i, (ds, d) in enumerate(data.items()):
@@ -81,4 +82,5 @@ def draw(ctx):
         for i, k in enumerate(('share', 'abs', 'shuffle')):
             ax[1].bar(x + (i - 1) * 0.27, [a[k] for a in aucs.values()], 0.25, label={'share': 'artifact share', 'abs': 'absolute artifact power', 'shuffle': 'shuffled labels'}[k])
         ax[1].axhline(0.5, color='k', lw=.8, ls='--'); ax[1].set_xticks(x); ax[1].set_xticklabels(list(aucs)); ax[1].set_ylim(0.3, 1); ax[1].set_title('AUC of the window score against the annotation'); ax[1].legend(fontsize=8)
-    fig.tight_layout(); fig.savefig(D.out('snr', '', 'png'), dpi=110); plt.close(fig); print('  -> ' + D.out('snr', '', 'png'))
+    fig.text(0.5, 0.005, 'artifact share = artifact power / all components\' power in the window (how much of it is artifact).  absolute artifact power = artifact power / the median window\'s total power of the recording (how loud the artifact is).', ha='center', fontsize=8)
+    fig.tight_layout(rect=(0, 0.04, 1, 1)); fig.savefig(D.out('snr', '', 'png'), dpi=110); plt.close(fig); print('  -> ' + D.out('snr', '', 'png'))

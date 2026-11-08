@@ -1,4 +1,4 @@
-"""The denoising methods the noise_removal panels compare, applied to windows of one dataset: raw (nothing), ICLabel (the ICA artifact components removed: the reference by construction), backbone64
+"""The denoising methods the denoiser_ica panels compare, applied to windows of one dataset: raw (nothing), ICLabel (the ICA artifact components removed: the reference by construction), backbone64
 (the reconstruction, nothing removed), the multi-task filter, atom removal by each qlet's ICLabel class, ASR (cutoff 20 and 5) and ASR in the qlet space (cutoff 1.5)."""
 import numpy as np
 import torch

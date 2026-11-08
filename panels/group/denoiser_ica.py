@@ -1,5 +1,5 @@
-"""noise_removal: what each denoising method does to the noise, defined by ICA + ICLabel (main scores on the hard classes, class above the threshold; soft columns weight component power by ICLabel's probabilities as a sensitivity read; windows are ranked by the soft score for targeting), per recipe (mean over its seeds, SE over the seeds;
-with one seed, over the recordings) -> noise_removal.md (tables) and noise_removal_<dataset>.png. Needs the pretrain panels noise_removal (and noise_removal_task for the task table) on each backbone; their docstrings have the definition.
+"""denoiser_ica: what each denoising method does to the noise, defined by ICA + ICLabel (main scores on the hard classes, class above the threshold; soft columns weight component power by ICLabel's probabilities as a sensitivity read; windows are ranked by the soft score for targeting), per recipe (mean over its seeds, SE over the seeds;
+with one seed, over the recordings) -> denoiser_ica.md (tables) and denoiser_ica_<dataset>.png. Needs the pretrain panels denoiser_ica (and denoiser_ica_task for the task table) on each backbone; their docstrings have the definition.
 Per dataset: table and a figure of three panels: (1) trade-off: noise removed as a share of what ICLabel removes (x) against brain kept (y); (2) double ICLabel: the soft artifact power a fresh ICA finds in each method's output
 (raw = before, the others after, as a share of raw's total power); (3) targeting: the share of the artifact power a method removes in each fifth of the windows ranked by raw artifact share. Task table: balanced accuracy
 change of each method against raw and against random removal of as many components. Grounding: raw = 0 removed, 1 kept; ICLabel = 1 removed by definition."""
@@ -32,10 +32,10 @@ def seed_stats(z, ds):
 
 
 def compute(ctx):
-    data = load_all(ctx.groups, load_npz, 'noise_removal.npz')
-    task = load_all(ctx.groups, load_npz, 'noise_removal_task.npz')
+    data = load_all(ctx.groups, load_npz, 'denoiser_ica.npz')
+    task = load_all(ctx.groups, load_npz, 'denoiser_ica_task.npz')
     if not data:
-        print('  no noise_removal numbers: run the pretrain panel noise_removal on each backbone'); return
+        print('  no denoiser_ica numbers: run the pretrain panel denoiser_ica on each backbone'); return
     first = next(iter(data.values()))[0]; methods = [str(m) for m in first['methods']]; datasets = [str(d) for d in first['datasets']]; am = [str(m) for m in first['after_methods']]
     out, L = {'methods': np.array(methods), 'datasets': np.array(datasets), 'after_methods': np.array(am)}, []
     for ds in datasets:
@@ -75,12 +75,12 @@ def compute(ctx):
                 for j, m in enumerate(tm):
                     acc = mean_se([np.nanmean(b[:, j]) for b in bal]); d1 = mean_se([np.nanmean(b[:, j] - b[:, ri]) for b in bal]); d2 = mean_se([np.nanmean(b[:, j] - b[:, rr]) for b in bal])
                     L.append(f'| {m} | {acc[0]:.3f} ({acc[1]:.3f}) | {d1[0]:+.3f} ({d1[1]:.3f}) | {d2[0]:+.3f} ({d2[1]:.3f}) |')
-    np.savez(ctx.numbers('noise_removal.npz'), recipes=np.array(list(data)), **out)
-    open(ctx.numbers('noise_removal.md'), 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
+    np.savez(ctx.numbers('denoiser_ica.npz'), recipes=np.array(list(data)), **out)
+    open(ctx.numbers('denoiser_ica.md'), 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
 
 
 def draw(ctx):
-    z = np.load(ctx.numbers('noise_removal.npz')); methods = [str(m) for m in z['methods']]; am = [str(m) for m in z['after_methods']]; recs = [str(r) for r in z['recipes']]; col = color_of(recs)
+    z = np.load(ctx.numbers('denoiser_ica.npz')); methods = [str(m) for m in z['methods']]; am = [str(m) for m in z['after_methods']]; recs = [str(r) for r in z['recipes']]; col = color_of(recs)
     for ds in map(str, z['datasets']):
         rd = [r for r in recs if f'{ds}__{r}__removed' in z.files]
         if not rd:
@@ -103,4 +103,4 @@ def draw(ctx):
         a.set_xlabel('windows ranked by raw artifact share (1 = lowest, 5 = highest)'); a.set_ylabel('share of the bin\'s artifact power removed'); a.set_title('targeting', fontsize=9); a.axhline(0, color='k', lw=.6)
         ax[0].legend(fontsize=6, ncol=2, loc='lower left')
         fig.suptitle(f'{ds}: noise = ICA components ICLabel calls artifact (ICA fitted on the windows themselves); every output read through that one unmixing; mean over 3 seeds. Grounding: raw = 0 removed, 1 kept; ICLabel = 1 removed, 1 kept.', fontsize=9)
-        fig.tight_layout(rect=describe(fig, methods, 0.30)); out = ctx.figure(f'noise_removal_{ds}.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
+        fig.tight_layout(rect=describe(fig, methods, 0.30)); out = ctx.figure(f'denoiser_ica_{ds}.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')

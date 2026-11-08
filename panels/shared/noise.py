@@ -1,4 +1,4 @@
-"""Shared by the two noise_removal panels (pretrain: numbers of one backbone, group: figures across seeds): the ICLabel classes, the methods and their colours."""
+"""Shared by the two denoiser_ica panels (pretrain: numbers of one backbone, group: figures across seeds): the ICLabel classes, the methods and their colours."""
 CLASSES = ('brain', 'other', 'uncertain', 'eye', 'muscle', 'heart', 'line noise', 'channel noise')   # ICLabel class of an ICA component; 'uncertain' = its top class is under the threshold
 ARTIFACT = CLASSES[3:]                                                                          # the classes that count as noise (and that the ICLabel baseline removes)
 ATOM_GROUPS = {'atoms -eye': ('eye',), 'atoms -muscle': ('muscle',), 'atoms -line': ('line noise', 'channel noise'),

@@ -1,5 +1,5 @@
 """Shared by the ica_def_* panels, which test the ICA + ICLabel definition of noise itself (stability, per-window SNR, task information in the artifact part). They are separate from the
-noise_removal panels, which use the definition to score denoising methods. Sampling, cached fits, per-window component power, component removal, output paths."""
+denoiser_ica panels, which use the definition to score denoising methods. Sampling, cached fits, per-window component power, component removal, output paths."""
 import glob
 import os
 

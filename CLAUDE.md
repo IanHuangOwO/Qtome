@@ -47,7 +47,7 @@ python -m tools.misc.run_queue output/queue/<plan>.plan --max-parallel 2 --threa
 # other panels; presets are tagged in each panel's PRESETS). Pretrain = one backbone -> numbers in
 # output/Qlet/<backbone>/pretrain/analysis/, figures in docs/figures/runs/<backbone>/pretrain/ (standard: backbone_eval,
 # attention_range, atom_usage, ridge_probe, atom_vs_raw, atom_templates, atom_duplicates, atom_labels, snapshot,
-# training_dashboard, (noise_removal is on request: ICA / ICLabel-defined noise on TUAR, TUEV and PhysionetMI windows, needs atom_labels and the three loso impute64 cells); quick: attention_range, atom_usage, ridge_probe, atom_vs_raw, atom_templates, atom_duplicates; on request: atom_distribution, codebook (each loads every pretrain dataset: ~20-30 min),
+# training_dashboard, (denoiser_ica is on request: ICA / ICLabel-defined noise on TUAR, TUEV and PhysionetMI windows, needs atom_labels and the three loso impute64 cells); quick: attention_range, atom_usage, ridge_probe, atom_vs_raw, atom_templates, atom_duplicates; on request: atom_distribution, codebook (each loads every pretrain dataset: ~20-30 min),
 # coord_robustness, long_context, profile, other task_filter_*; finetune: atom_maps,
 # probe_maps, class_snapshots, seed_equivalence, training_dashboard). Judge each change by its own mechanism metric, not finetuning
 # (ADR 0020). `--redraw` draws again from the saved numbers; `--panel <name> --help` shows a panel's own options. Writing a panel:
@@ -59,9 +59,9 @@ python analyze.py pretrain --panel profile [--train]                    # parame
 # Group = several backbones compared in one folder -> numbers in output/Qlet/<common name of the backbones>_analysis/ (--out overrides), figures in docs/figures/<that folder's name>/. A group name is <recipe>_s<seed> (s1, small_s2) or a bare s1;
 # the recipe is the name without the seed, so one run can hold a recipe's seeds (qlet_tiny_v4flat_onephase_analysis) or several recipes (mean +- SE over each recipe's seeds).
 # The stage was called `finetune` until 2026-10-27 (that name still works). Standard panels: summary, atom_seed_match (all seed pairs; skipped with one group), and from the numbers the pretrain panels saved under each backbone: backbone_eval (masked MSE per mask), atom_labels
-# (ICLabel classes per seed and their agreement across seeds), noise_removal (noise = the ICA components ICLabel calls artifacts; noise left, brain kept, RRMSE / CC against the brain-only signal; raw and ICLabel are the grounding rows)
-# on request: report, gradient_correlation, subspace_affinity, pretrain_alignment. The noise_removal group panel needs the pretrain panels atom_labels and noise_removal run on every backbone first (2026-11-07 restart: the earlier TUAR band / annotation panels, the synthetic-noise panel, noise_classify and asr_cutoff were deleted).
-# Figures that describe one backbone stay in docs/figures/runs/<backbone>/; figures that compare backbones or seeds live here. The noise_removal pretrain panel saves numbers only.
+# (ICLabel classes per seed and their agreement across seeds), denoiser_ica (noise = the ICA components ICLabel calls artifacts; noise left, brain kept, RRMSE / CC against the brain-only signal; raw and ICLabel are the grounding rows)
+# on request: report, gradient_correlation, subspace_affinity, pretrain_alignment. The denoiser_ica group panel needs the pretrain panels atom_labels and denoiser_ica run on every backbone first (2026-11-07 restart: the earlier TUAR band / annotation panels, the synthetic-noise panel, noise_classify and asr_cutoff were deleted).
+# Figures that describe one backbone stay in docs/figures/runs/<backbone>/; figures that compare backbones or seeds live here. The denoiser_ica pretrain panel saves numbers only.
 python analyze.py group --group base=<backbone> --group X=<backbone> --ref base [--head frozen_learned] [--panel <name> ...]
 # Cross-task gradient panels (on request, per backbone; EEG-FM-Bench Figs. 3, 4, 8): backbone gradients of each finetune cell's trained head, shared probe cached as gradient_probe_<group>.npz
 python analyze.py group --group base=<backbone> --head <head> --panel gradient_correlation --panel subspace_affinity --panel pretrain_alignment [--cells <cell> ...]
@@ -76,7 +76,7 @@ python analyze.py pretrain --run <backbone> --panel task_filter_build           
 python analyze.py pretrain --run <backbone> --panel task_filter_filter [--share 0.1]   # the filter alone: importance maps, power kept of white input
 python analyze.py pretrain --run <backbone> --panel task_filter_eval [--filter-test mi p300 noise] [--target <ds> ...]
 python analyze.py pretrain --run <backbone> --panel task_filter_panel --target <ds> [--share 0.1]
-python analyze.py pretrain --run <backbone> --panel noise_removal [--nr-datasets TUAR TUEV PhysionetMI --nr-patients 8 --nr-windows 80]   # noise = ICA components ICLabel calls artifacts; every method read through that ICA; raw and ICLabel ground the pipeline
+python analyze.py pretrain --run <backbone> --panel denoiser_ica [--nr-datasets TUAR TUEV PhysionetMI --nr-patients 8 --nr-windows 80]   # noise = ICA components ICLabel calls artifacts; every method read through that ICA; raw and ICLabel ground the pipeline
 python analyze.py pretrain --run <backbone> --panel task_filter_compare --target <ds> [--single <source ds>]   # multi-task filter vs ASR / ICLabel (single-task filter only with --single: it lost)
 ```
 

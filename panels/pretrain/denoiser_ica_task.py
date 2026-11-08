@@ -1,4 +1,4 @@
-"""noise_removal_task: does a denoiser keep the task information? -> pretrain/analysis/noise_removal_task.npz (numbers only; the group panel noise_removal reads them). Labelled datasets only: BNCI2014001 (4-class MI)
+"""denoiser_ica_task: does a denoiser keep the task information? -> pretrain/analysis/denoiser_ica_task.npz (numbers only; the group panel denoiser_ica reads them). Labelled datasets only: BNCI2014001 (4-class MI)
 and BNCI2014009 (P300). Per subject, every method is applied to the subject's trials (panels/shared/denoise_methods.py), then the same cross-validated shrinkage LDA as panels/pretrain/ica_def_task.py (balanced accuracy).
 Rows: raw, ICLabel (the artifact components removed), random-removed (as many randomly chosen ICA components removed as ICLabel removed, mean of draws: the dimension control), backbone64, multi-task 0.5, atoms -artifacts, ASR.
 Read: method minus raw (does it cost task information?) and method minus random-removed (is the loss specific?). The ICA behind ICLabel is the one of ica_def_task (shared cache); subjects without an artifact component have no random row."""
@@ -20,9 +20,9 @@ METHODS = ('raw', 'ICLabel', 'random-removed', 'backbone64', 'multi-task 0.5', '
 def add_args(flags):
     flags.add('--filter-source', default='multi', help="'multi' or a dataset name")
     flags.add('--filter-sources', nargs='+', help='the datasets whose heads build the multi filter (default: task_filter/fit.py SOURCES)')
-    flags.add('--nr-thr', type=float, default=0.5, help='noise_removal: ICLabel probability for the ICLabel method')
-    flags.add('--nrt-datasets', nargs='+', default=['BNCI2014001', 'BNCI2014009'], help='noise_removal_task: the labelled datasets')
-    flags.add('--task-draws', type=int, default=3, help='ica_def_task / noise_removal_task: random component draws for the control rows')
+    flags.add('--nr-thr', type=float, default=0.5, help='denoiser_ica: ICLabel probability for the ICLabel method')
+    flags.add('--nrt-datasets', nargs='+', default=['BNCI2014001', 'BNCI2014009'], help='denoiser_ica_task: the labelled datasets')
+    flags.add('--task-draws', type=int, default=3, help='ica_def_task / denoiser_ica_task: random component draws for the control rows')
 
 
 def compute(ctx):
@@ -48,4 +48,4 @@ def compute(ctx):
             res.append([row.get(m, (np.nan, np.nan)) for m in METHODS])
             print(f'  {ds} {len(res)}: {len(art)} artifact components, balanced accuracy ' + ' '.join(f'{m} {r[0]:.2f}' for m, r in zip(METHODS, res[-1])), flush=True)
         arrays[ds] = np.array(res, float)
-    save_npz(ctx.numbers('noise_removal_task.npz'), methods=np.array(METHODS), datasets=np.array(ctx.args.nrt_datasets), **arrays)
+    save_npz(ctx.numbers('denoiser_ica_task.npz'), methods=np.array(METHODS), datasets=np.array(ctx.args.nrt_datasets), **arrays)

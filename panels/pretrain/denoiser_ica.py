@@ -1,5 +1,5 @@
-"""noise_removal: how much of the noise do the denoising methods take out, with the noise defined by ICA and ICLabel (soft, no class cut-off) -> pretrain/analysis/noise_removal.npz (numbers only; the group
-panel noise_removal draws the tables and figures). Needs the atom_labels panel (atom removal) and the multi-task filter (task_filter_build). The definition was tested in docs/notes/reports/2026-11-08-ica-definition-tests-report.md.
+"""denoiser_ica: how much of the noise do the denoising methods take out, with the noise defined by ICA and ICLabel (soft, no class cut-off) -> pretrain/analysis/denoiser_ica.npz (numbers only; the group
+panel denoiser_ica draws the tables and figures). Needs the atom_labels panel (atom removal) and the multi-task filter (task_filter_build). The definition was tested in docs/notes/reports/2026-11-08-ica-definition-tests-report.md.
 
 Definition. Per recording (panels/shared/ica_def.py windows: --nr-windows, one scale per recording; TUAR and TUEV samples are half annotated-artifact windows by design), one extended infomax ICA with channels - 1 components on the
 raw windows (fit A) and ICLabel's probabilities for its components. Every method's output is read through that one unmixing. Soft scores: a component's power in a window counts as artifact power with weight = ICLabel's probability
@@ -29,11 +29,11 @@ NB = 5
 def add_args(flags):
     flags.add('--filter-source', default='multi', help="'multi' or a dataset name")
     flags.add('--filter-sources', nargs='+', help='the datasets whose heads build the multi filter (default: task_filter/fit.py SOURCES)')
-    flags.add('--nr-datasets', nargs='+', default=['TUAR', 'TUEV', 'CHB_MIT', 'PhysionetMI'], help='noise_removal: the datasets (real artifacts, clinical, a mostly clean dense-montage one)')
-    flags.add('--nr-patients', type=int, default=8, help='noise_removal: recordings per dataset (spread out)')
-    flags.add('--nr-windows', type=int, default=120, help='noise_removal: windows per recording (120 shares the ICA cache of the ica_def panels)')
-    flags.add('--nr-thr', type=float, default=0.5, help='noise_removal: ICLabel probability for the hard counts and for the ICLabel method')
-    flags.add('--nr-after-recs', type=int, default=8, help='noise_removal: recordings (of --nr-patients) that also get the double-ICLabel rows (a fresh ICA per method)')
+    flags.add('--nr-datasets', nargs='+', default=['TUAR', 'TUEV', 'CHB_MIT', 'PhysionetMI'], help='denoiser_ica: the datasets (real artifacts, clinical, a mostly clean dense-montage one)')
+    flags.add('--nr-patients', type=int, default=8, help='denoiser_ica: recordings per dataset (spread out)')
+    flags.add('--nr-windows', type=int, default=120, help='denoiser_ica: windows per recording (120 shares the ICA cache of the ica_def panels)')
+    flags.add('--nr-thr', type=float, default=0.5, help='denoiser_ica: ICLabel probability for the hard counts and for the ICLabel method')
+    flags.add('--nr-after-recs', type=int, default=8, help='denoiser_ica: recordings (of --nr-patients) that also get the double-ICLabel rows (a fresh ICA per method)')
 
 
 def _after(y, chans, ds, thr, total, scale, keep=None, proba=None):
@@ -95,7 +95,7 @@ def compute(ctx):
             print(f'  {ds} {name}: {int(ma.sum())} artifact / {int(mb.sum())} brain of {len(ma)} components, soft artifact share of raw {row["sart"][i_raw]:.2f}, GROUNDING {"ok" if ok else "FAIL"}', flush=True)
         for k, v in res.items():
             arrays[f'{ds}__{k}'] = np.array(v, float)
-    save_npz(ctx.numbers('noise_removal.npz'), methods=np.array(methods), after_methods=np.array(after_methods or []), after_fields=np.array(AFTER_FIELDS), datasets=np.array(ctx.args.nr_datasets), thr=np.array(thr), **arrays)
+    save_npz(ctx.numbers('denoiser_ica.npz'), methods=np.array(methods), after_methods=np.array(after_methods or []), after_fields=np.array(AFTER_FIELDS), datasets=np.array(ctx.args.nr_datasets), thr=np.array(thr), **arrays)
     for ds in ctx.args.nr_datasets:
         a = arrays[f'{ds}__sart']
         if len(a):

@@ -1,5 +1,5 @@
-"""ica_label_check: what ICA and ICLabel find in each annotated label of a dataset, and what a second ICA finds after the artifact components are removed -> output/ica_label_check/<dataset>.npz,
-<dataset>.md (the table) and docs/figures/ica_label_check/<dataset>.png (the paired figure). No backbone needed (run with --panel ica_label_check and no --run).
+"""ica_components: what ICA and ICLabel find in each annotated label of a dataset, and what a second ICA finds after the artifact components are removed -> output/ica_components/<dataset>.npz,
+<dataset>.md (the table) and docs/figures/ica_components/<dataset>.png (the paired figure). No backbone needed (run with --panel ica_components and no --run).
 
 Per recording and label (that label's windows only, at least --ilc-min-windows, up to 120, scaled to unit spread per window; --ilc-recs recordings per label, spread out), extended infomax ICA with channels - 1
 components, ICLabel (a component takes its top class above --ilc-thr, else 'uncertain'). Then the artifact components (eye, muscle, heart, line noise, channel noise) are removed and the ICA is fitted again with the same number of components (channels - 1): the cleaned windows have fewer independent
@@ -30,14 +30,14 @@ NW, K = 120, len(CLASSES)                                                  # a r
 
 
 def add_args(flags):
-    flags.add('--ilc-dataset', default='TUEV', choices=sorted(LABELS), help='ica_label_check: the dataset')
-    flags.add('--ilc-thr', type=float, default=0.5, help='ica_label_check: ICLabel probability a component needs to take its class')
-    flags.add('--ilc-recs', type=int, default=30, help='ica_label_check: recordings per label (spread out)')
-    flags.add('--ilc-min-windows', type=int, default=15, help='ica_label_check: windows a label needs in a recording')
+    flags.add('--ilc-dataset', default='TUEV', choices=sorted(LABELS), help='ica_components: the dataset')
+    flags.add('--ilc-thr', type=float, default=0.5, help='ica_components: ICLabel probability a component needs to take its class')
+    flags.add('--ilc-recs', type=int, default=30, help='ica_components: recordings per label (spread out)')
+    flags.add('--ilc-min-windows', type=int, default=15, help='ica_components: windows a label needs in a recording')
 
 
 def _out(ds, ext):
-    path = os.path.join('output', 'ica_label_check', f'{ds}.{ext}') if ext != 'png' else os.path.join(FIGURES, 'ica_label_check', f'{ds}.png')
+    path = os.path.join('output', 'ica_components', f'{ds}.{ext}') if ext != 'png' else os.path.join(FIGURES, 'ica_components', f'{ds}.png')
     os.makedirs(os.path.dirname(path), exist_ok=True)
     return path
 
@@ -119,6 +119,6 @@ def draw(ctx):
                 for j, c in enumerate(CLASSES):
                     a.barh(ypos[(lab, i)], v[j], 0.85, left=left, color=CLASS_COLORS[c], label=c if (lab, i) == (labs[0], 0) else None, linewidth=0); left += v[j]
         a.set_yticks(list(ypos.values())); a.set_yticklabels([f'{lab if i == 0 else ""}  {COND[i]}' for (lab, i) in ypos], fontsize=8); a.invert_yaxis(); a.set_title(title, fontsize=10)
-    ax[1].set_yticklabels([]); ax[0].legend(fontsize=7, loc='lower right', ncol=2)
+    ax[1].set_yticklabels([]); h, l = ax[0].get_legend_handles_labels(); fig.legend(h, l, loc='lower center', ncol=8, fontsize=8, frameon=False)
     fig.suptitle(f'{ds}: ICLabel classes of the ICA components per label, before the cleaning and after it (the ICA fitted again with the same number of components); threshold {float(z["thr"]):g}', fontsize=9)
-    fig.tight_layout(rect=(0, 0, 1, 0.96)); out = _out(ds, 'png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
+    fig.tight_layout(rect=(0, 0.06, 1, 0.96)); out = _out(ds, 'png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
