@@ -75,8 +75,28 @@ def compute(ctx):
                 for j, m in enumerate(tm):
                     acc = mean_se([np.nanmean(b[:, j]) for b in bal]); d1 = mean_se([np.nanmean(b[:, j] - b[:, ri]) for b in bal]); d2 = mean_se([np.nanmean(b[:, j] - b[:, rr]) for b in bal])
                     L.append(f'| {m} | {acc[0]:.3f} ({acc[1]:.3f}) | {d1[0]:+.3f} ({d1[1]:.3f}) | {d2[0]:+.3f} ({d2[1]:.3f}) |')
+                    for kk, vv in (('acc', acc), ('draw', d1)):
+                        out[f'task__{ds}__{r}__{kk}_{m}'] = vv[0]; out[f'task__{ds}__{r}__{kk}_{m}_se'] = vv[1]
+                out[f'task__{ds}__{r}__n'] = np.array(len(a[0])); out.setdefault('task_methods', np.array(tm)); out['task_datasets'] = np.array(sorted({*map(str, out.get('task_datasets', [])), ds}))
     np.savez(ctx.numbers('denoiser_ica.npz'), recipes=np.array(list(data)), **out)
     open(ctx.numbers('denoiser_ica.md'), 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
+
+
+def draw_task(ctx, z, recs):
+    """Task information after each method (one figure): change of the balanced accuracy against raw, per labelled dataset; the random-removed row is the control for 'any removal of as many components'."""
+    if 'task_datasets' not in z.files:
+        return
+    tm = [str(m) for m in z['task_methods']]; tds = [str(d) for d in z['task_datasets']]; r = recs[0]
+    fig, ax = plt.subplots(1, len(tds), figsize=(6.5 * len(tds), 4.6), sharey=True)
+    for a, ds in zip(np.atleast_1d(ax), tds):
+        shown = [m for m in tm if m != 'raw']; y = np.arange(len(shown))[::-1]
+        mu = [z[f'task__{ds}__{r}__draw_{m}'] for m in shown]; se = [z[f'task__{ds}__{r}__draw_{m}_se'] for m in shown]
+        a.barh(y, mu, 0.7, xerr=se, color=[COLORS.get(m, '#888888') for m in shown]); a.axvline(0, color='k', lw=.8)
+        a.axvline(z[f'task__{ds}__{r}__draw_random-removed'], color='#999999', lw=1, ls='--')
+        a.set_yticks(y); a.set_yticklabels(shown, fontsize=9); a.set_xlabel('change in balanced accuracy against raw\n(mean over subjects; line = SE over seeds)', fontsize=9)
+        a.set_title(f'{ds}: raw {float(z[f"task__{ds}__{r}__acc_raw"]):.3f} (chance {1 / (4 if ds == "BNCI2014001" else 2):.2f})', fontsize=10)
+    fig.suptitle('Does the removal hurt the downstream task? Shrinkage LDA, 5-fold CV per subject, on each method\'s output\n(MI: BNCI2014001 band power; P300: BNCI2014009 epoch). Left of 0 = lost task information; dashed line = as many random components removed as ICLabel removes.', fontsize=9)
+    fig.tight_layout(rect=(0, 0, 1, 0.88)); out = ctx.figure('denoiser_ica_task.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
 
 
 def draw(ctx):
@@ -104,3 +124,4 @@ def draw(ctx):
         ax[0].legend(fontsize=6, ncol=2, loc='lower left')
         fig.suptitle(f'{ds}: noise = ICA components ICLabel calls artifact (ICA fitted on the windows themselves); every output read through that one unmixing; mean over 3 seeds. Grounding: raw = 0 removed, 1 kept; ICLabel = 1 removed, 1 kept.', fontsize=9)
         fig.tight_layout(rect=describe(fig, methods, 0.30)); out = ctx.figure(f'denoiser_ica_{ds}.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
+    draw_task(ctx, z, recs)
