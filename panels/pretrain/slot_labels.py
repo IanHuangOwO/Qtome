@@ -23,6 +23,7 @@ from panels.shared.eval_windows import batches, eval_windows
 
 PRESETS = {'standard'}
 CLASSES = ('brain', 'muscle', 'eye', 'heart', 'line noise', 'channel noise', 'other')   # mne_icalabel's column order
+AGREE_LEVELS = ('window', 'recording', 'dataset', 'seeds')   # the levels of the gallery's agreement columns (across datasets is one pooled number: only in the group figure)
 UV = 10.0                      # shortcut: stand-in for microvolts per z-score unit (a typical EEG standard deviation)
 
 
@@ -165,9 +166,10 @@ def _read(ctx, dsname):
     print('  ICLabel class of the atoms: ' + ', '.join(f'{c} {int((best == i).sum())}' for i, c in enumerate(CLASSES) if (best == i).any()))
 
 
-def render_gallery(zs, out, titles=None, name=''):
+def render_gallery(zs, out, titles=None, name='', agree=None):
     """The slot_labels figure from the saved numbers: for each z in zs (one backbone each) a block of topography, spectrum (ICLabel's feature) and ICLabel class probabilities of every atom, atoms of a block
-    ordered by its own peak frequency, the blocks side by side (atoms are not matched across seeds). Also used by the group panel slot_gallery."""
+    ordered by its own peak frequency, the blocks side by side (atoms are not matched across seeds). Also used by the group panel slot_gallery. agree: per block {'class': [S, L], 'prob': [S, L]} (the slot's label agreement
+    at L levels, the group panel slot_labels) -> two more columns of small heatmaps."""
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
@@ -176,11 +178,12 @@ def render_gallery(zs, out, titles=None, name=''):
     windows = f'{int(zs[0]["n_windows"])} windows of {dn}' if dn else f'{int(zs[0]["n_windows"])} held-out dense-cap windows'
     S = max(len(z['peak']) for z in zs); titles = titles or [''] * n
     colors = ('#1baf7a', '#eb6834', '#2a78d6', '#9a5fd0', '#eda100', '#888888', '#cccccc'); freqs = np.arange(1, 101)
-    fig, axes = plt.subplots(S, 3 * n, figsize=(11.5 * n, 0.72 * S + 1.4), gridspec_kw={'width_ratios': [1.0, 1.5, 2.0] * n}, squeeze=False)
+    m = 3 if agree is None else 5                                                                      # columns per block
+    fig, axes = plt.subplots(S, m * n, figsize=((11.5 + (0 if agree is None else 3.6)) * n, 0.72 * S + 1.4), gridspec_kw={'width_ratios': ([1.0, 1.5, 2.0] if agree is None else [1.0, 1.5, 2.0, 0.8, 0.8]) * n}, squeeze=False)
     for b, z in enumerate(zs):
         order = np.argsort(z['peak'], kind='stable'); pos2d = project_coords_2d(z['coords']); tri = build_triangulation(pos2d)
         for r, a in enumerate(order):
-            ax_t, ax_p, ax_c = axes[r, 3 * b:3 * b + 3]
+            ax_t, ax_p, ax_c = axes[r, m * b:m * b + 3]
             v = z['topo'][a]
             draw_topomap(ax_t, pos2d, v - v.mean(), cmap='RdBu_r', vmin=-np.abs(v - v.mean()).max(), vmax=np.abs(v - v.mean()).max(), triang=tri)
             ax_t.set_ylabel(f'#{a}\n{z["peak"][a]:.0f} Hz\n{band_of(z["peak"][a])}', rotation=0, ha='right', va='center', fontsize=7)
@@ -199,10 +202,18 @@ def render_gallery(zs, out, titles=None, name=''):
             for ax in (ax_p, ax_c):
                 for sp in ('top', 'right'):
                     ax.spines[sp].set_visible(False)
+            if agree is not None and agree[b] is not None:
+                for q, key in enumerate(('class', 'prob')):
+                    ax_a = axes[r, m * b + 3 + q]; row = agree[b][key][a]; ax_a.imshow(row[None], aspect='auto', cmap='viridis', vmin=0, vmax=1)
+                    for j, v in enumerate(row):
+                        ax_a.text(j, 0, f'{v:.2f}' if np.isfinite(v) else '', ha='center', va='center', fontsize=6, color='w' if v < 0.6 else 'k')
+                    ax_a.set_yticks([]); ax_a.set_xticks(range(len(row)) if r == len(order) - 1 else []); ax_a.set_xticklabels(AGREE_LEVELS if r == len(order) - 1 else [], fontsize=6, rotation=45, ha='right')
             if r < len(order) - 1:
                 ax_p.set_xticklabels([])
-        axes[0, 3 * b].set_title(f'{titles[b]}\ntopography', fontsize=8, fontweight='bold'); axes[0, 3 * b + 1].set_title('\nspectrum (ICLabel feature, dB)', fontsize=8)
-        axes[0, 3 * b + 2].set_title('\nICLabel class probabilities', fontsize=8); axes[-1, 3 * b + 1].set_xlabel('Hz', fontsize=7)
+        axes[0, m * b].set_title(f'{titles[b]}\ntopography', fontsize=8, fontweight='bold'); axes[0, m * b + 1].set_title('\nspectrum (ICLabel feature, dB)', fontsize=8)
+        axes[0, m * b + 2].set_title('\nICLabel class probabilities', fontsize=8); axes[-1, m * b + 1].set_xlabel('Hz', fontsize=7)
+        if agree is not None:
+            axes[0, m * b + 3].set_title('\nlabel agreement:\nclass', fontsize=8); axes[0, m * b + 4].set_title('\nlabel agreement:\nprobability', fontsize=8)
     handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in colors]
     fig.legend(handles, CLASSES, ncol=7, loc='lower center', fontsize=7, frameon=False)
     fig.suptitle(f'Qlet slots as EEG components (slots of each backbone ordered by peak frequency; {windows}){name}', fontweight='bold')

@@ -16,7 +16,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from panels.core.context import FIGURES
-from panels.shared.noise import ARTIFACT, CLASS_COLORS, CLASSES
+from panels.shared.noise import CLASS_COLORS, CLASSES
 from panels.shared.task_filter.cells import CHANNELS, names
 from panels.shared.task_filter.tests import ic_power, iclabel_clean
 
@@ -35,7 +35,7 @@ def add_args(flags):
     flags.add('--ilc-recs', type=int, default=30, help='ica_components: recordings per label (spread out)')
     flags.add('--ilc-min-windows', type=int, default=15, help='ica_components: windows a label needs in a recording')
     flags.add('--ilc-seed-figure', action='store_true', default=False, help='ica_components --ilc-methods: also draw this one backbone\'s figure (default: numbers only; the group panel draws the figure)')
-    flags.add('--ilc-methods', action='store_true', default=False, help='ica_components: with --run, the "after" bar becomes one bar per denoising method (each output read through the ICA of the raw windows; fixed unmixing)')
+    flags.add('--ilc-methods', action='store_true', default=False, help='ica_components: with --run, the "after" bar becomes one bar per denoising method (a fresh ICA + ICLabel fitted on each output)')
     flags.add('--filter-source', default='multi', help="'multi' or a dataset name")
     flags.add('--filter-sources', nargs='+', help='the datasets whose heads build the multi filter (default: task_filter/fit.py SOURCES)')
 
@@ -133,23 +133,17 @@ def draw_plain(ctx):
     fig.tight_layout(rect=(0, 0.06, 1, 0.96)); out = _out(ds, 'png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
 
 
-METHODS = ('ICLabel', 'backbone64', 'multi-task 0.5', 'atoms -artifacts', 'atoms -artifacts keep eye', 'atoms -artifacts (per recording)', 'atoms -artifacts keep eye (per recording)', 'ASR', 'ASR 5', 'ASR atoms 1.5 + atoms -line')   # "after" bars of the methods mode (the first is the plain mode's 'after')
+METHODS = ('ICLabel', 'backbone64', 'atoms -artifacts', 'atoms -artifacts keep eye', 'ASR 5')   # "after" bars of the methods mode (the first is the plain mode's 'after')
 
 
 def compute_methods(ctx):
     """--ilc-methods: per recording and label, the fresh ICA + ICLabel (channels - 1 components) on the windows ('before') and on each method's output (an ICA fitted on that output alone). Row of a recording: (1 + methods) blocks of W values, then the window count."""
-    from panels.core.numbers import load_npz
     from panels.shared import ica_def as D
     from panels.shared.denoise_methods import build
-    from panels.shared.noise import ATOM_GROUPS
     from panels.shared.task_filter.context import filter_context
-    import torch
     ds, thr = ctx.args.ilc_dataset, ctx.args.ilc_thr; cache = f'datas/finetune/{ds}/ica_cache'
     _, tf = filter_context(ctx, ctx.args.filter_source)
-    zl = load_npz(ctx.numbers('slot_labels.npz')); top = [str(zl['classes'][i]) for i in zl['probs'].argmax(1)]
-    atom_keep = {n: torch.tensor([t not in g for t in top], dtype=torch.float32) for n, g in ATOM_GROUPS.items()}
-    shares = [q for q in tf.filt['filters'] if any(abs(q - a) < 1e-9 for a in (0.5, 0.1))]
-    chans, idx = D.channels(ds); chans_b, apply = build(tf, ds, atom_keep, shares, thr, per_rec=True); assert chans_b == chans
+    chans, idx = D.channels(ds); chans_b, apply = build(tf, ds, thr); assert chans_b == chans
     res = {l: [] for l in ORDER[ds]}
     for f in D.recordings(ds):
         if all(len(v) >= ctx.args.ilc_recs for v in res.values()):
@@ -200,7 +194,7 @@ def render_methods(ds, z, who, md_path, fig_path):
             L.append(f'| {f"{lab} ({len(r)})" if i == 0 else ""} | {ms[i]} | {tot.mean():.1f} | ' + ' / '.join(f'{SHORT[CLASSES[j]]} {cnt[:, j].mean():.1f}' for j in sh) + ' | ' + ' / '.join(f'{SHORT[CLASSES[j]]} {pw[:, j].mean():.2f}' for j in sh) + ' |')
     open(md_path, 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
     fig, ax = plt.subplots(1, 2, figsize=(17, 0.26 * (n + 0.7) * len(labs) + 2.2))
-    for a, (what, title) in zip(ax, ((1, 'ICs per class of the raw ICA (fixed, the same in every row)'), (2, 'power per class, as a share of the before windows\' power (shorter = power removed)'))):
+    for a, (what, title) in zip(ax, ((1, 'ICs per class (a fresh ICA on each row\'s windows)'), (2, 'power per class, as a share of the before windows\' power (shorter = power removed)'))):
         for lab in labs:
             r = z[lab]
             for i in range(n):

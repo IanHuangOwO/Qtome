@@ -1,27 +1,27 @@
 """denoiser_ica: how much of the noise do the denoising methods take out, with the noise defined by ICA and ICLabel (soft, no class cut-off) -> pretrain/analysis/denoiser_ica.npz (numbers only; the group
-panel denoiser_ica draws the tables and figures). Needs the slot_labels panel (atom removal) and the multi-task filter (task_filter_build). The definition was tested in docs/notes/reports/2026-11-08-ica-definition-tests-report.md.
+panel denoiser_ica draws the tables and figures). Needs the saved multi-task filter (task_filter_build) only for the backbone and channel context; it is not a method here. The definition was tested in docs/notes/reports/2026-11-08-ica-definition-tests-report.md.
 
-Definition. Per recording (panels/shared/ica_def.py windows: --nr-windows, one scale per recording; TUAR and TUEV samples are half annotated-artifact windows by design), one extended infomax ICA with channels - 1 components on the
-raw windows (fit A) and ICLabel's probabilities for its components. Every method's output is read through that one unmixing (fixed unmixing): the main scores. The double-ICLabel rows ('after': a fresh ICA fitted on each method's output) are a side check; they also store the hard artifact / brain power as a share of the raw windows' total and, per fifth of the windows, the artifact power left. Soft scores: a component's power in a window counts as artifact power with weight = ICLabel's probability
-of the five artifact classes (eye, muscle, heart, line noise, channel noise), as brain power with weight = its brain probability; no cut-off. (The hard version, class above 0.5, is saved too.) Power is a share of the raw
-windows' total power over all components.
-Every window is scaled to unit spread before the ICA and the methods (equal weight: a few blow-up windows would otherwise dominate the pooled power, and a fresh ICA on a rank-deficient output is numerically unstable when its windows are rescaled afterwards). The definition tests used one scale per recording; this panel does not. Scores per method (main = the hard classes, class above --nr-thr, so that ICLabel reads exactly 0; the soft version is saved as a sensitivity read; the soft score ranks the windows for targeting): noise left = soft artifact power / that of raw; brain kept likewise; noise removed (share of ICLabel's) = (1 - noise left) / (1 - noise left of ICLabel) per recording; targeting = the share of the artifact
-power removed in each fifth of the windows ranked by raw soft artifact share (low to high). Double ICLabel ('after'): the method's output gets a fresh ICA with the same number of components (channels - 1, the same rule for every
-method) and ICLabel; read the soft artifact power left, the soft brain power, the artifact share of the output, and the hard counts of brain and artifact components (class above 0.5). raw's after row is the fit A itself.
-Grounding: raw must read noise left 1 and brain kept 1; ICLabel's hard artifact power is 0 by construction (printed GROUNDING ok / FAIL). ICLabel is the reference, so it cannot be beaten; the question is how near each other
-method gets without ICA."""
+Definition. Per recording (panels/shared/ica_def.py windows: --nr-windows; every window scaled to unit spread before anything, so no blow-up window dominates the pooled power), one extended infomax ICA with channels - 1
+components on the raw windows (fit A) and ICLabel's probabilities for its components. Noise = the components whose top ICLabel class is eye, muscle, heart, line noise or channel noise above --nr-thr (hard); the soft
+version weights a component's power by its summed artifact probability, no cut-off (both saved).
+Main read (fresh): a new ICA with the same number of components (channels - 1, the same rule for every method) and ICLabel is fitted on each method's output, and its component power is scaled to the output's real power
+(a share of raw's total power). Saved per method ('after' fields): artifact / brain power (hard and soft), the hard artifact power per fifth of the windows ranked by raw soft artifact share (targeting), absolute powers, and
+the counts of brain and artifact components. The group panel turns them into noise removed = 1 - noise power after / before and non-noise lost. The refit relabels what is left, so non-noise kept can pass 1.
+Fixed read (check): every output is also read through fit A's unmixing (hart / hbrain, soft sart / sbrain), per ICLabel class, as a share of raw's power; it cannot relabel.
+Methods: panels/shared/denoise_methods.py; the atom removals use each qlet's class read on the recording's own windows. Grounding: raw reads noise left 1 and brain kept 1; ICLabel's hard artifact power is 0 by construction
+(printed GROUNDING ok / FAIL). ICLabel is the reference, so it cannot be beaten; the question is how near each other method gets without ICA."""
+
 import os
 
 import numpy as np
 
-from panels.core.numbers import load_npz, save_npz
+from panels.core.numbers import save_npz
 from panels.shared import ica_def as D
-from panels.shared.denoise_methods import COMBOS, build
-from panels.shared.noise import ATOM_GROUPS
+from panels.shared.denoise_methods import build
 from panels.shared.task_filter.context import filter_context
 
 PRESETS = set()
-AFTER = ('ICLabel', 'backbone64', 'multi-task 0.5', 'atoms -artifacts', 'atoms -artifacts keep eye', 'atoms -artifacts (per recording)', 'atoms -artifacts keep eye (per recording)', 'ASR', 'ASR 5', 'ASR atoms 1.5 + atoms -line') + COMBOS      # methods that get the double-ICLabel row (a fresh ICA each)
+AFTER = ('ICLabel', 'backbone64', 'atoms -artifacts', 'atoms -artifacts keep eye', 'ASR 5')      # methods that get the double-ICLabel row (a fresh ICA each)
 AFTER_FIELDS = ('art_soft', 'brain_soft', 'art_share', 'brain_share', 'art_n', 'brain_n', 'art_hard', 'brain_hard', *(f'bin{b}' for b in range(5)), 'art_abs', 'brain_abs', 'total_abs')      # bin<b>: the hard artifact power a fresh ICA finds in the b-th fifth of the windows (ranked by raw's soft artifact share), as a share of raw's in that fifth
 NB = 5
 
@@ -55,17 +55,9 @@ def _after(y, x, chans, ds, thr, total, scale, bin_of, ha0, keep=None, proba=Non
 def compute(ctx):
     from panels.shared.task_filter.cells import FS  # noqa: F401  (kept for the filter context import side effects)
     _, tf = filter_context(ctx, ctx.args.filter_source); thr = ctx.args.nr_thr
-    atom_keep = {}
-    if os.path.exists(ctx.numbers('slot_labels.npz')):
-        import torch
-        zl = load_npz(ctx.numbers('slot_labels.npz')); top = [str(zl['classes'][i]) for i in zl['probs'].argmax(1)]
-        atom_keep = {n: torch.tensor([t not in g for t in top], dtype=torch.float32) for n, g in ATOM_GROUPS.items()}
-    else:
-        print('  atom removal skipped: run the slot_labels panel first')
-    shares = [q for q in tf.filt['filters'] if any(abs(q - a) < 1e-9 for a in (0.5, 0.1))]
     arrays, methods, after_methods = {}, None, None
     for ds in ctx.args.nr_datasets:
-        chans, apply = build(tf, ds, atom_keep, shares, thr, per_rec=True); _, idx = D.channels(ds); assert chans == D.channels(ds)[0]
+        chans, apply = build(tf, ds, thr); _, idx = D.channels(ds); assert chans == D.channels(ds)[0]
         res = {k: [] for k in ('sart', 'sbrain', 'hart', 'hbrain', 'bins', 'after', 'ok')}
         for f in D.recordings(ds):
             if len(res['ok']) >= ctx.args.nr_patients:

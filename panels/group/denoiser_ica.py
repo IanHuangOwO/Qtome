@@ -1,6 +1,6 @@
-"""denoiser_ica: what each denoising method does to the noise, defined by ICA + ICLabel (main scores on the hard classes, class above the threshold; soft columns weight component power by ICLabel's probabilities as a sensitivity read; windows are ranked by the soft score for targeting), per recipe (mean over its seeds, SE over the seeds;
+"""denoiser_ica: what each denoising method does to the noise, defined by ICA + ICLabel (main read: a fresh ICA + ICLabel on each method's output, hard classes above the threshold; soft columns weight component power by ICLabel's probabilities; the fixed read through the raw windows' ICA as a check; windows are ranked by the soft score for targeting), per recipe (mean over its seeds, SE over the seeds;
 with one seed, over the recordings) -> denoiser_ica.md (tables) and denoiser_ica_<dataset>.png. Needs the pretrain panels denoiser_ica (and denoiser_ica_task for the task table) on each backbone; their docstrings have the definition.
-Per dataset: table and a figure of three panels: (1) trade-off: noise removed as a share of what ICLabel removes (x) against brain kept (y); (2) double ICLabel: the soft artifact power a fresh ICA finds in each method's output
+Per dataset: table and a figure of three panels: (1) trade-off: noise removed (x) against non-noise power kept (y), fresh read; (2) double ICLabel: the soft artifact power a fresh ICA finds in each method's output
 (raw = before, the others after, as a share of raw's total power); (3) targeting: the share of the artifact power a method removes in each fifth of the windows ranked by raw artifact share. Task table: balanced accuracy
 change of each method against raw and against random removal of as many components. Grounding: raw = 0 removed, 1 kept; ICLabel = 1 removed by definition."""
 import matplotlib
@@ -20,7 +20,7 @@ def seed_stats(z, ds):
     """One seed's numbers on a dataset -> {name: array over the after methods [M]} (mean over recordings). Main scores: a fresh ICA fitted on each method's output (ICA + ICLabel, the same number of components),
     its power scaled to the output's real power as a share of raw's total power: noise power before and after (the hard artifact classes) -> noise removed = 1 - after / before; non-noise kept = (total
     power - noise power) after / before (everything the noise classes do not hold, so brain / other / uncertain relabelling inside the refit does not matter). 'sleft' / 'skept' = the fixed-unmixing read of the
-    same outputs (the raw windows' ICA; sensitivity), 'bkept' = brain-labelled power kept (the refit relabels, so it can pass 1), 'bins' [M, 5] = noise removed in each fifth of the windows, 'after' {field: [M]}."""
+    same outputs (the raw windows' ICA; sensitivity), 'bkept' = brain-labelled power kept (the refit relabels, so it can pass 1), 'bins' [M, 5] = noise removed in each fifth of the windows (fresh read), 'fbins' the same through the raw windows' ICA (fixed read), 'after' {field: [M]}."""
     ha, hb = z[f'{ds}__hart'], z[f'{ds}__hbrain']
     methods = [str(m) for m in z['methods']]; am = [str(m) for m in z['after_methods']]; fields = [str(f) for f in z['after_fields']]; fi = [methods.index(m) for m in am]
     after = z[f'{ds}__after']; f = lambda name: after[:, :, fields.index(name)]                      # [recordings, M]
@@ -28,7 +28,7 @@ def seed_stats(z, ds):
     soft = f('art_share') * tot                                                                          # soft noise power: every component weighted by ICLabel's artifact probability, no cut-off
     left = art / art[:, :1]; kept = (tot - art) / (tot - art)[:, :1]; bkept = brain / brain[:, :1]
     out = {'removed': np.nanmean(1 - left, 0), 'sremoved': np.nanmean(1 - soft / soft[:, :1], 0), 'left': np.nanmean(left, 0), 'kept': np.nanmean(kept, 0), 'bkept': np.nanmean(bkept, 0),
-           'sleft': np.nanmean((ha / ha[:, :1])[:, fi], 0), 'skept': np.nanmean((hb / hb[:, :1])[:, fi], 0), 'bins': 1 - np.nanmean(np.stack([f(f'bin{b}') for b in range(5)], -1), 0)}
+           'sleft': np.nanmean((ha / ha[:, :1])[:, fi], 0), 'skept': np.nanmean((hb / hb[:, :1])[:, fi], 0), 'bins': 1 - np.nanmean(np.stack([f(f'bin{b}') for b in range(5)], -1), 0), 'fbins': np.nanmean(z[f'{ds}__bins'], 0)[fi]}
     a = np.nanmean(after, 0)
     out['after'] = {name: a[:, i] for i, name in enumerate(fields)}
     return out
@@ -50,7 +50,7 @@ def compute(ctx):
             L += ['', f'### {ds}, {r} ({len(st)} seeds, {n} recordings in the first; mean over recordings, SE over seeds)', '',
                   'A fresh ICA + ICLabel is fitted on each method\'s output (the same component count), and its power is scaled to the output\'s real power, as a share of raw\'s total power. noise removed = 1 - noise power after / before (noise = the hard artifact classes, class above the threshold); non-noise kept = (total - noise power) after / before; soft noise removed = the same with each component power weighted by its ICLabel artifact probability (no cut-off; ICLabel itself stays below 1 because it removes only the hard-flagged components); brain-labelled kept = the brain class alone (the refit relabels, so it can pass 1); fixed = the same outputs read through the raw windows\' ICA (sensitivity); comps after = components of the fresh ICA by hard class.', '',
                   '| method | noise removed | soft noise removed | noise left | non-noise kept | brain-labelled kept | fixed: noise left | fixed: brain kept | brain comps after | artifact comps after |', '|---|---|---|---|---|---|---|---|---|---|']
-            ms = {k: mean_se([s[k] for s in st]) for k in ('removed', 'sremoved', 'left', 'kept', 'bkept', 'sleft', 'skept', 'bins')}
+            ms = {k: mean_se([s[k] for s in st]) for k in ('removed', 'sremoved', 'left', 'kept', 'bkept', 'sleft', 'skept', 'bins', 'fbins')}
             for k, (mu, se) in ms.items():
                 out[f'{ds}__{r}__{k}'] = mu; out[f'{ds}__{r}__{k}_se'] = se
             af = {}
@@ -111,7 +111,9 @@ def draw(ctx):
         for i, m in enumerate(methods):
             j = methods.index(m)
             a.errorbar(z[f'{ds}__{r}__removed'][j], z[f'{ds}__{r}__kept'][j], xerr=z[f'{ds}__{r}__removed_se'][j], yerr=z[f'{ds}__{r}__kept_se'][j], fmt='o', color=COLORS.get(m, '#888888'), ms=7, label=m)
-        a.axvline(1, color='k', lw=.6, ls=':'); a.axhline(1, color='k', lw=.6, ls=':'); a.plot([0, 1], [1, 0], color='#bbbbbb', lw=1, ls='--', zorder=0); a.set_xlabel('noise removed (1 - noise power after / before)'); a.set_ylabel('non-noise power kept (everything outside the noise components, vs raw)'); a.set_title('trade-off (top right = noise out, brain in; grey = removing everything in proportion)', fontsize=9)
+            fx, fy = 1 - z[f'{ds}__{r}__sleft'][j], z[f'{ds}__{r}__skept'][j]                                                       # the fixed read of the same output: open marker, joined to the fresh one
+            a.plot([z[f'{ds}__{r}__removed'][j], fx], [z[f'{ds}__{r}__kept'][j], fy], color=COLORS.get(m, '#888888'), lw=.7, alpha=.5); a.plot(fx, fy, 'o', mfc='none', color=COLORS.get(m, '#888888'), ms=7)
+        a.axvline(1, color='k', lw=.6, ls=':'); a.axhline(1, color='k', lw=.6, ls=':'); a.plot([0, 1], [1, 0], color='#bbbbbb', lw=1, ls='--', zorder=0); a.set_xlabel('noise removed (1 - noise power after / before)'); a.set_ylabel('non-noise power kept (everything outside the noise components, vs raw)'); a.set_title('trade-off: fresh ICA on the output (filled), raw ICA read through it, fixed (open)\n(top right = noise out, non-noise in; grey = proportional removal)', fontsize=9)
         a = ax[1]
         y = np.arange(len(shown))[::-1]
         for q, m in enumerate(shown):
@@ -121,8 +123,10 @@ def draw(ctx):
         a.set_yticks(y); a.set_yticklabels(shown, fontsize=8); a.axvline(1, color='k', lw=.6, ls=':'); a.set_xlabel('noise left (share of the before noise power)'); a.set_title('noise left: fresh ICA on the output (solid), raw ICA read through it, fixed (hatched)', fontsize=9)
         a = ax[2]
         for m in shown:
-            j = methods.index(m); a.plot(np.arange(1, 6), z[f'{ds}__{r}__bins'][j], 'o-', color=COLORS.get(m, '#888888'), lw=1.2, ms=4, label=m)
-        a.set_xlabel('windows ranked by raw artifact share (1 = lowest, 5 = highest)'); a.set_ylabel('share of the bin\'s artifact power removed'); a.set_title('targeting', fontsize=9); a.axhline(0, color='k', lw=.6)
+            j = methods.index(m); c = COLORS.get(m, '#888888')
+            a.plot(np.arange(1, 6), z[f'{ds}__{r}__bins'][j], 'o-', color=c, lw=1.2, ms=4, label=m)
+            a.plot(np.arange(1, 6), z[f'{ds}__{r}__fbins'][j], 'o--', color=c, lw=1, ms=4, mfc='none', alpha=0.7)
+        a.set_xlabel('windows ranked by raw artifact share (1 = lowest, 5 = highest)'); a.set_ylabel('share of the bin\'s artifact power removed'); a.set_title('targeting\nfresh ICA on the output (solid), raw ICA read through it, fixed (dashed)', fontsize=9); a.axhline(0, color='k', lw=.6)
         ax[0].legend(fontsize=6, ncol=2, loc='lower left')
         fig.suptitle(f'{ds}: noise = ICA components ICLabel calls artifact; every output gets its own ICA (fresh fit on that output), power scaled to the output\'s real power; mean over seeds. Grounding: raw = 0 removed, 1 kept; ICLabel = about 1 removed, 1 kept.', fontsize=9)
         fig.tight_layout(rect=describe(fig, methods, 0.30)); out = ctx.figure('denoise', f'denoiser_ica_{ds}.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
