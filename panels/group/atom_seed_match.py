@@ -53,12 +53,12 @@ def phase_aligned(ref_d, d, h):
 
 
 def aligned_topographies(groups):
-    """The atom topographies of the groups' backbones (their atom_labels numbers, run the panel on each first) on the channels all of them
+    """The atom topographies of the groups' backbones (their slot_labels numbers, run the panel on each first) on the channels all of them
     share, common-average referenced and unit length -> (topo [group, atom, channel], channels, coords), or None if one backbone has no
-    atom_labels numbers."""
+    slot_labels numbers."""
     zs = []
     for bb in groups.values():
-        path = f'{QLET_OUTPUT}/{bb}/pretrain/analysis/atom_labels.npz'
+        path = f'{QLET_OUTPUT}/{bb}/pretrain/analysis/slot_labels.npz'
         if not os.path.exists(path):
             return None
         zs.append(load_npz(path))
@@ -96,7 +96,7 @@ def compute(ctx):
               f"{ctx.args.match_threshold}; chance level: mean {null.mean():.2f}, 99th percentile {np.percentile(null, 99):.2f}")
     topo = aligned_topographies(ctx.groups)
     if topo is None:
-        print('  (no atom_labels numbers for every backbone: topographies not compared; run --panel atom_labels on each first)')
+        print('  (no slot_labels numbers for every backbone: topographies not compared; run --panel slot_labels on each first)')
     else:
         out.update(topo=topo[0], topo_channels=topo[1], topo_coords=topo[2])
         for a, b in itertools.combinations(range(len(names)), 2):
@@ -194,7 +194,7 @@ def draw(ctx):
 
 def draw_topography(ctx, z, names, pairs, order_atoms):
     """atom_seed_match_topography.png: waveform similarity against topography similarity of every matched atom, and the topographies of the
-    most reproducible atoms in every group. Needs the atom_labels numbers of every backbone."""
+    most reproducible atoms in every group. Needs the slot_labels numbers of every backbone."""
     from panels.kit.topomap import build_triangulation, draw_topomap, project_coords_2d
     thr = float(z['threshold'])
     fig = plt.figure(figsize=(15, 5.6))

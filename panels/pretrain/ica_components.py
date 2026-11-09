@@ -34,6 +34,10 @@ def add_args(flags):
     flags.add('--ilc-thr', type=float, default=0.5, help='ica_components: ICLabel probability a component needs to take its class')
     flags.add('--ilc-recs', type=int, default=30, help='ica_components: recordings per label (spread out)')
     flags.add('--ilc-min-windows', type=int, default=15, help='ica_components: windows a label needs in a recording')
+    flags.add('--ilc-seed-figure', action='store_true', default=False, help='ica_components --ilc-methods: also draw this one backbone\'s figure (default: numbers only; the group panel draws the figure)')
+    flags.add('--ilc-methods', action='store_true', default=False, help='ica_components: with --run, the "after" bar becomes one bar per denoising method (each output read through the ICA of the raw windows; fixed unmixing)')
+    flags.add('--filter-source', default='multi', help="'multi' or a dataset name")
+    flags.add('--filter-sources', nargs='+', help='the datasets whose heads build the multi filter (default: task_filter/fit.py SOURCES)')
 
 
 def _out(ds, ext):
@@ -47,7 +51,12 @@ def _stats(w, keep, chans):                                                # [br
     return [(c == 'brain').sum(), len(c)] + [(c == k).sum() for k in CLASSES] + [p[c == k].sum() for k in CLASSES]
 
 
-def compute(ctx):
+def _rel_power(y, x):                                                      # mean power of y (average reference) over that of x
+    y = y - y.mean(1, keepdims=True); x = x - x.mean(1, keepdims=True)
+    return float((y ** 2).mean() / (x ** 2).mean())
+
+
+def compute_plain(ctx):
     ds, thr = ctx.args.ilc_dataset, ctx.args.ilc_thr
     dst_r, chans = names(ds); chans = [n for n in chans if n in CHANNELS]; idx = [dst_r.index(n) for n in chans]; cache = f'datas/finetune/{ds}/ica_cache'
     files = sorted(glob.glob(f'datas/finetune/{ds}/cache/*_fs200*.npz')); files = [files[i] for i in np.argsort((np.arange(len(files)) * 0.6180339887) % 1)]
@@ -85,7 +94,7 @@ def _cond(r, i):                                                           # the
     return r[:, o + 1], r[:, o + 2:o + 2 + K], r[:, o + 2 + K:o + 2 + 2 * K]
 
 
-def draw(ctx):
+def draw_plain(ctx):
     ds = ctx.args.ilc_dataset; z = np.load(_out(ds, 'npz')); labs = [str(l) for l in z['labels'] if len(z[str(l)])]
     sg = lambda v, d=1: f'{v:+.{d}f}'
     L = [f'{ds}, ICLabel threshold {float(z["thr"]):g}, one ICA per recording and label (that label\'s windows only); mean over recordings; ratio = class / total ICs, a mean over recordings; power = share of the label windows\' power. '
@@ -122,3 +131,91 @@ def draw(ctx):
     ax[1].set_yticklabels([]); h, l = ax[0].get_legend_handles_labels(); fig.legend(h, l, loc='lower center', ncol=8, fontsize=8, frameon=False)
     fig.suptitle(f'{ds}: ICLabel classes of the ICA components per label, before the cleaning and after it (the ICA fitted again with the same number of components); threshold {float(z["thr"]):g}', fontsize=9)
     fig.tight_layout(rect=(0, 0.06, 1, 0.96)); out = _out(ds, 'png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
+
+
+METHODS = ('ICLabel', 'backbone64', 'multi-task 0.5', 'atoms -artifacts', 'atoms -artifacts keep eye', 'atoms -artifacts (per recording)', 'atoms -artifacts keep eye (per recording)', 'ASR', 'ASR 5', 'ASR atoms 1.5 + atoms -line')   # "after" bars of the methods mode (the first is the plain mode's 'after')
+
+
+def compute_methods(ctx):
+    """--ilc-methods: per recording and label, the fresh ICA + ICLabel (channels - 1 components) on the windows ('before') and on each method's output (an ICA fitted on that output alone). Row of a recording: (1 + methods) blocks of W values, then the window count."""
+    from panels.core.numbers import load_npz
+    from panels.shared import ica_def as D
+    from panels.shared.denoise_methods import build
+    from panels.shared.noise import ATOM_GROUPS
+    from panels.shared.task_filter.context import filter_context
+    import torch
+    ds, thr = ctx.args.ilc_dataset, ctx.args.ilc_thr; cache = f'datas/finetune/{ds}/ica_cache'
+    _, tf = filter_context(ctx, ctx.args.filter_source)
+    zl = load_npz(ctx.numbers('slot_labels.npz')); top = [str(zl['classes'][i]) for i in zl['probs'].argmax(1)]
+    atom_keep = {n: torch.tensor([t not in g for t in top], dtype=torch.float32) for n, g in ATOM_GROUPS.items()}
+    shares = [q for q in tf.filt['filters'] if any(abs(q - a) < 1e-9 for a in (0.5, 0.1))]
+    chans, idx = D.channels(ds); chans_b, apply = build(tf, ds, atom_keep, shares, thr, per_rec=True); assert chans_b == chans
+    res = {l: [] for l in ORDER[ds]}
+    for f in D.recordings(ds):
+        if all(len(v) >= ctx.args.ilc_recs for v in res.values()):
+            break
+        z = np.load(f); T = int(z['valid_end'][0]); name = os.path.basename(f).split('_')[0]; y = z['labels']
+        X = z['data'].astype(np.float64)[:, idx, :T]; rng = np.random.default_rng(int(name))
+        for lab in ORDER[ds]:
+            m = np.ones(len(y), bool) if lab == 'all' else y == LABELS[ds][lab]
+            if m.sum() < (30 if lab == 'all' else ctx.args.ilc_min_windows) or len(res[lab]) >= ctx.args.ilc_recs:
+                continue
+            x = X[rng.permutation(np.flatnonzero(m))[:NW]]; x = x / x.std((1, 2), keepdims=True)
+            try:
+                keep = {}; sig = apply(x, keep); row = _stats(x, keep, chans)
+                for mt in METHODS:
+                    k = {}; iclabel_clean(sig[mt].astype(np.float32) * 1e-5, chans, thr, k, len(chans) - 1, cache); st = _stats(sig[mt], k, chans)
+                    st[2 + K:] = [v * _rel_power(sig[mt], x) for v in st[2 + K:]]                  # class power shares of the output's own power x (output power / before power): the bar shrinks with the power a method removes
+                    row += st
+                res[lab].append(row + [len(x)])
+            except Exception as e:
+                print(f'  {ds} {name} {lab}: skipped ({type(e).__name__}: {e})')
+        print(f'  {ds} {name}: ' + ' '.join(f'{k}={len(v)}' for k, v in res.items()), flush=True)
+    np.savez(ctx.numbers(f'ica_components_{ds}.npz'), thr=np.array(thr), labels=np.array(ORDER[ds]), methods=np.array(METHODS), **{l: np.array(v, float) for l, v in res.items()})
+
+
+def draw_methods(ctx):
+    if not ctx.args.ilc_seed_figure:
+        return                                                                           # the group panel ica_components draws the figure (averaged over the seeds it is given)
+    ds = ctx.args.ilc_dataset; z = np.load(ctx.numbers(f'ica_components_{ds}.npz'))
+    who = f'backbone {os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(ctx.checkpoint))))}'
+    render_methods(ds, z, who, ctx.numbers(f'ica_components_{ds}.md'), ctx.figure(f'ica_components_{ds}.png'))
+
+
+def render_methods(ds, z, who, md_path, fig_path):
+    """Table and stacked-bar figure of the methods mode from one set of numbers z (also used by the group panel, with the recordings of every seed stacked)."""
+    labs = [str(l) for l in z['labels'] if len(z[str(l)])]; ms = ['before'] + [str(m) for m in z['methods']]; n = len(ms)
+    blk = lambda r, i: (r[:, i * W + 1], r[:, i * W + 2:i * W + 2 + K], r[:, i * W + 2 + K:i * W + 2 + 2 * K])
+    ypos = {}; y = 0
+    for lab in labs:
+        for i in range(n):
+            ypos[(lab, i)] = y; y += 1
+        y += 0.7
+    L = [f'{ds} ({who}), ICLabel threshold {float(z["thr"]):g}; mean over recordings; one ICA per recording and label; every row after "before" = a fresh ICA with channels - 1 components on that method\'s output (IC power = the class\'s share of the before windows\' power: a bar shorter than 1 = power a method removed).', '',
+         '| label (recs) | windows read | total ICs | IC number | IC power |', '|---|---|---|---|---|']
+    for lab in labs:
+        r = z[lab]
+        for i in range(n):
+            tot, cnt, pw = blk(r, i); sh = [j for j, c in enumerate(CLASSES) if SHORT[c] not in ('heart', 'chan')]
+            L.append(f'| {f"{lab} ({len(r)})" if i == 0 else ""} | {ms[i]} | {tot.mean():.1f} | ' + ' / '.join(f'{SHORT[CLASSES[j]]} {cnt[:, j].mean():.1f}' for j in sh) + ' | ' + ' / '.join(f'{SHORT[CLASSES[j]]} {pw[:, j].mean():.2f}' for j in sh) + ' |')
+    open(md_path, 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
+    fig, ax = plt.subplots(1, 2, figsize=(17, 0.26 * (n + 0.7) * len(labs) + 2.2))
+    for a, (what, title) in zip(ax, ((1, 'ICs per class of the raw ICA (fixed, the same in every row)'), (2, 'power per class, as a share of the before windows\' power (shorter = power removed)'))):
+        for lab in labs:
+            r = z[lab]
+            for i in range(n):
+                tot, cnt, pw = blk(r, i); v = (cnt if what == 1 else pw).mean(0); left = 0
+                for j, c in enumerate(CLASSES):
+                    a.barh(ypos[(lab, i)], v[j], 0.85, left=left, color=CLASS_COLORS[c], label=c if (lab, i) == (labs[0], 0) else None, linewidth=0); left += v[j]
+        a.set_yticks(list(ypos.values())); a.set_yticklabels([f'{lab if i == 0 else ""}  {"before" if i == 0 else "after " + ms[i]}' for (lab, i) in ypos], fontsize=7); a.invert_yaxis(); a.set_title(title, fontsize=10)
+    ax[1].set_yticklabels([]); h, l = ax[0].get_legend_handles_labels(); fig.legend(h, l, loc='lower center', ncol=8, fontsize=8, frameon=False)
+    fig.suptitle(f'{ds}: ICLabel classes of the ICA components before, and after each denoising method (a fresh ICA with the same number of components on each output); threshold {float(z["thr"]):g}', fontsize=9)
+    fig.tight_layout(rect=(0, 0.04, 1, 0.97)); fig.savefig(fig_path, dpi=110); plt.close(fig); print(f'  -> {fig_path}')
+
+
+def compute(ctx):
+    (compute_methods if ctx.args.ilc_methods else compute_plain)(ctx)
+
+
+def draw(ctx):
+    (draw_methods if ctx.args.ilc_methods else draw_plain)(ctx)

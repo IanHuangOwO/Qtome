@@ -1,5 +1,5 @@
 """ica_def_snr: a label-free per-window noise score from the ICA + ICLabel components, and how it lines up with expert annotation. A test of the definition (not of a denoiser) -> output/ica_def/snr_<dataset>.npz,
-snr.md, docs/figures/ica_def/snr.png.
+snr.md, docs/figures/analysis/ica_def/snr.png.
 Per recording (panels/shared/ica_def.py windows; one scale per recording, so power is comparable across its windows), one ICA (cached fit A) read per window: artifact power = what the components ICLabel calls eye, muscle,
 heart, line noise or channel noise put into the channels, brain power = what the brain components do; artifact share = artifact / all components' power, SNR = 10 log10(brain / artifact) in dB.
 Per dataset: median share and SNR, the fraction of windows with share > 0.5 (SNR under 0 dB is the same statement against brain only); on TUAR and TUEV (annotated artifact windows against background, up to half of the

@@ -22,8 +22,8 @@ def add_args(flags):
     flags.add('--def-windows', type=int, default=120, help='ica_def panels: windows per recording (labelled datasets: up to half from each group)')
 
 
-def out(panel, name, ext):                                              # numbers and tables: output/ica_def/<panel>_<name>.<ext>; figures: docs/figures/ica_def/<panel>.png
-    path = os.path.join(FIGURES, 'ica_def', f'{panel}.png') if ext == 'png' else os.path.join('output', 'ica_def', f'{panel}_{name}.{ext}')
+def out(panel, name, ext):                                              # numbers and tables: output/ica_def/<panel>_<name>.<ext>; figures: docs/figures/analysis/ica_def/<panel>.png
+    path = os.path.join(FIGURES, 'analysis', 'ica_def', f'{panel}.png') if ext == 'png' else os.path.join('output', 'ica_def', f'{panel}_{name}.{ext}')
     os.makedirs(os.path.dirname(path), exist_ok=True)
     return path
 

@@ -46,8 +46,8 @@ python -m tools.misc.run_queue output/queue/<plan>.plan --max-parallel 2 --threa
 # Analysis: one file per analysis under panels/<stage>/ (compute the numbers, then draw the figures from them; failures don't stop the
 # other panels; presets are tagged in each panel's PRESETS). Pretrain = one backbone -> numbers in
 # output/Qlet/<backbone>/pretrain/analysis/, figures in docs/figures/runs/<backbone>/pretrain/ (standard: backbone_eval,
-# attention_range, atom_usage, ridge_probe, atom_vs_raw, atom_templates, atom_duplicates, atom_labels, snapshot,
-# training_dashboard, (denoiser_ica is on request: ICA / ICLabel-defined noise on TUAR, TUEV and PhysionetMI windows, needs atom_labels and the three loso impute64 cells); quick: attention_range, atom_usage, ridge_probe, atom_vs_raw, atom_templates, atom_duplicates; on request: atom_distribution, codebook (each loads every pretrain dataset: ~20-30 min),
+# attention_range, atom_usage, ridge_probe, atom_vs_raw, atom_templates, atom_duplicates, slot_labels, snapshot,
+# training_dashboard, (denoiser_ica is on request: ICA / ICLabel-defined noise on TUAR, TUEV and PhysionetMI windows, needs slot_labels and the three loso impute64 cells); quick: attention_range, atom_usage, ridge_probe, atom_vs_raw, atom_templates, atom_duplicates; on request: atom_distribution, codebook (each loads every pretrain dataset: ~20-30 min),
 # coord_robustness, long_context, profile, other task_filter_*; finetune: atom_maps,
 # probe_maps, class_snapshots, seed_equivalence, training_dashboard). Judge each change by its own mechanism metric, not finetuning
 # (ADR 0020). `--redraw` draws again from the saved numbers; `--panel <name> --help` shows a panel's own options. Writing a panel:
@@ -56,12 +56,12 @@ python analyze.py list                                                  # every 
 python analyze.py check                                                 # every panel imports, flags consistent (no data; run after editing a panel)
 python analyze.py pretrain --run <backbone> [--preset quick] [--panel <name> ...] [--redraw]
 python analyze.py pretrain --panel profile [--train]                    # parameter counts + timing, no checkpoint
-# Group = several backbones compared in one folder -> numbers in output/Qlet/<common name of the backbones>_analysis/ (--out overrides), figures in docs/figures/<that folder's name>/. A group name is <recipe>_s<seed> (s1, small_s2) or a bare s1;
+# Group = several backbones compared in one folder -> numbers in output/Qlet/<common name of the backbones>_analysis/ (--out overrides), figures in docs/figures/runs/<that folder's name>/. A group name is <recipe>_s<seed> (s1, small_s2) or a bare s1;
 # the recipe is the name without the seed, so one run can hold a recipe's seeds (qlet_tiny_v4flat_onephase_analysis) or several recipes (mean +- SE over each recipe's seeds).
-# The stage was called `finetune` until 2026-10-27 (that name still works). Standard panels: summary, atom_seed_match (all seed pairs; skipped with one group), and from the numbers the pretrain panels saved under each backbone: backbone_eval (masked MSE per mask), atom_labels
+# The stage was called `finetune` until 2026-10-27 (that name still works). Standard panels: summary, atom_seed_match (all seed pairs; skipped with one group), and from the numbers the pretrain panels saved under each backbone: backbone_eval (masked MSE per mask), slot_labels
 # (ICLabel classes per seed and their agreement across seeds), denoiser_ica (noise = the ICA components ICLabel calls artifacts; noise left, brain kept, RRMSE / CC against the brain-only signal; raw and ICLabel are the grounding rows)
-# on request: report, gradient_correlation, subspace_affinity, pretrain_alignment. The denoiser_ica group panel needs the pretrain panels atom_labels and denoiser_ica run on every backbone first (2026-11-07 restart: the earlier TUAR band / annotation panels, the synthetic-noise panel, noise_classify and asr_cutoff were deleted).
-# Figures that describe one backbone stay in docs/figures/runs/<backbone>/; figures that compare backbones or seeds live here. The denoiser_ica pretrain panel saves numbers only.
+# on request: report, gradient_correlation, subspace_affinity, pretrain_alignment. The denoiser_ica group panel needs the pretrain panels slot_labels and denoiser_ica run on every backbone first (2026-11-07 restart: the earlier TUAR band / annotation panels, the synthetic-noise panel, noise_classify and asr_cutoff were deleted).
+# Figures that describe one backbone stay in docs/figures/runs/<backbone>/; figures that compare backbones or seeds live in docs/figures/runs/<name>_analysis/ (subfolders denoise/, reconstruction/); the findings figures a report cites that belong to no run (ica_def) are in docs/figures/analysis/; the paper's figures are in docs/paper/figures/. The denoiser_ica and ica_components pretrain panels save numbers only (group panels draw).
 python analyze.py group --group base=<backbone> --group X=<backbone> --ref base [--head frozen_learned] [--panel <name> ...]
 # Cross-task gradient panels (on request, per backbone; EEG-FM-Bench Figs. 3, 4, 8): backbone gradients of each finetune cell's trained head, shared probe cached as gradient_probe_<group>.npz
 python analyze.py group --group base=<backbone> --head <head> --panel gradient_correlation --panel subspace_affinity --panel pretrain_alignment [--cells <cell> ...]
@@ -251,7 +251,7 @@ of the last 10 epochs' balanced accuracy, `last`, kappa; `finetune/run_<fold>/` 
 logs, numbers and checkpoints only: **every figure lives in the vault, `docs/figures/runs/<backbone>/`** (`pretrain/` = the
 pretrain panels, incl. `training_dashboard.png`, `snapshot/`; `filter/` = the task-filter panels; `finetune/<head>/<cell>/<fold>_training_dashboard.png`),
 drawn afterwards from the stored numbers by the analysis panels (`--panel training_dashboard`, `--panel snapshot`);
-training draws nothing. `output/Qlet/<name>_analysis/` (name = what the backbones' names share, e.g. `qlet_small_v4flat_onephase_analysis`) holds the numbers and tables of the multi-backbone analysis (regenerable); its figures are in `docs/figures/<name>_analysis/`,
+training draws nothing. `output/Qlet/<name>_analysis/` (name = what the backbones' names share, e.g. `qlet_small_v4flat_onephase_analysis`) holds the numbers and tables of the multi-backbone analysis (regenerable); its figures are in `docs/figures/runs/<name>_analysis/`,
 `output/queue/` queue state, `output/Qlet/archive/<date>_<topic>/` superseded experiments. Once a result is final, write it up
 in `docs/notes/` as a report (template `docs/_templates/report.md`, index `docs/notes/guides/reports-index.md`; copy the tables and
 pipeline scripts it cites to `docs/files/<report>/`) and delete the generated `*_analysis/` and queue folders.

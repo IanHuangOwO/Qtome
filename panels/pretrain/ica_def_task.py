@@ -1,5 +1,5 @@
 """ica_def_task: does the 'artifact' part of the ICA + ICLabel definition carry task information? A test of the definition (not of a denoiser) -> output/ica_def/task_<dataset>.npz, task.md,
-docs/figures/ica_def/task.png. Needs labelled trials: BNCI2014001 (4-class MI), BNCI2015001 (2-class MI), BNCI2014009 (P300 target / non-target); the Lee2019_ERP and Siena caches carry no event labels.
+docs/figures/analysis/ica_def/task.png. Needs labelled trials: BNCI2014001 (4-class MI), BNCI2015001 (2-class MI), BNCI2014009 (P300 target / non-target); the Lee2019_ERP and Siena caches carry no event labels.
 Per subject: one ICA + ICLabel on all the subject's trials (unsupervised, so no label leaks; cached), then a cross-validated linear classifier (shrinkage LDA, 5 stratified folds) on five signals:
   raw; clean = raw minus the artifact components; random-removed = raw minus the same number of randomly chosen components (3 draws, mean); artifact-only = the artifact components' part; random-only = the same
   number of random components' part (3 draws, mean). The random rows control for dimension: a signal made of k components has less to classify with than raw.

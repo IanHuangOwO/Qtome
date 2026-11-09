@@ -1,4 +1,4 @@
-"""ica_def_stability: are the ICA + ICLabel noise components reproducible? A test of the definition (not of a denoiser) -> output/ica_def/stability_<dataset>.npz, stability.md, docs/figures/ica_def/stability.png.
+"""ica_def_stability: are the ICA + ICLabel noise components reproducible? A test of the definition (not of a denoiser) -> output/ica_def/stability_<dataset>.npz, stability.md, docs/figures/analysis/ica_def/stability.png.
 Per recording (windows sampled by panels/shared/ica_def.py), four fits: A (seed 0, all windows), B (seed 1, same windows), C and D (seed 0, two random halves of the windows). Two pairs are compared:
   seed pair A-B (only the ICA's random start differs), halves pair C-D (different data, same recording).
 Per pair: components matched one to one by the absolute cosine of their scalp patterns (Hungarian); the power-weighted mean cosine of the matches; the share of A's artifact components whose match is also an artifact

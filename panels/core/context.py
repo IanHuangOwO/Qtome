@@ -118,7 +118,7 @@ def make_ctx(stage, args, panel_modules, error):
             error(f'--ref {args.ref!r} is not a group name ({list(groups)})')
         out = args.out or default_analysis_dir(groups)
         os.makedirs(out, exist_ok=True)
-        fig_out = os.path.join(FIGURES, os.path.basename(os.path.normpath(out)))
+        fig_out = os.path.join(FIGURES, 'runs', os.path.basename(os.path.normpath(out)))
         os.makedirs(fig_out, exist_ok=True)
         return Ctx(stage, args, out, fig_out, device=device, groups=groups, ref=args.ref, head=args.head, redraw=args.redraw)
 
