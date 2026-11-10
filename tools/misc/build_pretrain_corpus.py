@@ -10,7 +10,7 @@ Three levels, each with one smoothing exponent (temperature sampling):
      written as dataset_params.pretrain.<ds>.max_windows_per_subject, the first windows of one seeded permutation
      (IO/dataset.py), so a smaller corpus size is a subset of a larger one.
 A cohort of the same people (PURSUE, ErpCore2021, GraspAndLift) counts its people once and splits its hours equally over
-its tasks; a cohort of different people (BETA, Inria) splits them in proportion to subjects. Subjects are never dropped
+its tasks; a cohort of different people (BETA) splits them in proportion to subjects. Subjects are never dropped
 except by the MAX_SUBJECTS cap (a fixed seeded pick, the same for every corpus size). Hours are seconds of real signal (valid
 samples) in the _cont5 caches. The corpus sizes multiply in on top: a run sets preprocess_params.window_fraction (tiny 0.05 /
 small 0.2 / medium 0.5; the template's 1.0 = large), one window per subject is the floor at every size. One template, one
@@ -31,14 +31,14 @@ import numpy as np
 TOTAL_HOURS = 210.0
 # group -> (target share, units). A unit is a dataset name or (cohort, same_people, [members]). Left out 2026-10-05:
 # Stieger2021, Yang2025, LEMON, Nieuwland2018_N400, GuttmannFlury2025_* (raw > 100 GB, disk), Liu2024 (added after the build);
-# in-house sets dropped 2026-10-21.
+# in-house sets dropped 2026-10-21. Inria_Train and Inria_Test dropped 2026-11-11: native 200 Hz, so no low-pass, and a 100 Hz (Nyquist) component
+# holds 13 to 42% of their power (85% of the corpus energy at the 99 Hz bin from 1.5% of the windows).
 GROUPS = {
     'motor': (0.25, ['Lee2019_MI', 'Dreyer2023', 'Cho2017', 'Weibo2014', 'Schirrmeister2017', 'Chang2025',
                      ('GraspAndLift', True, ['GraspAndLift_Train', 'GraspAndLift_Test'])]),
     'SSVEP': (0.25, ['Lee2019_SSVEP', 'Wang2016', 'Liu2022EldBETA', 'Kim2025BetaRange',
                      ('BETA', False, ['BETA_4s', 'BETA_3s'])]),
     'ERP': (0.25, ['ERP_Longitudinal', 'BI2014a', 'BI2014b', 'BI2015a', 'BI2015b',
-                   ('Inria', False, ['Inria_Train', 'Inria_Test']),
                    ('ErpCore2021', True, [f'ErpCore2021_{t}' for t in ('ERN', 'MMN', 'N170', 'N2pc', 'N400', 'P3')]),
                    ('PURSUE', True, [f'PURSUE_{t}' for t in ('LRP_ERN', 'MMN', 'N170', 'N2pc', 'N400', 'P300')])]),
     'rest / clinical': (0.125, ['SRM_RestingState', 'MDD_Mumtaz', 'Neonatal_Helsinki', 'UCSD_PD', 'SPIS',

@@ -62,7 +62,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 106
+        "max_windows_per_subject": 107
       },
       "Dreyer2023": {
         "dataset_path": "datas/pretrain/Dreyer2023",
@@ -158,7 +158,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 94
+        "max_windows_per_subject": 95
       },
       "Cho2017": {
         "dataset_path": "datas/pretrain/Cho2017",
@@ -219,7 +219,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 107
+        "max_windows_per_subject": 108
       },
       "Weibo2014": {
         "dataset_path": "datas/pretrain/Weibo2014",
@@ -238,7 +238,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 162
+        "max_windows_per_subject": 163
       },
       "Schirrmeister2017": {
         "dataset_path": "datas/pretrain/Schirrmeister2017",
@@ -668,7 +668,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 97
+        "max_windows_per_subject": 98
       },
       "BETA_3s": {
         "dataset_path": "datas/pretrain/BETA_3s",
@@ -715,7 +715,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 99
+        "max_windows_per_subject": 106
       },
       "BI2014a": {
         "dataset_path": "datas/pretrain/BI2014a",
@@ -788,7 +788,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 69
+        "max_windows_per_subject": 74
       },
       "BI2014b": {
         "dataset_path": "datas/pretrain/BI2014b",
@@ -886,7 +886,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 76
+        "max_windows_per_subject": 81
       },
       "BI2015b": {
         "dataset_path": "datas/pretrain/BI2015b",
@@ -939,51 +939,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 76
-      },
-      "Inria_Train": {
-        "dataset_path": "datas/pretrain/Inria_Train",
-        "subject_to_use": [
-          "2",
-          "6",
-          "7",
-          "11",
-          "12",
-          "13",
-          "14",
-          "16",
-          "17",
-          "18",
-          "20",
-          "21",
-          "22",
-          "23",
-          "24",
-          "26"
-        ],
-        "channels_to_use": [
-          "all"
-        ],
-        "max_windows_per_subject": 86
-      },
-      "Inria_Test": {
-        "dataset_path": "datas/pretrain/Inria_Test",
-        "subject_to_use": [
-          "1",
-          "3",
-          "4",
-          "5",
-          "8",
-          "9",
-          "10",
-          "15",
-          "19",
-          "25"
-        ],
-        "channels_to_use": [
-          "all"
-        ],
-        "max_windows_per_subject": 86
+        "max_windows_per_subject": 81
       },
       "ErpCore2021_ERN": {
         "dataset_path": "datas/pretrain/ErpCore2021_ERN",
@@ -1032,7 +988,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 13
+        "max_windows_per_subject": 14
       },
       "ErpCore2021_MMN": {
         "dataset_path": "datas/pretrain/ErpCore2021_MMN",
@@ -1081,7 +1037,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 13
+        "max_windows_per_subject": 14
       },
       "ErpCore2021_N170": {
         "dataset_path": "datas/pretrain/ErpCore2021_N170",
@@ -1130,7 +1086,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 13
+        "max_windows_per_subject": 14
       },
       "ErpCore2021_N2pc": {
         "dataset_path": "datas/pretrain/ErpCore2021_N2pc",
@@ -1179,7 +1135,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 13
+        "max_windows_per_subject": 14
       },
       "ErpCore2021_N400": {
         "dataset_path": "datas/pretrain/ErpCore2021_N400",
@@ -1228,7 +1184,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 13
+        "max_windows_per_subject": 14
       },
       "ErpCore2021_P3": {
         "dataset_path": "datas/pretrain/ErpCore2021_P3",
@@ -1277,7 +1233,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 13
+        "max_windows_per_subject": 14
       },
       "PURSUE_LRP_ERN": {
         "dataset_path": "datas/pretrain/PURSUE_LRP_ERN",
@@ -1863,7 +1819,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 8
+        "max_windows_per_subject": 9
       },
       "PURSUE_N170": {
         "dataset_path": "datas/pretrain/PURSUE_N170",
@@ -2757,7 +2713,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 8
+        "max_windows_per_subject": 9
       },
       "PURSUE_P300": {
         "dataset_path": "datas/pretrain/PURSUE_P300",
@@ -3052,7 +3008,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 8
+        "max_windows_per_subject": 9
       },
       "SRM_RestingState": {
         "dataset_path": "datas/pretrain/SRM_RestingState",
@@ -3333,7 +3289,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 22
+        "max_windows_per_subject": 23
       },
       "UCSD_PD": {
         "dataset_path": "datas/pretrain/UCSD_PD",
@@ -3373,7 +3329,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 28
+        "max_windows_per_subject": 29
       },
       "SPIS": {
         "dataset_path": "datas/pretrain/SPIS",
@@ -6499,7 +6455,7 @@
         "channels_to_use": [
           "all"
         ],
-        "max_windows_per_subject": 196
+        "max_windows_per_subject": 197
       }
     }
   },
@@ -6596,7 +6552,7 @@
           "top_k": 2
         },
         "atom_bank": {
-          "n_atoms": 24,
+          "n_atoms": 32,
           "hidden_width": 8
         },
         "loss": {
@@ -6607,7 +6563,7 @@
             3,
             6,
             12,
-            24
+            32
           ],
           "nested_weights": [
             0.125,
@@ -6670,7 +6626,7 @@
             "trial": 0
           },
           {
-            "dataset": "Inria_Train",
+            "dataset": "BI2014a",
             "subject": null,
             "trial": 0
           }
