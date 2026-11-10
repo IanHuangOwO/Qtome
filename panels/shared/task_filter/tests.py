@@ -214,7 +214,7 @@ def mi(ctx, dst, log=print):
         sig = {'raw': raw, 'band 8-30 Hz': sosfiltfilt(butter(4, [8, 30], btype='band', fs=FS, output='sos'), raw, axis=-1),
                'backbone': back[..., :T], 'backbone64': b64}
         for q, o in ops.items():
-            sig[f'full64 {q:g}'] = dec(torch.einsum('scd,bndsx->bncsx', o, g64))[..., :T]
+            sig[f'full64 {q:g}'] = dec(torch.einsum('scd,bnds->bncs', o, g64))[..., :T]
             sig[f'matched {q:g}'] = matched(b64, sig[f'full64 {q:g}'])
         for m, w in sig.items():
             bp = band_power(w); lat = bp[:, dst_c.index('C3')] - bp[:, dst_c.index('C4')]
@@ -235,7 +235,7 @@ def p300(ctx, dst, log=print):
         g = encode(x, True); sig = {'raw': x, 'low-pass 12 Hz': sosfiltfilt(butter(4, 12, fs=FS, output='sos'), x, axis=-1),
                                     'backbone64': dec(g[:, :, sel])[..., :T]}
         for q, o in ops.items():
-            sig[f'full64 {q:g}'] = dec(torch.einsum('scd,bndsx->bncsx', o, g))[..., :T]
+            sig[f'full64 {q:g}'] = dec(torch.einsum('scd,bnds->bncs', o, g))[..., :T]
             sig[f'matched {q:g}'] = matched(sig['backbone64'], sig[f'full64 {q:g}'])
         for m, w in sig.items():
             for k, v in (('kept', (w ** 2).sum() / (sig['backbone64'] ** 2).sum()), ('reliability', reliability(w[y == 1])),
@@ -260,7 +260,7 @@ def noise(ctx, dst, seed=0, log=print):
             n = n * np.sqrt(POWER * (x ** 2).sum((1, 2), keepdims=True) / (n ** 2).sum((1, 2), keepdims=True)); w1 = x + n
             g = encode(w1, True); sig = {'clean': x, 'input': w1, 'backbone64': dec(g[:, :, sel])[..., :T]}
             for q, o in ops.items():
-                sig[f'full64 {q:g}'] = dec(torch.einsum('scd,bndsx->bncsx', o, g))[..., :T]
+                sig[f'full64 {q:g}'] = dec(torch.einsum('scd,bnds->bncs', o, g))[..., :T]
                 sig[f'matched {q:g}'] = matched(sig['backbone64'], sig[f'full64 {q:g}'])
             sig['band 8-30 Hz'] = band(w1)
             sig['ASR'] = asr_clean(w1.astype(np.float32) * 1e-5, x.astype(np.float32) * 1e-5, dst_c).astype(np.float64) * 1e5   # ~10 microvolts for mne
@@ -305,7 +305,7 @@ def compare(ctxs, dst, seed=0, log=print):
             n = n * np.sqrt(POWER * (x ** 2).sum((1, 2), keepdims=True) / (n ** 2).sum((1, 2), keepdims=True)); w1 = x + n
             g = encode(w1, True); sig = {'input': w1, 'backbone64': dec(g[:, :, sel])[..., :T]}
             for lab, o in ops.items():
-                for q, op in o.items(): sig[f'{lab} {q:g}'] = dec(torch.einsum('scd,bndsx->bncsx', op, g))[..., :T]
+                for q, op in o.items(): sig[f'{lab} {q:g}'] = dec(torch.einsum('scd,bnds->bncs', op, g))[..., :T]
             sig['ASR'] = asr_clean(w1.astype(np.float32) * 1e-5, x.astype(np.float32) * 1e-5, dst_c).astype(np.float64) * 1e5   # ~10 microvolts for mne
             if ica:
                 c, nrem = iclabel_clean(w1.astype(np.float32) * 1e-5, dst_c); sig['ICLabel'] = c.astype(np.float64) * 1e5

@@ -13,12 +13,12 @@ def _selfcheck_head_modules():
     # self-check against independent formulas (complex dtype, explicit softmax)
     torch.manual_seed(0)
     B, N, K, S, R = 3, 39, 8, 25, 2
-    a, b = torch.randn(B, N, K, S), torch.randn(B, N, K, S)
+    a = torch.randn(B, N, K, S)
     ltp = LearnedTimePool(R, S, N)
     nn.init.normal_(ltp.p); nn.init.normal_(ltp.q)
     w = ltp.weights()
     assert torch.allclose(w.sum(-1), torch.ones(S), atol=1e-6)
-    power = a.pow(2) + b.pow(2)
+    power = a.pow(2)
     ref = torch.einsum('sn,bnks->bks', w, power)
     assert torch.allclose(ltp(power), ref, atol=1e-6)
     nn.init.zeros_(ltp.p)                                        # zero logits => uniform => flat mean
@@ -44,21 +44,21 @@ def _selfcheck_head_modules():
         except ValueError:
             pass
     hcfg = resolve_head_config(dict(features=[{'type': 'atom_power', 'spatial_k': 4}, {'type': 'raw_band'},
-                                              {'type': 'signed_ab'}],
+                                              {'type': 'signed_a'}],
                                     time_pool='flat', dropout=0.0, time_rank=2),
                                num_patches=8, num_channels=6, num_classes=3, num_atoms=S,
                                sample_freq=200.0, patch_len=50, patch_stride=50)
-    out = FeatureHead(hcfg)({'atom': torch.randn(2, 8, 6, S, 2), 'raw': torch.randn(2, 6, 8, 50)})
+    out = FeatureHead(hcfg)({'atom': torch.randn(2, 8, 6, S), 'raw': torch.randn(2, 6, 8, 50)})
     assert out.shape == (2, 3), out.shape
     ps = resolve_head_config(dict(features=[{'type': 'atom_power', 'spatial_k': 2, 'spatial_per_atom': True}], time_pool='flat',
                                   dropout=0.0), num_patches=8, num_channels=6, num_classes=3, num_atoms=S,
                              sample_freq=200.0, patch_len=50, patch_stride=50)
     ph = FeatureHead(ps)
-    x = torch.randn(2, 8, 6, S, 2)
+    x = torch.randn(2, 8, 6, S)
     assert ph({'atom': x}).shape == (2, 3)
     W = ph.spatials['atom_power'].weight                        # [S, K, C]: qlet s mixed by its own filters only
-    ref = torch.stack([x[..., s, 0] @ W[s].T for s in range(S)], -1)
-    assert torch.allclose(ph.spatials['atom_power'](x[..., 0]), ref, atol=1e-5)
+    ref = torch.stack([x[..., s] @ W[s].T for s in range(S)], -1)
+    assert torch.allclose(ph.spatials['atom_power'](x), ref, atol=1e-5)
 
     print('head_modules self-check OK')
 
@@ -93,7 +93,7 @@ class FeatureHead(nn.Module):
             self.register_buffer('col_qlet', torch.cat(cols), persistent=False)         # [n_feat]: qlet of each output column, -1 = not per qlet
 
     def forward(self, inp):
-        """inp: {'raw': [B, C, N', L] or absent, 'Qlet': [B, N', C, S, 2] or absent}."""
+        """inp: {'raw': [B, C, N', L] or absent, 'atom': [B, N', C, S] or absent}."""
         # Feature math in fp32: under autocast, squared amplitudes overflow in fp16 and the 1e-12
         # epsilon rounds to 0 (NaN loss). The readout stays outside, as before.
         with torch.autocast(device_type=next(iter(inp.values())).device.type, enabled=False):
@@ -110,13 +110,10 @@ class FeatureHead(nn.Module):
                 if mod.source == 'latent':
                     outs.append(mod(spatial_mix(spatial, latent, 2)))                        # [B, N', K, D]
                     continue
-                if isinstance(spatial, PerAtomSpatial):
-                    a, b = spatial(amp[..., 0]), spatial(amp[..., 1])                     # each [B, N', K, S]
-                else:
-                    a, b = spatial_mix(spatial, amp[..., 0], 2), spatial_mix(spatial, amp[..., 1], 2)
+                a = spatial(amp) if isinstance(spatial, PerAtomSpatial) else spatial_mix(spatial, amp, 2)      # [B, N', K, S]
                 if m is not None and mod.gates_input:                                       # signed entries mix the qlet axis inside: gate their input
-                    a, b = a * m, b * m
-                outs.append(mod(a, b))
+                    a = a * m
+                outs.append(mod(a))
             feat = torch.cat(outs, dim=1) if len(outs) > 1 else outs[0]
         if m is None:
             return self.cls(feat)

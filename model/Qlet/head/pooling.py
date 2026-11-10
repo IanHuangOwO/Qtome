@@ -1,4 +1,4 @@
-"""Finetune head, spatial and time pooling. Shapes: a, b are the spatially mixed code amplitudes [B, N', K, S] (B trials, N' patches, K spatial filters, S qlets); power = a^2 + b^2. Parameter names (p, q) and init match the old QletFeatureHead so saved checkpoints load unchanged."""
+"""Finetune head, spatial and time pooling. Shapes: a is the spatially mixed qlet gain [B, N', K, S] (B trials, N' patches, K spatial filters, S qlets); power = a^2. Parameter names (p, q) and init match the old QletFeatureHead so saved checkpoints load unchanged."""
 import math
 
 import torch
@@ -68,11 +68,10 @@ def _time_pool(e, n_feat):
     return NoTimePool() if e['time_pool'] == 'none' else FlatTimePool()
 
 
-def _window(e, a, b):
+def _window(e, a):
     if e['time_pool'] != 'window':
-        return a, b
-    m = _window_patches(e, a.shape[1], a.device)
-    return a[:, m], b[:, m]
+        return a
+    return a[:, _window_patches(e, a.shape[1], a.device)]
 
 
 def _pooled_dim(e, K, n_feat):

@@ -90,7 +90,7 @@ def seed_levels_prob(zs):
 def add_across_seeds(ctx, seeds, res, resp):
     """fifth level: slots of two backbones (seeds) matched one-to-one on the phase-invariant template similarity (atom_seed_match); the matched slots' dataset-level labels (class) / probability vectors are compared, per dataset.
     Filled into res / resp (per seed: the slots of that seed, mean over the other seeds); chance = the same comparison between unmatched slots (class: sum of squared class frequencies, probability: slots rolled by half)."""
-    T = [atom_templates(load_model({}, f'{QLET_OUTPUT}/{bb}/pretrain/checkpoint/last.pth', ctx.device))[:2] for _, bb, _ in seeds]; dsets = [d for d in seeds[0][2] if all(d in z for _, _, z in seeds)]
+    T = [atom_templates(load_model({}, f'{QLET_OUTPUT}/{bb}/pretrain/checkpoint/last.pth', ctx.device))[0] for _, bb, _ in seeds]; dsets = [d for d in seeds[0][2] if all(d in z for _, _, z in seeds)]
     lab = {d: np.stack([z[d]['lab_ds'] for _, _, z in seeds]) for d in dsets}; pro = {d: np.stack([z[d]['p_ds'] for _, _, z in seeds]) for d in dsets}
     cls = np.concatenate([lab[d].ravel() for d in dsets]); chance_c = float(((np.bincount(cls, minlength=len(CLS)) / cls.size) ** 2).sum()); cp = []
     for a in range(len(seeds)):

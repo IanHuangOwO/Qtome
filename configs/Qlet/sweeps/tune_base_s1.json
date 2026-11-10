@@ -95,7 +95,7 @@
             "time_rank": 2
           },
           {
-            "type": "signed_ab",
+            "type": "signed_a",
             "atom_rank": 4,
             "time_rank": 2
           }
@@ -131,7 +131,7 @@
             "time_rank": 2
           },
           {
-            "type": "signed_ab",
+            "type": "signed_a",
             "atom_rank": 4,
             "time_rank": 2
           }

@@ -239,12 +239,12 @@ def snapshot_numbers(bundle, config):
     fs = pp.get('sample_freq')
     viz = config.get('training_params', {}).get('visualize_params', {})
     fft_resolution = viz.get('fft_resolution', 0.2)
-    (_, importance, topo, psd_x, freqs, phase_topo, waveforms) = extract_atom_gallery(
+    (_, importance, topo, psd_x, freqs, _, waveforms) = extract_atom_gallery(
         bundle.psd_model, bundle.x_in, bundle.c_in, time_idx=bundle.t_in, valid_channels=bundle.vc_in,
         fs=fs, freq_resolution=fft_resolution)
     z = {'raw_t': bundle.raw_t.numpy(), 'recon_t': bundle.recon_t.numpy(), 'raw_cnl': bundle.raw_cnl, 'recon_cnl': bundle.recon_cnl,
          'coords': bundle.coords, 'gal_importance': importance, 'gal_topo': topo, 'gal_psd': psd_x, 'gal_freqs': freqs,
-         'gal_phase': phase_topo, 'gal_waveforms': np.stack(waveforms),
+         'gal_waveforms': np.stack(waveforms),
          'meta': np.array(json.dumps({k: getattr(bundle, k) for k in _META})),
          'cfg': np.array(json.dumps({'preprocess_params': pp, 'training_params': {'visualize_params': viz}}))}
     src = extract_source_info(bundle.psd_model, bundle.x_in, bundle.c_in, time_idx=bundle.t_in, valid_channels=bundle.vc_in, fs=fs, freq_resolution=fft_resolution)
@@ -333,8 +333,8 @@ def draw_gallery(bundle, config, out_dir, cmap='YlOrRd'):
     recon_power = (bundle.recon_cnl ** 2).mean(axis=(1, 2))
 
     z = bundle.z
-    gal_importance, psd_ch_x_g, psd_x_g, gal_freqs, phase_ch_x_g = (z['gal_importance'], z['gal_topo'], z['gal_psd'],
-                                                                    z['gal_freqs'], z['gal_phase'])
+    gal_importance, psd_ch_x_g, psd_x_g, gal_freqs = z['gal_importance'], z['gal_topo'], z['gal_psd'], z['gal_freqs']
+    phase_ch_x_g = None                                              # real gains: no phase
     waveforms_g = list(z['gal_waveforms'])
     wave_info = None
     if 'src_spec' in z:                                              # source bank: no phase (real amplitudes); the slot's wave spectrum and band contributions instead

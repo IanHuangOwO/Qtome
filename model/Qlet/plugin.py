@@ -60,8 +60,8 @@ class QletTrainer(BaseTrainer):
 
     @torch.no_grad()
     def epoch_snapshot(self, model):
-        D, H = model.atoms.templates()                              # unit templates and quadrature partners [n_atoms, patch_len]
-        return {'atom_templates': D.float().cpu().numpy(), 'atom_quadrature': H.float().cpu().numpy()}
+        D = model.atoms.templates()                                 # the slots' prior waves [n_atoms, patch_len]
+        return {'atom_templates': D.float().cpu().numpy()}
 
     def update_diagnostics(self, model, out):
         model.update_ffn_router_metrics(out.ffn_router_entropy, out.ffn_router_load_std, out.ffn_gate_entropy)

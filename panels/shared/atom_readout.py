@@ -35,7 +35,7 @@ class PatchGridResult:
 
 
 def _decode(model, out):
-    """Every slot's unsummed content [G, C, S, L]: the qlet bank re-expands its (a, b) over its fixed templates; the source bank needs the patch's waves too."""
+    """Every slot's unsummed content [G, C, S, L]: the source bank scales the patch's waves by the gains."""
     return model.atoms.decode(out.amp, out.waves) if hasattr(out, 'waves') else model.atoms.decode(out.amp)
 
 
@@ -56,26 +56,23 @@ def _n_fft(patch_len, fs, freq_resolution):
     return max(patch_len, int(round(fs / freq_resolution))) if fs and freq_resolution else patch_len
 
 
-def _signed_topo(ab):
-    """ab [..., C, 2] (a, b) pairs -> [..., C] signed scalar: each channel's pair projected onto the
-    channel-mean phase direction, A_c * cos(phi_c - phi_ref). Zero-lag sources keep their magnitude
-    with the dipole's sign structure; out-of-phase (travelling-wave) components drop out."""
-    ref = ab.mean(dim=-2, keepdim=True)
-    ref = ref / (ref.norm(dim=-1, keepdim=True) + 1e-8)
-    return (ab * ref).sum(dim=-1)
+def _signed_topo(a):
+    """a [..., C] gains -> [..., C] signed topography: the gains with the sign of their channel mean, so the map's overall
+    sign does not depend on the wave's arbitrary polarity."""
+    ref = a.mean(dim=-1, keepdim=True)
+    return a * ref / (ref.abs() + 1e-8)
 
 
 @torch.no_grad()
 def _atom_summary(model, x, coords, time_idx=None, valid_channels=None):
     """One trial (B=1) -> (importance [S] summed strength h over patches, fp [S, C, patch_len] mean
-    decoded content, amp_topo [S, C] signed trial-mean topography, phase_topo [S, C] raw per-channel
-    phase of the trial-mean (a, b), out: the AtomBank output). The trial-mean (a, b) is a coherent
-    average: a source arriving at random phase per patch partially cancels."""
+    decoded content, amp_topo [S, C] signed trial-mean topography, out: the SourceBank output). The trial-mean gain is a coherent
+    average: a source arriving with random sign per patch partially cancels."""
     out = model.encode_atoms(x, coords, time_idx=time_idx, valid_channels=valid_channels)
     importance = out.h.sum(dim=0).cpu().numpy()                           # [S]
     fp = _decode(model, out).mean(dim=0).transpose(0, 1)         # [S, C, L]
-    ab = out.amp.mean(dim=0).transpose(0, 1)                              # [S, C, 2]
-    return importance, fp, _signed_topo(ab), torch.atan2(ab[..., 1], ab[..., 0]), out
+    a = out.amp.mean(dim=0).transpose(0, 1)                               # [S, C]
+    return importance, fp, _signed_topo(a), out
 
 
 @torch.no_grad()
@@ -86,11 +83,11 @@ def extract_atom_gallery(model, x: torch.Tensor, coords: torch.Tensor,
     Everything the whole-trial qlet gallery (panels/shared/atom_gallery.plot_atom_gallery) needs, from
     one _atom_summary call. Returns (ids [S], importance [S], psd_ch_x [C, S] SIGNED trial-mean amp
     per channel (the mixing column, rendered as a diverging topo), psd_x [S, C, F], freqs [F],
-    phase_ch_x [C, S] raw per-channel phase (radians), and waveforms: S arrays of the real trial length
+    and waveforms: S arrays of the real trial length
     T = (N-1)*patch_stride + patch_len -- qlet s's decoded content at ONE pinned channel (the channel
     with the most total energy for that qlet), overlapping patches averaged.
     """
-    importance, fp, amp_topo, phase_topo, out = _atom_summary(
+    importance, fp, amp_topo, out = _atom_summary(
         model, x, coords, time_idx=time_idx, valid_channels=valid_channels)
     S, C, L = fp.shape
     n_fft = _n_fft(L, fs, freq_resolution)
@@ -102,19 +99,15 @@ def extract_atom_gallery(model, x: torch.Tensor, coords: torch.Tensor,
     freqs = np.fft.rfftfreq(n_fft, d=(1.0 / fs) if fs else 1.0)
 
     # --- whole-trial waveform per qlet ---
-    D, H = model.atoms.templates()                                       # [S, L] (the source bank's mean waves: not used for its waveforms)
     N = out.amp.shape[0]
     stride = getattr(model, 'patch_stride', None) or L
     T = (N - 1) * stride + L
     vc = valid_channels[0].bool() if valid_channels is not None else torch.ones(C, dtype=torch.bool, device=x.device)
-    energy = out.amp.pow(2).sum(-1).masked_fill(~vc.view(1, C, 1), 0.0).sum(0)   # [C, S]
+    energy = out.amp.pow(2).masked_fill(~vc.view(1, C, 1), 0.0).sum(0)   # [C, S]
     waveforms = []
     for s in range(S):
         c = int(energy[:, s].argmax())    # ONE pinned channel for the whole waveform
-        if hasattr(out, 'waves'):                                          # source bank: the patch's own wave, amplitude only
-            seg = (out.amp[:, c, s, 0, None] * out.waves[:, s]).cpu().numpy()
-        else:
-            seg = (out.amp[:, c, s, 0, None] * D[s] + out.amp[:, c, s, 1, None] * H[s]).cpu().numpy()   # [N, L]
+        seg = (out.amp[:, c, s, None] * out.waves[:, s]).cpu().numpy()       # [N, L] the patch's own wave scaled by the gain
         acc, wsum = np.zeros(T, dtype=np.float32), np.zeros(T, dtype=np.float32)
         for n in range(N):
             acc[n * stride:n * stride + L] += seg[n]
@@ -122,7 +115,7 @@ def extract_atom_gallery(model, x: torch.Tensor, coords: torch.Tensor,
         waveforms.append(acc / np.maximum(wsum, 1.0))
 
     return (np.arange(S), importance, amp_topo.transpose(0, 1).cpu().numpy(), psd_x, freqs,
-            phase_topo.transpose(0, 1).cpu().numpy(), waveforms)
+            None, waveforms)
 
 
 @torch.no_grad()

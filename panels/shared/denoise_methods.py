@@ -18,11 +18,11 @@ def _np(v):
 
 
 def slot_classes(sel_gains, names):
-    """One recording's slot classes: sel_gains = [(gains [B, N, C, S, 2] of the recording's channels, their per-patch waves [B, N, S, L])] over its windows, names = the channels -> top ICLabel class per slot [S].
+    """One recording's slot classes: sel_gains = [(gains [B, N, C, S] of the recording's channels, their per-patch waves [B, N, S, L])] over its windows, names = the channels -> top ICLabel class per slot [S].
     Like panels.pretrain.slot_labels.read_atoms, from the gains: the slot's topography w = the leading eigenvector of the second moment of its per-patch channel gains, its source = the gains projected on w times the
     patch waves, overlap-added; ICLabel on (w, source)."""
     from panels.pretrain.slot_labels import CLASSES, UV, iclabel_probabilities
-    a = torch.cat([g[..., 0].double() for g, _ in sel_gains]); waves = torch.cat([w for _, w in sel_gains]).double()                 # [W, N, C, S], [W, N, S, L]
+    a = torch.cat([g.double() for g, _ in sel_gains]); waves = torch.cat([w for _, w in sel_gains]).double()                 # [W, N, C, S], [W, N, S, L]
     w = torch.linalg.eigh(torch.einsum('wncs,wnds->scd', a, a))[1][..., -1]                                                          # [S, C], unit
     w = w * torch.sign(w[torch.arange(len(w)), w.abs().argmax(1)])[:, None]
     coef = torch.einsum('wncs,sc->wns', a, w)                                                                                       # [W, N, S]: the source's amplitude per patch

@@ -176,7 +176,7 @@ class QletPretrain(nn.Module):
     @torch.no_grad()
     def encode_atoms(self, x, coords, time_idx=None, valid_channels=None):
         """Unmasked qlet code for analysis/viz: SourceBank output (recon [G, C, L], amp
-        [G, C, n_atoms, 2] h [G, n_atoms]; G = B*N positions, b*N + n), no ranked contents.
+        [G, C, n_atoms] h [G, n_atoms]; G = B*N positions, b*N + n), no ranked contents.
         """
         B, C, N, L = x.shape
         z, _ = self.stage_features(x, coords, time_idx=time_idx, valid_channels=valid_channels)
@@ -196,7 +196,7 @@ class QletPretrain(nn.Module):
         zero-padded channel's "reconstruction" is meaningless signal, not a real target. Padded
         channels still decode/reconstruct like any other.
         returns SimpleNamespace(recon [B,C,N,L], h [G, n_atoms] qlet strengths and amp
-        [G, C, n_atoms, 2] (G = B*N patch positions, b*N + n; SourceBank.decode re-expands amp),
+        [G, C, n_atoms] (G = B*N patch positions, b*N + n; SourceBank.decode re-expands amp),
         ranked [B, C, N, n_atoms, L] (every qlet's content, strongest first per patch: the nested loss), ffn_lb_loss scalar (TSABlock MoEFFN routers, summed across blocks), FFN
         router health.
         """
@@ -223,7 +223,7 @@ class QletPretrain(nn.Module):
         return SimpleNamespace(
             recon=recon,
             h=out.h,
-            amp=out.amp,   # [G, C, n_atoms, 2] (G = B*N), for SourceBank.decode
+            amp=out.amp,   # [G, C, n_atoms] (G = B*N), for SourceBank.decode
             # [B, C, N, S, L] (G = B*N rows split into adjacent B, N): rank-ordered content, the nested loss
             ranked=out.ranked.reshape(B, N, C, *out.ranked.shape[2:]).permute(0, 2, 1, 3, 4),
             ffn_lb_loss=ffn_lb_loss,

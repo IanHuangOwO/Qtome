@@ -140,7 +140,7 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
         amp = extractor(xp.to(device), coords.unsqueeze(0).expand(b, -1, -1).to(device),
                         torch.arange(P, device=device).unsqueeze(0).expand(b, P),
                         valid.unsqueeze(0).expand(b, -1).to(device), impute_missing=impute,
-                        return_z=latent)                                  # [b, N', Cv, S, 2] fp32 (+ z)
+                        return_z=latent)                                  # [b, N', Cv, S] fp32 (+ z)
         if latent:
             amp, z = amp
             zs.append(z.half().cpu())
@@ -196,6 +196,8 @@ class CachedAtomDataset(Dataset):
         for p in parts[1:]:
             assert np.array_equal(p['channel_idx'], parts[0]['channel_idx']), "subjects have different real-channel sets"
         self.amp = torch.from_numpy(np.concatenate([p['amp'] for p in parts]))
+        if self.amp.dim() != 4:
+            raise ValueError(f"cached qlet amplitudes have shape {tuple(self.amp.shape)}: an [..., S, 2] cache from before the a-only bank (2026-11-10); delete the feature cache so it is rebuilt")
         self.labels = torch.from_numpy(np.concatenate([p['labels'] for p in parts])).long()
         self.valid_length = torch.from_numpy(np.concatenate([p['valid_length'] for p in parts])).long()
         self.subject_data = torch.cat([torch.full((len(p['labels']),), int(s), dtype=torch.long)

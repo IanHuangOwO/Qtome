@@ -29,15 +29,14 @@ def add_args(flags):
 
 
 def cross_similarity(a, b):
-    """a, b = (D, H) [n, L] -> S[i, j] = sqrt(<D_i^a, D_j^b>^2 + <D_i^a, H_j^b>^2)."""
-    return np.sqrt((a[0] @ b[0].T) ** 2 + (a[0] @ b[1].T) ** 2)
+    """a, b = D [n, L] unit waves -> S[i, j] = |<D_i^a, D_j^b>| (a gain is signed: a wave and its inverse are the same slot)."""
+    return np.abs(a @ b.T)
 
 
 def random_dictionary(n, length, rng):
-    """n random unit templates with an orthogonal unit partner each: the chance level of a match (no structure)."""
+    """n random unit waves: the chance level of a match (no structure)."""
     d = rng.standard_normal((n, length)); d /= np.linalg.norm(d, axis=1, keepdims=True)
-    h = rng.standard_normal((n, length)); h -= (h * d).sum(1, keepdims=True) * d; h /= np.linalg.norm(h, axis=1, keepdims=True)
-    return d, h
+    return d
 
 
 def match(S):
@@ -46,10 +45,9 @@ def match(S):
     return r, c, S[r, c]
 
 
-def phase_aligned(ref_d, d, h):
-    """The template d cos(t) + h sin(t) (unit norm) closest to ref_d: t = atan2(<ref, h>, <ref, d>)."""
-    t = np.arctan2(ref_d @ h, ref_d @ d)
-    return np.cos(t) * d + np.sin(t) * h
+def sign_aligned(ref_d, d):
+    """The wave d or -d, whichever is closer to ref_d."""
+    return d * (1.0 if ref_d @ d >= 0 else -1.0)
 
 
 def aligned_topographies(groups):
@@ -80,14 +78,13 @@ def compute(ctx):
     T = {}
     for g, bb in ctx.groups.items():
         m = load_model({}, f'{QLET_OUTPUT}/{bb}/pretrain/checkpoint/last.pth', ctx.device)
-        D, H, _ = atom_templates(m)
-        T[g] = (D, H)
-    n, length = T[names[0]][0].shape
+        T[g], _ = atom_templates(m)
+    n, length = T[names[0]].shape
     rng = np.random.default_rng(0)
     rand = lambda: random_dictionary(n, length, rng)
     null = np.concatenate([match(cross_similarity(T[names[0]], rand()))[2] for _ in range(ctx.args.null_draws)])
-    out = dict(groups=np.array(names), null=null, D=np.stack([T[g][0] for g in names]), H=np.stack([T[g][1] for g in names]),
-               freq=np.stack([peak_freq(T[g][0]) for g in names]))
+    out = dict(groups=np.array(names), null=null, D=np.stack([T[g] for g in names]),
+               freq=np.stack([peak_freq(T[g]) for g in names]))
     for a, b in itertools.combinations(range(len(names)), 2):
         S = cross_similarity(T[names[a]], T[names[b]])
         r, c, m = match(S)
@@ -159,7 +156,7 @@ def draw(ctx):
     fig.tight_layout(); fig.savefig(out, dpi=130); plt.close(fig)
     print(f'  -> {out}')
 
-    # gallery: the reference group's atoms matched best in every other group, waveforms phase-aligned to the reference
+    # gallery: the reference group's atoms matched best in every other group, waveforms sign-aligned to the reference
     others = [g for g in range(1, len(names))]
     ref_match = {}
     for g in others:
@@ -176,7 +173,7 @@ def draw(ctx):
         ax.plot(t, ref, color=COLORS[0], lw=1.6, label=names[0])
         for g in others:
             j = ref_match[g][0][i]
-            ax.plot(t, phase_aligned(ref, z['D'][g][j], z['H'][g][j]), color=COLORS[g % len(COLORS)], lw=1.1, label=names[g])
+            ax.plot(t, sign_aligned(ref, z['D'][g][j]), color=COLORS[g % len(COLORS)], lw=1.1, label=names[g])
         ax.set_title(f'atom {i}: {z["freq"][0][i]:.0f} Hz, worst match {worst[i]:.2f}', fontsize=8)
         ax.tick_params(labelsize=7); ax.set_yticks([])
     for ax in axes.ravel()[len(top):]:

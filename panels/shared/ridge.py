@@ -26,13 +26,13 @@ def _atom_bank(checkpoint):
 
 def _features(feature, data, checkpoint):
     """The token features a probe reads [T, N', Cv, F]: 'z' (as cached), 'ln_z' (z after the bank's LayerNorm: z without its
-    scale) or 'ab' (the cached signed qlet gains a, b). The qlet bank's hidden-map features (atom_hidden, atom_hidden_rms) were
+    scale) or 'ab' (the cached signed qlet gains a). The qlet bank's hidden-map features (atom_hidden, atom_hidden_rms) were
     removed 2026-11-04 with the qlet bank."""
     z = data.z.float()
     if feature == 'z':
         return z
     if feature == 'ab':
-        return data.amp.float().flatten(-2)
+        return data.amp.float()
     assert feature == 'ln_z', feature
     bank = _atom_bank(checkpoint)
     with torch.no_grad():

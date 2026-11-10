@@ -158,7 +158,7 @@ def _read(ctx, dsname):
     sources = src.transpose(1, 0, 2).reshape(src.shape[1], -1)                                      # [S, windows * T]
     psd_feature, probs = iclabel_probabilities(names, w.T, sources * UV)
     extra = agreement_labels(names, w, src, rec_of, ctx.args.label_agreement_windows) if ctx.args.label_agreement and rec_of is not None else {}
-    D, H, _ = atom_templates(model)
+    D, _ = atom_templates(model)
     save_npz(ctx.numbers(f'slot_labels_{dsname}.npz' if dsname else 'slot_labels.npz'), dataset=np.array(dsname or ''), topo=w, channels=np.array(names), coords=np.stack([get_standard_coords(n) for n in names]),
              probs=probs, classes=np.array(CLASSES), peak=peak_freq(D), strength=strength, psd_feature=psd_feature,
              n_windows=np.array(len(keep)), **({**extra, 'lab_ds': probs.argmax(1), 'p_ds': probs} if extra else {}))

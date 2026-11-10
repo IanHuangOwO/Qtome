@@ -4,8 +4,8 @@ import torch.nn as nn
 
 
 class AtomExtractor(nn.Module):
-    """Everything that needs the frozen backbone: qlet code (a, b) per patch, channel and
-    qlet. Output [B, N', C_valid, S, 2] float32, padded channels dropped."""
+    """Everything that needs the frozen backbone: qlet gain a per patch, channel and
+    qlet. Output [B, N', C_valid, S] float32, padded channels dropped."""
     def __init__(self, backbone, channel_idx):
         super().__init__()
         self.backbone = backbone
@@ -35,8 +35,8 @@ class AtomExtractor(nn.Module):
             waves = waves.reshape(B, N, *waves.shape[1:]).float()
         else:
             amp = self.backbone.atoms.dense_amp(zg, valid_channels=vg)
-        amp = amp.reshape(B, N, C, -1, 2).float() * vmask.float()[:, None, :, None, None]
-        amp = amp[:, :, self.channel_idx]                                                 # [B, N, Cv, S, 2]
+        amp = amp.reshape(B, N, C, -1).float() * vmask.float()[:, None, :, None]
+        amp = amp[:, :, self.channel_idx]                                                 # [B, N, Cv, S]
         if return_z:   # z for the latent_* head entries: [B, N, Cv, D]
             if return_z == 'bottleneck':
                 z = self.backbone.encoder.upsample_bottleneck(N)

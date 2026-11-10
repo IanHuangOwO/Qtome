@@ -87,20 +87,18 @@ def identity_numbers(trial_records, model, device, seed=0):
     # them would be meaningless even if the shapes matched. Statistics are computed
     # within each dataset and pooled.
     cols = defaultdict(list)
-    # ab_cols: same (dataset, id) keying, but the raw signed (a, b) pair per valid
+    # ab_cols: same (dataset, id) keying, but the raw signed gain per valid
     # channel per occurrence (not just magnitude) — feeds the coherent per-channel average below.
-    # phase_cols: dataset-agnostic (a scalar, not a channel-shaped vector, so pooling across
-    # datasets is fine) — every occurrence's OVERALL phase (channel-summed complex value's angle).
+    # phase_cols: dataset-agnostic — every occurrence's overall polarity (0 or pi: the sign of the channel-summed gain).
     ab_cols, phase_cols = defaultdict(list), defaultdict(list)
     for t in sample:
         ds_name = t.get('dataset', '_')
         x_in, c_in, t_in, vc_in = (v.to(device) for v in t['raw'])
         o = model.encode_atoms(x_in, c_in, time_idx=t_in, valid_channels=vc_in)
         m = vc_in[0].bool()
-        amp = o.amp[:, m].cpu()                                # [G, Cv, S, 2]
-        mag = amp.pow(2).sum(-1).sqrt()                        # [G, Cv, S]
-        ab_sum = amp.sum(dim=1)                                # [G, S, 2] channel-summed (a, b)
-        phase = torch.atan2(ab_sum[..., 1], ab_sum[..., 0])    # [G, S] each occurrence's overall phase
+        amp = o.amp[:, m].cpu()                                # [G, Cv, S]
+        mag = amp.abs()                                        # [G, Cv, S]
+        phase = torch.atan2(torch.zeros(()), amp.sum(dim=1))   # [G, S] each occurrence's overall polarity: 0 or pi
         for g in range(mag.shape[0]):
             for sid in range(mag.shape[2]):
                 cols[(ds_name, sid)].append(mag[g, :, sid].numpy())
@@ -132,7 +130,7 @@ def identity_numbers(trial_records, model, device, seed=0):
         return res
     P = {k: prep(np.stack(cols[k])) for k in keys}
 
-    # Topography distance matrix, per dataset: the coherent per-occurrence (a, b) average + reference-phase projection of one
+    # Topography distance matrix, per dataset: the coherent per-occurrence gain average + channel-mean sign of one
     # trial's amp_topo, here pooled across every occurrence in this dataset's sampled trials instead of one trial's N patches.
     mats = {}
     for ds_name, sids in by_ds.items():
@@ -140,10 +138,9 @@ def identity_numbers(trial_records, model, device, seed=0):
             continue
         topo_vecs = []
         for sid in sids:
-            mean_ab = np.stack(ab_cols[(ds_name, sid)]).mean(axis=0)   # [C, 2], coherent average
-            ref = mean_ab.mean(axis=0)
-            ref = ref / (np.linalg.norm(ref) + 1e-8)
-            signed = mean_ab @ ref                                     # [C] signed projection
+            mean_a = np.stack(ab_cols[(ds_name, sid)]).mean(axis=0)    # [C], coherent average
+            ref = mean_a.mean()
+            signed = mean_a * ref / (abs(ref) + 1e-8)                  # [C] signed by the channel mean
             topo_vecs.append(signed / (np.linalg.norm(signed) + 1e-8))
         V = np.stack(topo_vecs)                                        # [n, C]
         mats[ds_name] = (1.0 - V @ V.T, sids)

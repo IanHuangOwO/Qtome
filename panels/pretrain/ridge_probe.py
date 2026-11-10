@@ -85,7 +85,7 @@ def fewshot_ridge(config, checkpoint, out_path, n_pca=8, n_seg=4, datasets=FEWSH
     subject's calibration trials only. Two compact fixed feature sets per trial: 'z' = z tokens projected on
     n_pca principal axes (fit on the calibration tokens), averaged over n_seg time segments; 'z_power' = log mean
     square of the same projections per segment (power, what MI carries); 'Qlet' = log qlet
-    power (a^2 + b^2) averaged over the same segments. -> {dataset: {feature: {mean, per_subject}}}."""
+    power (a^2) averaged over the same segments. -> {dataset: {feature: {mean, per_subject}}}."""
     from sklearn.linear_model import RidgeClassifierCV
     res = {}
     for ds, proto in datasets:
@@ -100,7 +100,7 @@ def fewshot_ridge(config, checkpoint, out_path, n_pca=8, n_seg=4, datasets=FEWSH
         subs = list(json.load(open(f"{ds_args['dataset_path']}/metadata.json"))['data_structure'])
         data = CachedAtomDataset(get_atom_cache(cfg, ds, subs, latent='output'), subs)
         z, y, subj = _features(feature, data, checkpoint), data.labels.numpy(), data.subject_data.numpy()
-        atom = _segment_means((data.amp.float().pow(2).sum(-1) + 1e-6).log(), n_seg).numpy()
+        atom = _segment_means((data.amp.float().pow(2) + 1e-6).log(), n_seg).numpy()
         runs = make_runs(split, subs, subj, y, load_sessions(cfg, ds_args, subs, subj))
         scores = {'z': {}, 'z_power': {}, 'atom': {}}
         for run in runs:

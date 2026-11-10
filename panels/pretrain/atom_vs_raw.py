@@ -39,7 +39,7 @@ def _loso_ridge(X, y, subj, keep, subs):
 
 def atom_vs_raw(config, checkpoint, out_path, datasets=DATASETS):
     """Per dataset, the same closed-form loso ridge on two fixed feature sets of the same trials:
-    log qlet power (a^2 + b^2 per channel x qlet, mean over N_SEG time segments) and log raw band
+    log qlet power (a^2 per channel x qlet, mean over N_SEG time segments) and log raw band
     power (per channel x band, same segments). Qlet - raw > 0: the qlet code carries class
     information a raw spectral filterbank does not."""
     from model.Qlet.finetune.sources import RawSource
@@ -59,8 +59,8 @@ def atom_vs_raw(config, checkpoint, out_path, datasets=DATASETS):
         assert torch.equal(data.labels, raw.labels), 'atom cache and raw trials are not in the same order'
         y, subj = data.labels.numpy(), data.subject_data.numpy()
         keep = np.isin(load_sessions(cfg, ds_args, subs, subj), sessions) if sessions is not None else np.ones(len(y), bool)
-        amp = data.amp.float()                                                    # [T, N', Cv, S, 2]
-        P = amp.pow(2).sum(-1)                                                    # [T, N', Cv, S]
+        amp = data.amp.float()                                                    # [T, N', Cv, S]
+        P = amp.pow(2)                                                            # [T, N', Cv, S]
         seg = torch.stack([c.mean(1) for c in P.tensor_split(min(N_SEG, P.shape[1]), dim=1)], 1)
         X_atom = (seg + 1e-6).log().reshape(len(y), -1).numpy()
         sf = float(cfg['preprocess_params']['sample_freq'])

@@ -1,4 +1,4 @@
-"""Head entry types: one class per features[] name (ENTRY_TYPES). An entry owns its validation (check), its feature width (dim), whether it needs the trial length in patches (needs_patches) and its forward. `source` says what it reads: 'atom' = the spatially mixed qlet codes (a, b), each [B, N', K, S]; 'raw' = the spatially mixed raw patches [B, K, N', L]; 'latent' = z. `e` is the entry's effective config (config._entry_cfg). Parameter/buffer names and construction order are what saved heads were trained with: keep them when changing a class. A new head feature = one class + one ENTRY_TYPES line."""
+"""Head entry types: one class per features[] name (ENTRY_TYPES). An entry owns its validation (check), its feature width (dim), whether it needs the trial length in patches (needs_patches) and its forward. `source` says what it reads: 'atom' = the spatially mixed qlet gains a [B, N', K, S]; 'raw' = the spatially mixed raw patches [B, K, N', L]; 'latent' = z. `e` is the entry's effective config (config._entry_cfg). Parameter/buffer names and construction order are what saved heads were trained with: keep them when changing a class. A new head feature = one class + one ENTRY_TYPES line."""
 import torch
 import torch.nn as nn
 
@@ -11,7 +11,7 @@ BANDS = ((8.0, 13.0), (13.0, 30.0))   # mu, beta
 
 class _Entry(nn.Module):
     source = 'atom'
-    gates_input = False          # True: the head's qlet gate multiplies this entry's a, b input (its qlet axis is mixed inside); False: it multiplies the entry's output columns that belong to one qlet (qlet_columns)
+    gates_input = False          # True: the head's qlet gate multiplies this entry's a input (its qlet axis is mixed inside); False: it multiplies the entry's output columns that belong to one qlet (qlet_columns)
 
     @staticmethod
     def qlet_columns(e, K):
@@ -32,7 +32,7 @@ class _Entry(nn.Module):
 
 
 class AtomPowerEntry(_Entry):
-    """log of time-pooled a^2 + b^2 per qlet: phase-invariant power (induced activity)."""
+    """log of time-pooled a^2 per qlet (induced activity)."""
     def __init__(self, e):
         super().__init__(e)
         self.time = _time_pool(e, e['num_atoms'])
@@ -45,26 +45,26 @@ class AtomPowerEntry(_Entry):
     def qlet_columns(e, K):                                      # flatten of [B, (N',) K, S]: the qlet is the fastest axis
         return torch.arange(_pooled_dim(e, K, e['num_atoms'])) % e['num_atoms']
 
-    def forward(self, a, b):
-        a, b = _window(self.e, a, b)
-        return torch.log(self.time(a.pow(2) + b.pow(2)) + 1e-12).flatten(1)
+    def forward(self, a):
+        a = _window(self.e, a)
+        return torch.log(self.time(a.pow(2)) + 1e-12).flatten(1)
 
 
 class AtomPowerSmoothEntry(AtomPowerEntry):
-    """atom_power for a fixed-phase bank (b = 0): a^2 swings between 0 and the full amplitude as the phase moves through
+    """atom_power with smoothing: a^2 swings between 0 and the full amplitude as the phase moves through
     a patch, so before the log it is (1) mixed across qlets by a learned non-negative matrix (columns sum to 1, init near
-    identity: neighbouring-frequency qlets pool, like the quadrature partner a free bank has) and (2) averaged over the
+    identity: neighbouring-frequency qlets pool) and (2) averaged over the
     patch and its two neighbours (patches overlap by half). Same width as atom_power."""
     def __init__(self, e):
         super().__init__(e)
         S = e['num_atoms']
         self.mix = nn.Parameter(-4.0 + 8.0 * torch.eye(S))
 
-    def forward(self, a, b):
-        a, b = _window(self.e, a, b)
+    def forward(self, a):
+        a = _window(self.e, a)
         B, N, K, S = a.shape
         w = torch.nn.functional.softplus(self.mix); w = w / w.sum(0, keepdim=True)
-        p = torch.einsum('bnks,st->bnkt', a.pow(2) + b.pow(2), w)
+        p = torch.einsum('bnks,st->bnkt', a.pow(2), w)
         p = p.permute(0, 2, 3, 1).reshape(B * K * S, 1, N)                       # patch axis last; B, K, S are adjacent
         p = torch.nn.functional.avg_pool1d(p, 3, 1, padding=1, count_include_pad=False)
         p = p.reshape(B, K, S, N).permute(0, 3, 1, 2)
@@ -121,14 +121,12 @@ class RawSignalEntry(_Entry):
         return torch.nn.functional.avg_pool1d(sig, self.pool_k, self.pool_k).flatten(1)
 
 
-class SignedABEntry(_Entry):
-    """signed_ab (2026-09-25): the signed, phase-locked counterpart of atom_power. Fully linear
-    and factored: spatially mixed a and b (kept signed, so polarity and phase survive) ->
-    learned qlet pooling S -> atom_rank -> learned time filters N' -> time_rank (init: flat
-    average + small noise). A free linear readout on raw a/b would be the same function class
-    but ~10^4 weights per class; the factoring is the regularisation. Carries evoked /
-    phase-locked content only: induced (random-phase) power averages out, pair it with
-    atom_power for that. -> [B, 2 * K * atom_rank * time_rank]."""
+class SignedAEntry(_Entry):
+    """signed_a: the signed, phase-locked counterpart of atom_power. Fully linear and factored: spatially mixed a (kept
+    signed, so polarity survives) -> learned qlet pooling S -> atom_rank -> learned time filters N' -> time_rank (init: flat
+    average + small noise). A free linear readout on raw a would be the same function class but ~10^4 weights per class;
+    the factoring is the regularisation. Carries evoked / phase-locked content only: induced (random-phase) power averages
+    out, pair it with atom_power for that. -> [B, K * atom_rank * time_rank]."""
     gates_input = True
 
     def __init__(self, e):
@@ -140,7 +138,7 @@ class SignedABEntry(_Entry):
     @staticmethod
     def check(e):
         if int(e['atom_rank']) < 1 or int(e['time_rank']) < 1:
-            raise ValueError("features entry 'signed_ab' requires atom_rank >= 1 and time_rank >= 1")
+            raise ValueError("features entry 'signed_a' requires atom_rank >= 1 and time_rank >= 1")
 
     @staticmethod
     def needs_patches(e):
@@ -148,20 +146,9 @@ class SignedABEntry(_Entry):
 
     @staticmethod
     def dim(e, K):
-        return 2 * K * int(e['atom_rank']) * int(e['time_rank'])
-
-    def forward(self, a, b):
-        return torch.cat([torch.einsum('rn,bnkm->bkmr', self.q, self.atom(t)) for t in (a, b)], dim=1).flatten(1)
-
-
-class SignedAEntry(SignedABEntry):
-    """signed_ab on a alone, for a fixed-phase bank (b = 0): the same factored pipeline without the zero b half.
-    -> [B, K * atom_rank * time_rank]."""
-    @staticmethod
-    def dim(e, K):
         return K * int(e['atom_rank']) * int(e['time_rank'])
 
-    def forward(self, a, b):
+    def forward(self, a):
         return torch.einsum('rn,bnkm->bkmr', self.q, self.atom(a)).flatten(1)
 
 
@@ -177,8 +164,7 @@ def _latent_proj(e, m):
 
 
 class LatentSignedEntry(_Entry):
-    """The signed_ab pipeline on z: learned projection D -> 2 * atom_rank (signed_ab has a and b
-    at atom_rank each, so the width matches), learned time filters -> time_rank."""
+    """The signed_a pipeline on z: learned projection D -> 2 * atom_rank (twice signed_a's atom_rank: the width of the a, b head this entry was tuned against), learned time filters -> time_rank."""
     source = 'latent'
 
     def __init__(self, e):
@@ -187,18 +173,18 @@ class LatentSignedEntry(_Entry):
         self.proj = _latent_proj(e, M)
         self.q = nn.Parameter(torch.full((R, N), 1.0 / N) + torch.randn(R, N) * 0.02)
 
-    check = SignedABEntry.check
-    needs_patches = SignedABEntry.needs_patches
+    check = SignedAEntry.check
+    needs_patches = SignedAEntry.needs_patches
 
     @staticmethod
     def dim(e, K):
-        return SignedABEntry.dim(e, K)
+        return 2 * SignedAEntry.dim(e, K)
 
     def forward(self, z):
         return torch.einsum('rn,bnkm->bkmr', self.q, self.proj(z)).flatten(1)
 
 
-ENTRY_TYPES = {'atom_power': AtomPowerEntry, 'atom_power_smooth': AtomPowerSmoothEntry, 'signed_ab': SignedABEntry, 'signed_a': SignedAEntry, 'latent_signed': LatentSignedEntry,
+ENTRY_TYPES = {'atom_power': AtomPowerEntry, 'atom_power_smooth': AtomPowerSmoothEntry, 'signed_a': SignedAEntry, 'latent_signed': LatentSignedEntry,
                'raw_band': RawBandEntry, 'raw_signal': RawSignalEntry}
 
 

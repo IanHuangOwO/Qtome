@@ -42,7 +42,7 @@ split keeps a person on one side for the whole cohort.
 
 **qlet** (called *Q-atom* before 2026-10-27 and *stamp* before 2026-10-06; `atom` in code identifiers): one of K = 24 unit-norm waves of a patch position (a mix of 100 cosine basis functions, per-slot prior + a network of the pooled z), shared by all channels; each channel only scales it by its own amplitude `a`. Until 2026-11-04 a qlet was a learned template `D` plus its Hilbert quadrature partner `H` (`a*D + b*H`, a static dictionary); that bank was removed.
 
-**qlet code**: the `(a, b)` pair per patch, channel and qlet: `[N', C, S, 2]`, b = 0 since 2026-11-04 (the SourceBank has no phase term). `a^2` is
+**qlet code**: the signed gain `a` per patch, channel and qlet: `[N', C, S]` (the SourceBank has no phase term; the `[..., 2]` (a, b) layout with b = 0 was removed 2026-11-10). `a^2` is
 power (induced activity, e.g. motor-imagery ERD); signed `a` keeps phase-locked content (evoked responses, P300).
 
 **Every qlet is active** at every patch position, shared by all channels, each channel
@@ -111,7 +111,7 @@ What `configs/Qlet/pretrain.template.json` builds (patch 100, stride 50, 8 block
 | `SourceBank` | 24 shared waves per patch, per-channel amplitudes |
 
 Loss: nested reconstruction (strongest 3 / 6 / 12 / 24 qlets, weights 1/8, 1/8, 1/4, 1/2) + `ffn_lb` (0.01); visible samples weighted 0.1. One phase (`tokenizer_epochs` 0), 50 epochs. Masking: mixture (draw probability / max ratio: channel_cluster 0.35 / 0.3, random_channel 0.35 / 0.3, random_token runs 0.20 / 0.4, time_block 0.10 / 0.4)
-+ channel subsampling. Channels: native layout, MNE template positions. Finetune head: atom_power + signed_ab (signed_a reads a alone).
++ channel subsampling. Channels: native layout, MNE template positions. Finetune head: atom_power + signed_a.
 
 **Unit**: umbrella term in shared tooling (`model/base_*`, `tools/`) for whatever a model codes per patch --
 a qlet for Qlet. Plugins: `model/<Name>/plugin.py`, docs/notes/decisions/0004-model-plugin-base-classes.md.

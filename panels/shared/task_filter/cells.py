@@ -21,10 +21,10 @@ def cell_dir(bb, ds):                                                     # bb =
 
 
 def gains(bb, ds, C, N):
-    """{subject: (amp [T, N, C, S, 2], labels)} from the newest feature cache folder with C channels (and N patches)."""
+    """{subject: (amp [T, N, C, S], labels)} from the newest feature cache folder with C channels (and N patches)."""
     for d in sorted(glob.glob(f'{bb}/pretrain/feature_cache/{ds}/*'), key=os.path.getmtime, reverse=True):
         fs = sorted(glob.glob(d + '/*.npz'))
-        if np.load(fs[0])['amp'].shape[1:3] in ((N, C), (np.load(fs[0])['amp'].shape[1], C) if N is None else ()):   # N None: any patch count
+        if np.load(fs[0])['amp'].ndim == 4 and np.load(fs[0])['amp'].shape[1:3] in ((N, C), (np.load(fs[0])['amp'].shape[1], C) if N is None else ()):   # N None: any patch count
             return {os.path.basename(f)[:-4]: (lambda z: (torch.from_numpy(z['amp'].astype(np.float32)), z['labels']))(np.load(f)) for f in fs}
     raise FileNotFoundError(f'no feature cache of {ds} with N {N}, C {C} under {bb}: run a finetune cell of it first')
 

@@ -64,7 +64,7 @@ def summarise(head_paths, entry='latent_signed'):
 
 
 def atom_head_maps(head_pth, entry='atom_power'):
-    """A atom_power entry: features f[k, s] = log(sum_n w[s, n] (S a)^2 + (S b)^2) with S the spatial filter [K, C] and
+    """A atom_power entry: features f[k, s] = log(sum_n w[s, n] (S a)^2) with S the spatial filter [K, C] and
     w the learned per-atom softmax time weights. -> (time weights [S, N], importance [K, S] = class-centred readout norm,
     channel map [S, C] = sum_k importance[k, s] * S[k, c]^2 / sum_k importance[k, s]: which electrodes' power the
     decision on qlet s reads, invariant to the order and sign of the virtual channels)."""
@@ -90,35 +90,35 @@ def summarise_atoms(head_paths, entry='atom_power'):
 
 
 def gain_scale(amp, spatial, n_trials=2000, seed=0):
-    """Std of the spatially filtered qlet gains [2, K, S] (a, b) over trials and patches: the input scale each signed_ab
-    readout weight multiplies. amp [T, N', C, S, 2] (the feature cache), spatial [K, C]; a random subset of trials."""
+    """Std of the spatially filtered qlet gains [K, S] over trials and patches: the input scale each signed_a
+    readout weight multiplies. amp [T, N', C, S] (the feature cache), spatial [K, C]; a random subset of trials."""
     g = torch.Generator().manual_seed(seed)
     idx = torch.randperm(amp.shape[0], generator=g)[:n_trials]
-    x = torch.einsum('kc,tncsj->jtnks', spatial, amp[idx].float())           # [2, T', N', K, S]
-    return x.flatten(1, 2).std(1)                                             # [2, K, S]
+    x = torch.einsum('kc,tncs->tnks', spatial, amp[idx].float())             # [T', N', K, S]
+    return x.flatten(0, 1).std(0)                                             # [K, S]
 
 
-def signed_atom_head_maps(head_pth, amp, entry='signed_ab'):
-    """A signed_ab entry in qlet space: features f[ab, k, m, r] = sum_n q[r, n] sum_s W[m, s] (S g_ab)[n, k, s], so the
-    class-centred effective weight per qlet and patch is E[c, ab, k, n, s] = sum_{m, r} w[c, ab, k, m, r] q[r, n] W[m, s],
+def signed_atom_head_maps(head_pth, amp, entry='signed_a'):
+    """A signed_a entry in qlet space: features f[k, m, r] = sum_n q[r, n] sum_s W[m, s] (S g_ab)[n, k, s], so the
+    class-centred effective weight per qlet and patch is E[c, k, n, s] = sum_{m, r} w[c, k, m, r] q[r, n] W[m, s],
     times the qlet's filtered gain std (a weight on a quiet qlet moves the decision little).
-    -> (importance [S, N] = norm over class, a / b and virtual channel; per-atom importance [K, S] over the rest;
+    -> (importance [S, N] = norm over class and virtual channel; per-atom importance [K, S] over the rest;
     channel map [S, C] weighted like atom_head_maps)."""
     ckpt = torch.load(head_pth, map_location='cpu', weights_only=False)
     sd = ckpt['model_state_dict']
     q, W = sd[f'entries.{entry}.q'].float(), sd[f'entries.{entry}.atom.weight'].float()   # [R, N], [M, S]
     S = sd[f'spatials.{entry}.weight'].float()                                            # [K, C]
     K, (M, R) = S.shape[0], (W.shape[0], q.shape[0])
-    w = readout(ckpt, entry).view(-1, 2, K, M, R)
-    E = torch.einsum('cjkmr,rn,ms->cjkns', w, q, W) * gain_scale(amp, S)[None, :, :, None, :]
+    w = readout(ckpt, entry).view(-1, K, M, R)
+    E = torch.einsum('ckmr,rn,ms->ckns', w, q, W) * gain_scale(amp, S)[None, :, None, :]
     E = E - E.mean(0, keepdim=True)
-    tw = E.pow(2).sum((0, 1, 2)).sqrt().T                                                 # [S, N]
-    imp = E.pow(2).sum((0, 1, 3)).sqrt()                                                  # [K, S]
+    tw = E.pow(2).sum((0, 1)).sqrt().T                                                    # [S, N]
+    imp = E.pow(2).sum((0, 2)).sqrt()                                                  # [K, S]
     chan = torch.einsum('ks,kc->sc', imp, S.pow(2)) / imp.sum(0)[:, None].clamp(min=1e-12)
     return tw, imp, chan
 
 
-def summarise_signed_atoms(head_paths, amp, entry='signed_ab'):
+def summarise_signed_atoms(head_paths, amp, entry='signed_a'):
     """Mean over heads of one backbone: importance map [S, N] (each head's map scaled to sum 1 first), per-atom
     importance [S] (each head's scaled to sum 1), channel map [S, C] (rows scaled to max 1)."""
     tws, imps, chans = [], [], []

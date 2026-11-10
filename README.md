@@ -100,9 +100,9 @@ configs go in `configs/runs/`, which is git-ignored because every run saves its 
 in `output/.../artifacts/config.json`. See `configs/README.md`.
 
 **Finetune.** A head is a list of feature entries (`model_params.Qlet.finetune.features`), each
-with its own spatial filter: qlet-code entries (`atom_power`, `signed_ab`, ...), latent entries
+with its own spatial filter: qlet-code entries (`atom_power`, `signed_a`, ...), latent entries
 on the encoder output z (`latent_signed` is the linear probe), and raw-signal baselines. The default head
-reads only the qlets: `atom_power` (MI) and `signed_ab` (signed gains, P300); swapping `signed_ab` for
+reads only the qlets: `atom_power` (MI) and `signed_a` (signed gains, P300); swapping `signed_a` for
 `latent_signed` gives a stronger head on MI few-shot. Splits
 (`training_params.finetune.split.type`): `loso`, `subject_kfold`, `eval_subjects`, `kfold`,
 `blocked_kfold`, `fewshot`. Frozen protocols (`configs/finetune_protocols.json`: `mi_loso`,

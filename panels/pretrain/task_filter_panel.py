@@ -57,7 +57,7 @@ CHANNEL = {'BNCI2014009': 'Pz', 'BNCI2014008': 'Fz', 'BNCI2014001': 'C3', 'BNCI2
 
 
 def seam(g, backbone):
-    """Disagreement of neighbouring patches on their shared half, relative to the power; gains [B, N, C, S, 2]."""
+    """Disagreement of neighbouring patches on their shared half, relative to the power; gains [B, N, C, S]."""
     P = backbone.patches(g); h = P.shape[-1] // 2
     return float(((P[:, :, :-1, h:] - P[:, :, 1:, :h]) ** 2).mean() / (P ** 2).mean())
 
@@ -84,7 +84,7 @@ def panel_numbers(ctx, ds, share, path, log=print):
         z = np.load(sorted(glob.glob(f'datas/finetune/{ds}/cache/{sub}_fs200*.npz'))[0]); x = z['data'].astype(np.float64)
         g = encode((x / x.std((1, 2), keepdims=True))[:, [dst_r.index(n) for n in dst_c], :int(z['valid_end'][0])], True)
         assert g.shape[:2] == amp.shape[:2], f'64-channel encoding {tuple(g.shape)} does not match the cached gains {tuple(amp.shape)}'
-        kept = torch.einsum('scd,bndsx->bncsx', mean_op, g)
+        kept = torch.einsum('scd,bnds->bncs', mean_op, g)
         G['before'].append(g); G['after'].append(kept); Y.append(y); who.append(np.full(len(y), sub))
         seams.append((seam(g[:200], ctx.backbone), seam(kept[:200], ctx.backbone)))
         Pf, Pk = Pf + g.pow(2).sum((0, -1)).numpy(), Pk + kept.pow(2).sum((0, -1)).numpy()      # [N, C, S]

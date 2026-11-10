@@ -39,14 +39,14 @@ POWER_ONLY_HZ, N_PER, N_SINGLE = 45, 1000, 3000                           # mult
 
 
 def components(W, amp, shrink=0.05, eps=1e-4):
-    """W [M, C] stacked filters, training gains [B, N, C, S, 2] (or a list of such, one per dataset) -> per qlet:
+    """W [M, C] stacked filters, training gains [B, N, C, S] (or a list of such, one per dataset) -> per qlet:
     unmix [S, M, C] (gains -> components that are uncorrelated with unit variance on the training gains), mix [S, M, M]
     (components -> filter outputs), pattern [S, C, M] (components -> channels); M is cut to the number of channels if
     there are fewer channels than filters. The filters themselves are far from orthogonal, and dropping one of two
     nearly parallel sources leaves a huge uncancelled waveform; uncorrelated components do not have that."""
     covs = []                                                             # a list of datasets: the mean of their covariances, so each
     for a in (amp if isinstance(amp, list) else [amp]):                   # weighs the same whatever its trials and patches per trial
-        X = a.permute(3, 0, 1, 4, 2).reshape(a.shape[3], -1, a.shape[2]).double()   # [S, rows, C]
+        X = a.permute(3, 0, 1, 2).reshape(a.shape[3], -1, a.shape[2]).double()   # [S, rows, C]
         covs.append(X.transpose(1, 2) @ X / X.shape[1])
     cov = torch.stack(covs).mean(0)
     cov = (1 - shrink) * cov + shrink * torch.diag_embed(torch.diagonal(cov, dim1=1, dim2=2))
@@ -66,11 +66,11 @@ def r2(X, y):
 
 
 def class_info(u, y, chance=True, power_only=None):
-    """[N, M, S] class information of every cell of u [B, N, M, S, 2]: R2 of a + of b + of log(a^2 + b^2); chance: each
+    """[N, M, S] class information of every cell of u [B, N, M, S]: R2 of a + of log(a^2); chance: each
     less its chance level (k - 1) / (n - 1) for k classes and n trials, floored at 0. power_only [S] bool: those qlets
     are scored by their log power alone."""
-    f = torch.cat([u, torch.log(u.pow(2).sum(-1, keepdim=True) + 1e-12)], -1).double().numpy(); r = r2(f, y.numpy())
-    if power_only is not None: r[..., np.asarray(power_only), :2] = 0          # [N, M, S, 3]: drop a and b of those qlets
+    f = torch.stack([u, torch.log(u.pow(2) + 1e-12)], -1).double().numpy(); r = r2(f, y.numpy())
+    if power_only is not None: r[..., np.asarray(power_only), :1] = 0          # [N, M, S, 2]: drop a of those qlets
     if chance: r = np.maximum(r - (len(np.unique(y.numpy())) - 1) / (len(y) - 1), 0)   # expected R2 of a feature unrelated to the class
     return torch.from_numpy(r.sum(-1)).float()
 
@@ -91,7 +91,7 @@ def single_task_filter(bb, ds, rng, shares=SHARES):
         atr, ytr = torch.cat([t[0] for t in tr])[k], torch.from_numpy(np.concatenate([t[1] for t in tr])[k])
         imp.append(class_info(atr, ytr).sum(0))
         unmix, mix, A = components(W, atr)
-        R = class_info(torch.einsum('smc,bncsx->bnmsx', unmix, atr), ytr)
+        R = class_info(torch.einsum('smc,bncs->bnms', unmix, atr), ytr)
         for q in shares: ops[q].append(torch.einsum('scm,nms,smd->nscd', A, hard(R, q), unmix))
     return {q: torch.stack(v).mean(0).mean(0) for q, v in ops.items()}, torch.stack(imp).mean(0)   # folds, then patches
 
@@ -101,7 +101,7 @@ def absolute(ds, data):
     out = {}
     for s, (amp, y) in data.items():
         z = np.load(sorted(glob.glob(f'datas/finetune/{ds}/cache/{s}_fs200*.npz'))[0]); assert np.array_equal(z['labels'], y)
-        sd = z['data'].astype(np.float64).std((1, 2)); out[s] = (amp * torch.from_numpy(sd / np.median(sd)).float()[:, None, None, None, None], y)
+        sd = z['data'].astype(np.float64).std((1, 2)); out[s] = (amp * torch.from_numpy(sd / np.median(sd)).float()[:, None, None, None], y)
     return out
 
 
@@ -122,7 +122,7 @@ def multi_filter(bb, sources, freqs, rng, shares=SHARES, log=print):
         unmix, mix, A = components(torch.cat(Ws), [a for a, _ in tr.values()])
         keep = {q: torch.zeros(unmix.shape[1], unmix.shape[0], dtype=torch.bool) for q in shares}   # [M, S]
         for s, (a, y) in tr.items():
-            R = class_info(torch.einsum('smc,bncsx->bnmsx', unmix, a), y, power_only=po).mean(0)   # [M, S]
+            R = class_info(torch.einsum('smc,bncs->bnms', unmix, a), y, power_only=po).mean(0)   # [M, S]
             for q in shares: keep[q] |= hard(R, q).bool()
         for q in shares: ops[q].append(torch.einsum('scm,ms,smd->scd', A, keep[q].float(), unmix))
         per = [class_info(a, y, power_only=po).sum(0) for a, y in tr.values()]   # [64, S] per source
@@ -148,12 +148,12 @@ def build(bb, source, backbone, sources=SOURCES, seed=0, log=print):
 def _selfcheck():
     """Components are uncorrelated with unit variance, mix gives back the filter outputs, keeping every component
     leaves the filter outputs unchanged; class information finds the one cell that depends on the class."""
-    g = torch.Generator().manual_seed(0); W, amp = torch.randn(6, 10, generator=g), torch.randn(400, 4, 10, 3, 2, generator=g)
+    g = torch.Generator().manual_seed(0); W, amp = torch.randn(6, 10, generator=g), torch.randn(400, 4, 10, 3, generator=g)
     unmix, mix, A = components(W, amp, shrink=0.0, eps=1e-9)
-    u = torch.einsum('smc,bncsx->bnmsx', unmix, amp)
-    assert torch.allclose(torch.einsum('bnmsx,bnksx->smk', u, u) / (400 * 4 * 2), torch.eye(6).expand(3, -1, -1), atol=1e-2)
-    assert torch.allclose(torch.einsum('skm,bnmsx->bnksx', mix, u), torch.einsum('kc,bncsx->bnksx', W, amp), atol=1e-3)
+    u = torch.einsum('smc,bncs->bnms', unmix, amp)
+    assert torch.allclose(torch.einsum('bnms,bnks->smk', u, u) / (400 * 4), torch.eye(6).expand(3, -1, -1), atol=1e-2)
+    assert torch.allclose(torch.einsum('skm,bnms->bnks', mix, u), torch.einsum('kc,bncs->bnks', W, amp), atol=1e-3)
     assert torch.allclose(W @ A @ unmix, W.expand(3, -1, -1), atol=1e-2)
-    y = torch.arange(4000) % 2; x = torch.randn(4000, 1, 2, 1, 2, generator=g); x[:, :, 0, :, 0] += 3 * y[:, None, None]
+    y = torch.arange(4000) % 2; x = torch.randn(4000, 1, 2, 1, generator=g); x[:, :, 0, :] += 3 * y[:, None, None]
     ci = class_info(x, y); assert ci[0, 0, 0] > 0.5 and ci[0, 1, 0] < 0.01
     assert hard(torch.tensor([0.0, 1, 2, 3]), 0.5).tolist() == [0, 0, 1, 1]

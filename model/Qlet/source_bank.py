@@ -1,10 +1,9 @@
-"""Source bank: K waves shared by all channels of a patch position, each channel only scaling every wave (fixed phase, no a / b quadrature).
+"""Source bank: K waves shared by all channels of a patch position, each channel only scaling every wave (one signed gain a per channel and slot, no phase pair).
 
 x_c(t) ~ sum_k amp_ck * w_k(t),  w_k = unit-norm wave from M = patch_len smooth cosine-basis coefficients: coef_k = prior_k + f(pooled z)_k.
 The pooled z (mean over the real channels of the position) carries what the channels have in common, so the waves adapt to the window; the slot's prior (coef0) gives each
 slot an identity. The per-channel amplitude reads that channel's normalised z together with the pooled z; the raw patch rms is not multiplied in. M = patch_len spans every
-waveform of a patch (docs/notes/reports/2026-10-31-source-decomposition-report.md). amp is [G, C, K, 2] with b = 0 so the finetune extractor and the heads read the
-[a, b] layout unchanged.
+waveform of a patch (docs/notes/reports/2026-10-31-source-decomposition-report.md). amp is the gain a, [G, C, K].
 Since 2026-11-04 this is the only bank: the qlet dictionary (AtomBank), the rms factor / amp_raw / rms_in variants (docs/notes/cards/2026-11-02-source-design-variants.md; variant C kept)
 and the earlier setups' options (fixed waves, no prior, mean + std pooling, partial adaptation) were removed; those backbones can no longer be rebuilt."""
 from types import SimpleNamespace
@@ -43,20 +42,18 @@ class SourceBank(nn.Module):
         return self.amp_mlp(torch.cat([zn, m[:, None].expand_as(zn)], -1))             # [G, C, K]
 
     def templates(self):
-        w = F.normalize(self.coef0 @ self.B, dim=-1)
-        return w, torch.zeros_like(w)
+        return F.normalize(self.coef0 @ self.B, dim=-1)
 
     def decode(self, amp, waves):
-        """amp [G, C, K, 2] (b = 0) and the patch's waves [G, K, L] (forward()'s out.waves) -> each slot's contribution [G, C, K, L]; the waves depend on the patch."""
-        return amp[..., 0, None] * waves[:, None]
+        """amp [G, C, K] and the patch's waves [G, K, L] (forward()'s out.waves) -> each slot's contribution [G, C, K, L]; the waves depend on the patch."""
+        return amp[..., None] * waves[:, None]
 
     @torch.no_grad()
     def dense_amp(self, z, valid_channels=None, return_waves=False):
         zn = self.input_norm(z)
         m = self._pool(zn, valid_channels)
         a = self._amp(zn, m)
-        amp = torch.stack([a, torch.zeros_like(a)], -1)
-        return (amp, self.waves(m)) if return_waves else amp
+        return (a, self.waves(m)) if return_waves else a
 
     def forward(self, z, valid_channels=None, rank=False):
         zn = self.input_norm(z)
@@ -75,4 +72,4 @@ class SourceBank(nn.Module):
             contrib = a.unsqueeze(-1) * w.unsqueeze(1)                                 # [G, C, K, L]
             order = h.argsort(-1, descending=True)
             ranked = contrib.gather(2, order[:, None, :, None].expand_as(contrib))
-        return SimpleNamespace(recon=recon, amp=torch.stack([a, torch.zeros_like(a)], -1), h=h, ranked=ranked, waves=w)
+        return SimpleNamespace(recon=recon, amp=a, h=h, ranked=ranked, waves=w)

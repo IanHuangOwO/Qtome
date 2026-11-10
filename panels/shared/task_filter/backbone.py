@@ -9,17 +9,8 @@ from model.Qlet.patches import overlap_add_patches
 from panels.shared.task_filter.cells import CHANNELS, FS, layout, names, slot_map
 
 
-def _quadrature(D):
-    """D [M, L] unit waves -> each row's Hilbert quadrature partner (rFFT rotated by -90 degrees, DC / Nyquist zeroed, unit norm). Was AtomBank._quadrature."""
-    Fd = torch.fft.rfft(D.float(), dim=-1) * (-1j)
-    Fd[..., 0] = 0
-    if D.shape[-1] % 2 == 0:
-        Fd[..., -1] = 0
-    return torch.nn.functional.normalize(torch.fft.irfft(Fd, n=D.shape[-1], dim=-1), dim=-1).to(D.dtype)
-
-
 class Gains(torch.Tensor):
-    """Gains [B, N, C, S, 2] of the source bank with the patches' own waves `.waves` [B, N, S, L] attached: its waves change per patch, so edited gains
+    """Gains [B, N, C, S] of the source bank with the patches' own waves `.waves` [B, N, S, L] attached: its waves change per patch, so edited gains
     (channel selection, the task filter, ASR / atom removal) can only be decoded with the waves they were encoded with. Torch ops keep the waves;
     Backbone.patches fails loudly when they are missing or the batch no longer matches."""
     waves = None
@@ -35,29 +26,28 @@ class Gains(torch.Tensor):
 
 class Backbone:
     """The frozen backbone of output/Qlet/<backbone>: the model, each slot's prior wave D (the source bank's mean wave: for peak frequencies), and decoding of
-    gains [B, N, C, S, 2] (a Gains tensor, from imputed_encoder) to waveforms [B, C, T] with the patches' own waves."""
+    gains [B, N, C, S] (a Gains tensor, from imputed_encoder) to waveforms [B, C, T] with the patches' own waves."""
 
     def __init__(self, bb):
         ck = torch.load(f'{bb}/pretrain/checkpoint/last.pth', map_location='cpu', weights_only=False)
         self.model = build_from_checkpoint(ck).eval()
-        D = self.model.atoms.templates()[0].detach().cpu()
+        D = self.model.atoms.templates().detach().cpu()
         P = np.abs(np.fft.rfft((D - D.mean(1, keepdim=True)).numpy(), axis=1)) ** 2
         self.freqs = np.fft.rfftfreq(D.shape[1], 1 / FS)[P.argmax(1)]    # [S] peak of each slot's prior wave
-        D = torch.nn.functional.normalize(D, dim=-1); self.D, self.H = D.numpy(), _quadrature(D).numpy()
+        self.D = torch.nn.functional.normalize(D, dim=-1).numpy()
 
-    def patches(self, g):                                                 # gains [B, N, C, S, 2] -> patches [B, C, N, L]
+    def patches(self, g):                                                 # gains [B, N, C, S] -> patches [B, C, N, L]
         assert isinstance(g, Gains) and g.waves is not None and g.shape[0] == g.waves.shape[0] and g.shape[1] == g.waves.shape[1], \
             'gains without their waves (or a different batch): decode only what imputed_encoder returned, through torch ops that keep the batch'
         gt, w = g.as_subclass(torch.Tensor).detach().cpu().numpy(), g.waves.numpy()
-        assert not np.abs(gt[..., 1]).max() > 0, 'the source bank has no b gains'
-        return np.einsum('tncs,tnsl->tcnl', gt[..., 0], w)
+        return np.einsum('tncs,tnsl->tcnl', gt, w)
 
     def decode(self, g):                                                  # -> [B, C, T], overlap-add at the 50% patch stride
         return overlap_add_patches(torch.from_numpy(self.patches(g)), self.D.shape[1] // 2).numpy()
 
 
 def imputed_encoder(bb, ds, model, coords64):
-    """encode(w [B, C, T] of ds's real channels in gain order, impute) -> gains in trial units [B, N, C or 64, S, 2]: of
+    """encode(w [B, C, T] of ds's real channels in gain order, impute) -> gains in trial units [B, N, C or 64, S]: of
     the real channels only, or (impute) of all 64 slots, the missing ones as mask tokens at their template coordinates."""
     valid, coords, pp = layout(bb, ds); lab, slot = slot_map(ds)
     idx = torch.tensor(sorted(slot[n] for n in lab if n in CHANNELS))      # the montage's own channels only: another channel sits in a
