@@ -82,21 +82,7 @@ def own_figure(ctx, group, name):
     return path
 
 
-METHOD_TEXT = {
-    'raw': 'the windows untouched (grounding: noise left 1, brain kept 1)',
-    'backbone64': 'reconstruction through the encoder and all qlets, nothing removed (the cost of the model itself)',
-    'atoms -eye': 'reconstruction without the qlets whose top ICLabel class on that recording is eye (class read per recording: topography and source from the slot\'s gains on the recording\'s own windows, ICLabel on them)',
-    'atoms -muscle': 'without the qlets labelled muscle',
-    'atoms -line': 'without the qlets labelled line noise or channel noise',
-    'atoms -artifacts': 'without every qlet labelled eye, muscle, heart, line noise or channel noise',
-    'atoms -artifacts keep eye': 'without the qlets labelled muscle, heart, line noise or channel noise (the eye ones stay)',
-    'atoms -brain': 'without the qlets labelled brain (negative control: it should damage the brain signal)',
-    'atoms brain only': 'keeps only the qlets labelled brain',
-    'ASR 5': 'artifact subspace reconstruction on the channels at cutoff 5 (standard deviations of the window rms), calibrated on the recording\'s own windows: the cutoff that removes a useful share of the noise',
-    'ICLabel': 'ICA, then components labelled as artifact by ICLabel are removed (the reference: noise left 0, brain kept 1 by construction)',
-    'random-removed': 'as many randomly chosen ICA components removed as ICLabel removed (mean of draws): the control for removing any components (dimension), not for chance',
-    'shuffled labels': 'raw trials with the labels permuted (mean of draws): the chance level of the probe',
-}
+from panels.shared.methods import TEXT as METHOD_TEXT  # noqa: E402  (panels/shared/methods.py)
 
 
 def describe(fig, methods, top=0.14):

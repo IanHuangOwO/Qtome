@@ -18,10 +18,11 @@ import numpy as np
 from panels.core.numbers import save_npz
 from panels.shared import ica_def as D
 from panels.shared.denoise_methods import build
+from panels.shared.methods import names
 from panels.shared.task_filter.context import filter_context
 
 PRESETS = set()
-AFTER = ('ICLabel', 'backbone64', 'atoms -artifacts', 'atoms -artifacts keep eye', 'ASR 5')      # methods that get the double-ICLabel row (a fresh ICA each)
+AFTER = names(without=('raw', 'random-removed'))      # methods that get the double-ICLabel row (a fresh ICA each)
 AFTER_FIELDS = ('art_soft', 'brain_soft', 'art_share', 'brain_share', 'art_n', 'brain_n', 'art_hard', 'brain_hard', *(f'bin{b}' for b in range(5)), 'art_abs', 'brain_abs', 'total_abs')      # bin<b>: the hard artifact power a fresh ICA finds in the b-th fifth of the windows (ranked by raw's soft artifact share), as a share of raw's in that fifth
 NB = 5
 

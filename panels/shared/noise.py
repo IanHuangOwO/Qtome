@@ -4,6 +4,5 @@ ARTIFACT = CLASSES[3:]                                                          
 ATOM_GROUPS = {'atoms -eye': ('eye',), 'atoms -muscle': ('muscle',), 'atoms -line': ('line noise', 'channel noise'),
                'atoms -artifacts': ARTIFACT, 'atoms -artifacts keep eye': tuple(c for c in ARTIFACT if c != 'eye'), 'atoms brain only': ('other', *ARTIFACT)}          # atom removal: drop the qlets whose top ICLabel class (read per recording, panels/shared/denoise_methods.py) is in the group
 METHODS = ('raw', 'ICLabel', 'backbone64', *ATOM_GROUPS, 'ASR 5')
-COLORS = {'raw': '#222222', 'ICLabel': '#eda100', 'backbone64': '#888888', 'atoms -eye': '#2a78d6', 'atoms -muscle': '#7fb0ea',
-          'atoms -line': '#0b3d7a', 'atoms -artifacts': '#9a5fd0', 'atoms -artifacts keep eye': '#c9a0e8', 'atoms brain only': '#8c2d6b', 'ASR 5': '#0f7a52'}
+from panels.shared.methods import COLORS  # noqa: E402,F401  (the colours of the methods: panels/shared/methods.py)
 CLASS_COLORS = {'brain': '#2d8a4e', 'other': '#b9b9b9', 'uncertain': '#e2e2e2', 'eye': '#2a78d6', 'muscle': '#d62728', 'heart': '#9a5fd0', 'line noise': '#eda100', 'channel noise': '#8c564b'}

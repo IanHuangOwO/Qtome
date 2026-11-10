@@ -1,9 +1,12 @@
 """The denoising methods the denoiser_ica panels compare, applied to windows of one dataset: raw (nothing), ICLabel (the ICA artifact components removed: the reference by construction), backbone64
 (the reconstruction, nothing removed), atom removal by each qlet's ICLabel class read on the recording's own windows, and ASR (cutoff 5)."""
+import types
+
 import numpy as np
 import torch
 
 from model.Qlet.patches import overlap_add_patches
+from panels.shared import methods as registry
 from panels.shared.noise import ATOM_GROUPS
 from panels.shared.task_filter.tests import _setup, asr_clean, iclabel_clean
 
@@ -51,5 +54,9 @@ def build(tf, ds, thr):
                 parts.setdefault(k, []).append(_np(v) * s)
         sig.update({k: np.concatenate(v) for k, v in parts.items()})
         sig['ASR 5'] = asr_clean(x32, x32, dst_c, 5).astype(np.float64) * 1e5
+        if registry.EXTRA:
+            env = types.SimpleNamespace(chans=dst_c, x32=x32, enc=enc, sel=sel, dec=dec, keep=keep, sig=sig)
+            for name, fn in registry.EXTRA.items():                                           # the methods added in panels/shared/methods.py
+                sig[name] = np.asarray(fn(x, env), dtype=np.float64)
         return sig
     return dst_c, apply

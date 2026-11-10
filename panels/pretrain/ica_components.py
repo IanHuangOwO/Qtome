@@ -6,7 +6,7 @@ components, ICLabel (a component takes its top class above --ilc-thr, else 'unce
 dimensions than that, so the extra components are filler (ICLabel calls them brain or other) and the brain count rises; the fit with as many components as the rank left (brain count flat, total shrinking) was dropped from this panel
 (2026-11-07, the user did not need it; it is in the report).
 Per class: the mean number of components (and the ratio of the total, a mean over recordings) and the share of the label windows' power the class's components carry. 'all' = the recording's windows of every label.
-Fits are cached in datas/finetune/<dataset>/ica_cache (iclabel_clean). TUEV labels: spsw gped pled eyem artf bckg; TUAR (cache labels only): clean, artifact; PhysionetMI, CHB_MIT, Lee2019_ERP (P300) and Siena (epilepsy) have no noise labels: the 'all' row only. docs/notes/reports/2026-11-07-ica-label-check-report.md."""
+Fits are cached in datas/finetune/<dataset>/ica_cache (iclabel_clean). TUEV labels: spsw gped pled eyem artf bckg; TUAR: the annotation type of each window (bckg eyem musc elec chew mixed, read back from the annotation files: panels/shared/tuar_types.py; recordings whose windows do not match give the 'all' row only); PhysionetMI, CHB_MIT, Lee2019_ERP (P300) and Siena (epilepsy) have no noise labels: the 'all' row only. docs/notes/reports/2026-11-07-ica-label-check-report.md."""
 import glob
 import os
 
@@ -22,8 +22,8 @@ from panels.shared.task_filter.tests import ic_power, iclabel_clean
 
 PRESETS = set()
 NEEDS_CHECKPOINT = False
-LABELS = {'TUEV': {'spsw': 0, 'gped': 1, 'pled': 2, 'eyem': 3, 'artf': 4, 'bckg': 5}, 'TUAR': {'clean': 0, 'artifact': 1}, 'PhysionetMI': {}, 'CHB_MIT': {}, 'Lee2019_ERP': {}, 'Siena': {}}   # no label rows without annotation: 'all' only
-ORDER = {'TUEV': ['all', 'gped', 'pled', 'eyem', 'artf', 'bckg', 'spsw'], 'TUAR': ['all', 'clean', 'artifact'], 'PhysionetMI': ['all'], 'CHB_MIT': ['all'], 'Lee2019_ERP': ['all'], 'Siena': ['all']}
+LABELS = {'TUEV': {'spsw': 0, 'gped': 1, 'pled': 2, 'eyem': 3, 'artf': 4, 'bckg': 5}, 'TUAR': {'bckg': 0, 'eyem': 1, 'musc': 2, 'elec': 3, 'chew': 4, 'mixed': 5}, 'PhysionetMI': {}, 'CHB_MIT': {}, 'Lee2019_ERP': {}, 'Siena': {}}   # no label rows without annotation: 'all' only
+ORDER = {'TUEV': ['all', 'gped', 'pled', 'eyem', 'artf', 'bckg', 'spsw'], 'TUAR': ['all', 'bckg', 'eyem', 'musc', 'elec', 'chew', 'mixed'], 'PhysionetMI': ['all'], 'CHB_MIT': ['all'], 'Lee2019_ERP': ['all'], 'Siena': ['all']}
 SHORT = dict(zip(CLASSES, ('brain', 'other', 'unc', 'eye', 'musc', 'heart', 'line', 'chan')))
 COND = ('before', 'after')
 NW, K = 120, len(CLASSES)                                                  # a result row: 2 conditions x [brain, total, 8 counts, 8 powers] + windows
@@ -44,6 +44,15 @@ def _out(ds, ext):
     path = os.path.join('output', 'ica_components', f'{ds}.{ext}') if ext != 'png' else os.path.join(FIGURES, 'ica_components', f'{ds}.png')
     os.makedirs(os.path.dirname(path), exist_ok=True)
     return path
+
+
+def _labels(ds, name, y):
+    """The label of every window of a cache file: its stored label, for TUAR the annotation type (-1 everywhere when the windows do not match the annotations)."""
+    if ds != 'TUAR':
+        return y
+    from panels.shared.tuar_types import window_types
+    t = window_types(int(name), y)
+    return np.full(len(y), -1) if t is None else t
 
 
 def _stats(w, keep, chans):                                                # [brain, total, K counts, K powers]
@@ -71,7 +80,7 @@ def compute_plain(ctx):
     for f in files:
         if all(len(v) >= ctx.args.ilc_recs for v in res.values()):
             break
-        z = np.load(f); T = int(z['valid_end'][0]); name = os.path.basename(f).split('_')[0]; y = z['labels']
+        z = np.load(f); T = int(z['valid_end'][0]); name = os.path.basename(f).split('_')[0]; y = _labels(ds, name, z['labels'])
         X = z['data'].astype(np.float64)[:, idx, :T]; rng = np.random.default_rng(int(name))
         for lab in ORDER[ds]:
             m = np.ones(len(y), bool) if lab == 'all' else y == LABELS[ds][lab]
@@ -148,7 +157,7 @@ def compute_methods(ctx):
     for f in D.recordings(ds):
         if all(len(v) >= ctx.args.ilc_recs for v in res.values()):
             break
-        z = np.load(f); T = int(z['valid_end'][0]); name = os.path.basename(f).split('_')[0]; y = z['labels']
+        z = np.load(f); T = int(z['valid_end'][0]); name = os.path.basename(f).split('_')[0]; y = _labels(ds, name, z['labels'])
         X = z['data'].astype(np.float64)[:, idx, :T]; rng = np.random.default_rng(int(name))
         for lab in ORDER[ds]:
             m = np.ones(len(y), bool) if lab == 'all' else y == LABELS[ds][lab]

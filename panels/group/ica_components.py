@@ -30,4 +30,4 @@ def draw(ctx):
         parts = [p for v in data.values() for p in v]
         if not parts:
             print(f'  {ds}: no ica_components numbers (run the pretrain panel with --ilc-methods)'); continue
-        render_methods(ds, stacked(parts), f'mean over {len(parts)} seeds', ctx.numbers('denoise', f'ica_components_{ds}.md'), ctx.figure('denoise', f'ica_components_{ds}.png'))
+        render_methods(ds, stacked(parts), f'mean over {len(parts)} seeds', ctx.numbers('denoise', f'ica_components_{ds}.md'), ctx.figure('denoise', 'ica', f'ica_components_{ds}.png'))
