@@ -68,8 +68,6 @@ trial start -- the line time-axis plots draw. — = no event (windows cut from c
 | Gao2026 | Visual imagery |  | 22 | 32 | 1000 | 10 | 1 s | 98.4 | compiled (MOABB) |
 | GraspAndLift_Test | Motor execution (grasp-and-lift) |  | 12 | 32 | 500 | none | — | 1.7 | compiled |
 | GraspAndLift_Train | Motor execution (grasp-and-lift) |  | 12 | 32 | 500 | none | — | 9.9 | compiled |
-| Inria_Test | Error-related potential |  | 10 | 57 | 200 | 2 | 1 s | 11.0 | compiled |
-| Inria_Train | Error-related potential |  | 16 | 57 | 200 | 2 | 1 s | 19.0 | compiled |
 | Kim2025BetaRange | SSVEP (beta range) |  | 40 | 31 | 1024 | 40 | 1 s | 18.7 | compiled (MOABB) |
 | Lee2019_MI | Motor imagery (L/R hand) |  | 54 | 62 | 1000 | 2 | 1 s | 91.4 | compiled (MOABB) |
 | Lee2019_SSVEP | SSVEP (4-class) |  | 54 | 62 | 1000 | 4 | 1 s | 81.0 | compiled (MOABB) |
