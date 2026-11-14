@@ -1,5 +1,5 @@
 """
-Per-atom feature extraction for the snapshot and codebook panels: each qlet's decoded content,
+Per-atom feature extraction for the snapshot panels: each qlet's decoded content,
 signed topography, phase, PSD and whole-trial waveform on one trial. Model-coupled (runs the frozen
 backbone through QletPretrain.encode_atoms), unlike viz/topomap.py. Every qlet is active at every
 patch (static dictionary), so nothing here tracks selection.
@@ -116,39 +116,6 @@ def extract_atom_gallery(model, x: torch.Tensor, coords: torch.Tensor,
 
     return (np.arange(S), importance, amp_topo.transpose(0, 1).cpu().numpy(), psd_x, freqs,
             None, waveforms)
-
-
-@torch.no_grad()
-def extract_atom_psd_by_patch(model, x: torch.Tensor, coords: torch.Tensor,
-                               time_idx: torch.Tensor = None, valid_channels: torch.Tensor = None,
-                               fs: float = None, freq_resolution: float = None,
-                               patch_stride: int = 1) -> PatchGridResult:
-    """Every patch_stride-th patch of one trial (B=1): each qlet's signed topography, strength h and
-    decoded-content spectrum at that patch, plus the patch's raw and full-reconstruction spectra."""
-    out = model.encode_atoms(x, coords, time_idx=time_idx, valid_channels=valid_channels)
-    contribution = _decode(model, out)                                   # [N, C, S, L]
-    N, _, _, L = contribution.shape
-    sel = list(range(0, N, patch_stride))
-    n_fft = _n_fft(L, fs, freq_resolution)
-
-    def spectrum(t):
-        f = _demean_hann_rfft(t.float(), n_fft)
-        return (f.real.pow(2) + f.imag.pow(2)).cpu().numpy()
-
-    recon = contribution[sel].sum(dim=2)                                  # [P, C, L]
-    raw = x[0, :, sel, :].permute(1, 0, 2)                                # [P, C, L]
-    return PatchGridResult(
-        patch_ids=np.array(sel),
-        topo=_signed_topo(out.amp[sel].transpose(1, 2)).cpu().numpy(),  # [P, S, C]
-        psd=spectrum(contribution[sel].transpose(1, 2)),                  # [P, S, C, F]
-        h=out.h[sel].cpu().numpy(),
-        recon_topo=recon.norm(dim=-1).cpu().numpy(), recon_psd=spectrum(recon),
-        raw_topo=raw.norm(dim=-1).cpu().numpy(), raw_psd=spectrum(raw),
-        freqs=np.fft.rfftfreq(n_fft, d=(1.0 / fs) if fs else 1.0),
-    )
-
-
-SOURCE_BANDS = (('delta', 0.5, 4), ('theta', 4, 8), ('alpha', 8, 13), ('beta', 13, 30), ('gamma', 30, 45), ('line', 47, 53), ('high', 53, 90))
 
 
 @torch.no_grad()

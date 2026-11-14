@@ -21,6 +21,7 @@ from model.factory import build_from_checkpoint, legacy_path
 from model.Qlet.finetune.feature_cache import CachedAtomDataset, get_atom_cache
 from panels.core.numbers import load_npz, save_npz
 from panels.kit.channels import mirror_order
+from panels.shared.atom_dictionary import slot_peaks
 from panels.shared.finetune_runs import cell_names, cell_run_dirs, head_files
 from panels.shared.head_maps import summarise, summarise_atoms, summarise_signed_atoms, time_axis
 
@@ -124,12 +125,9 @@ def plot_atom_maps(out_path, tw, imp, chan, t_axis, atom_labels, xy, channel_nam
 
 
 def _atom_labels(backbone_ckpt, sample_freq):
-    """'s<i> <peak> Hz' per qlet, from the backbone's unit templates."""
-    atoms = build_from_checkpoint(torch.load(backbone_ckpt, map_location='cpu', weights_only=False)).atoms
-    with torch.no_grad():
-        D = atoms.templates()
-    f = torch.fft.rfftfreq(D.shape[-1], 1.0 / sample_freq)
-    peak = f[torch.fft.rfft(D.float(), dim=-1).abs().argmax(-1)]
+    """'s<i> <peak> Hz' per qlet: the peak of each slot's real content (slot_labels numbers of the backbone; the prior only when they are missing)."""
+    model = build_from_checkpoint(torch.load(backbone_ckpt, map_location='cpu', weights_only=False))
+    peak = slot_peaks(os.path.join(os.path.dirname(os.path.dirname(backbone_ckpt)), 'analysis'), model)
     return [f's{i} {float(p):.0f} Hz' for i, p in enumerate(peak)]
 
 

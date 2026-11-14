@@ -12,8 +12,8 @@ from panels.shared.groups import color_of, load_all, mean_se
 
 PRESETS = set()
 STRATS = ('token_runs', 'random_channel', 'channel_cluster', 'time_block')
-BAR_MASKS = ('token_runs', 'random_channel', 'channel_cluster', 'time_block', 'motor3_to_bci22', 'bci22_to_64')
-BAR_NAMES = {'token_runs': 'token runs', 'random_channel': 'random\nchannels', 'channel_cluster': 'channel\nclusters', 'time_block': 'time blocks', 'motor3_to_bci22': 'motor-3 to\nBCI-22', 'bci22_to_64': 'BCI-22\nto 64'}
+BAR_MASKS = ('token_runs', 'random_channel', 'channel_cluster', 'motor3_to_bci22', 'bci22_to_64', 'time_block', 'time_block_short', 'time_block_3', 'time_block_2')
+BAR_NAMES = {'token_runs': 'token runs', 'random_channel': 'random\nchannels', 'channel_cluster': 'channel\nclusters', 'time_block': 'time blocks', 'motor3_to_bci22': 'motor-3 to\nBCI-22', 'bci22_to_64': 'BCI-22\nto 64', 'time_block_short': 'time hole\n4 patches', 'time_block_3': 'time hole\n3 patches', 'time_block_2': 'time hole\n2 patches'}
 STRAT_COL = {'token_runs': '#1f77b4', 'random_channel': '#2ca02c', 'channel_cluster': '#ff7f0e', 'time_block': '#d62728'}
 STRAT_NAME = {'token_runs': 'token runs (3 patches)', 'random_channel': 'random channels', 'channel_cluster': 'channel clusters', 'time_block': 'time blocks'}
 MASKS = ('token_runs', 'random_channel', 'channel_cluster', 'time_block', 'motor3_to_bci22', 'bci22_to_64', 'time_block_short', 'time_block_3', 'time_block_2')
@@ -55,11 +55,11 @@ def compute(ctx):
             if not all(f'{m}|all|model' in s for v in ev.values() for s in v):
                 continue
             g = _grp(m, ev[recs[0]][0])
-            row = [f"{mean_se([[s[f'{m}|{g}|model']] for s in ev[r]])[0][0]:.4f}" for r in recs]
+            row = [(lambda mu, se: f'{mu[0]:.4f} ± {se[0]:.4f}')(*mean_se([[s[f'{m}|{g}|model']] for s in ev[r]])) for r in recs]
             first = ev[recs[0]]
             row += [f"{np.mean([s[f'{m}|{g}|{p}'] for s in first]):.4f}" if f'{m}|{g}|{p}' in first[0] else '-' for p in REFS]
             lines.append(f'| {m} | ' + ' | '.join(row) + ' |')
-    open(ctx.numbers('reconstruction', 'mask_response.md'), 'w').write('\n'.join(lines) + '\n\nMasked MSE (plain patch MSE on the masked tokens), held-out pretrain windows; model: mean over seeds, references on the first recipe.\n')
+    open(ctx.numbers('reconstruction', 'mask_response.md'), 'w').write('\n'.join(lines) + '\n\nMasked MSE (plain patch MSE on the masked tokens), held-out pretrain windows; model: mean ± SE over seeds, references on the first recipe.\n')
     np.savez(ctx.numbers('reconstruction', 'mask_response.npz'), recipes=np.array(list(sweep) or list(ev)))
     print('\n'.join(lines))
 
@@ -69,7 +69,7 @@ def draw(ctx):
     (c) montage sparsity, (d) length of a time hole. Time-type masks are scored on the samples no visible patch covers."""
     sweep = load_all(ctx.groups, _load_npz, 'mask_response.npz')
     ev = load_all(ctx.groups, lambda p: json.load(open(p))['test_masks'], 'backbone_eval.json')
-    fig, axes = plt.subplots(2, 2, figsize=(11.5, 8.0)); (a, b), (c, d) = axes
+    fig, axes = plt.subplots(2, 2, figsize=(14.0, 8.0)); (a, b), (c, d) = axes
     if ev:                                                                   # (a)
         recs = list(ev); col = color_of(recs); first = ev[recs[0]]
         masks = [m for m in BAR_MASKS if all(f'{m}|all|model' in s for v in ev.values() for s in v)]

@@ -1,5 +1,5 @@
 """ica_label_agreement: how stable is the ICLabel class of an ICA component? The same measure as the slot-label agreement of the qlets (panel slot_labels), so the two can be set side by side. Needs no backbone ->
-output/ica_def/label_agreement_<dataset>.npz, label_agreement_all.md, docs/figures/analysis/ica_def/label_agreement.png.
+output/ica_def/label_agreement_<dataset>.npz and label_agreement_all.md (numbers only; the group panel ica_label_agreement draws docs/figures/analysis/ica_def/ica_label_agreement.png).
 Per recording (windows sampled by panels/shared/ica_def.py, fits cached): A (seed 0, all windows), B (seed 1, same windows), C and D (seed 0, two random halves). Components of two fits are matched one to one by the absolute cosine of their scalp patterns
 (Hungarian); a matched pair agrees when ICLabel's top class (argmax of its 7 probabilities) is the same, and its probability overlap is sum_k min(p_a, p_b). Levels: seed (A-B, only the random start differs), recording (C-D, different windows of
 one recording), dataset (A fits of two different recordings of the dataset: same channels, the components matched by topography). Chance: class = sum of the products of the two fits' class frequencies; probability overlap = the same match with

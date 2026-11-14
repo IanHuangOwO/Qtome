@@ -292,7 +292,7 @@ def draw_recon(bundle, config, out_dir):
 
 def draw_gallery(bundle, config, out_dir, cmap='YlOrRd', iclabel=None):
     """Qlet gallery for one trial: whole-trial raw/recon PSD, then per qlet its topography, PSD,
-    phase and waveform."""
+    wave spectrum, band contributions and waveform."""
     viz_dir = out_dir
     os.makedirs(viz_dir, exist_ok=True)
 
@@ -334,12 +334,10 @@ def draw_gallery(bundle, config, out_dir, cmap='YlOrRd', iclabel=None):
 
     z = bundle.z
     gal_importance, psd_ch_x_g, psd_x_g, gal_freqs = z['gal_importance'], z['gal_topo'], z['gal_psd'], z['gal_freqs']
-    phase_ch_x_g = None                                              # real gains: no phase
     waveforms_g = list(z['gal_waveforms'])
     wave_info = None
-    if 'src_spec' in z:                                              # source bank: no phase (real amplitudes); the slot's wave spectrum and band contributions instead
+    if 'src_spec' in z:                                              # the slot's wave spectrum and band contributions
         wave_info = dict(freqs=z['src_freqs'], spectra=z['src_spec'], lo=z['src_spec_lo'] if 'src_spec_lo' in z else None, hi=z['src_spec_hi'] if 'src_spec_hi' in z else None, bands=[str(b) for b in z['src_bands']], edges=z['src_edges'], band_values=z['src_removal'])
-        phase_ch_x_g = None
 
     if psd_l_freq is not None and psd_h_freq is not None:
         band = (gal_freqs >= psd_l_freq) & (gal_freqs <= psd_h_freq)
@@ -352,7 +350,7 @@ def draw_gallery(bundle, config, out_dir, cmap='YlOrRd', iclabel=None):
     plot_atom_gallery(
         out_path, pos2d, raw_power, recon_power, psd_raw, psd_recon,
         psd_ch_x_g, psd_x_g, gal_freqs, gal_importance, cmap=cmap,
-        phase_ch_x=phase_ch_x_g, waveforms=waveforms_g, wave_info=wave_info,
+        waveforms=waveforms_g, wave_info=wave_info,
         subject_id=bundle.subject_id, trial_idx=bundle.trial_idx, epoch_tag=tagged_epoch_tag,
         unit_label='Slot' if wave_info is not None else 'Atom',
         iclabel=iclabel,

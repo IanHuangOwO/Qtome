@@ -21,8 +21,9 @@ the backbone's finetune/allatom):
                 absolute    gains scored in each trial's own scale (x the trial's standard deviation, which the model
                             divided by, over the subject's median): with per-trial normalization a target trial's larger
                             P300 made every other band look smaller, a class difference at 50, 60 and 100 Hz
-                power only  qlets above POWER_ONLY_HZ are scored by their log power alone: the 100 Hz qlet's
-                            quadrature partner carries part of the slow evoked response in its signed gain
+                power only  qlets above POWER_ONLY_HZ (their real peak, Backbone.freqs from slot_labels) are scored by their
+                            log power alone (set on the old qlet bank, where a 100 Hz qlet's quadrature partner carried part
+                            of the slow evoked response in its signed gain; kept for the source bank)
 Importance (for the panel): the class information less chance of every channel cell, summed over patches, mean of the
 folds [64, S] (multi: per source as a share of its total, the maximum over sources)."""
 import glob

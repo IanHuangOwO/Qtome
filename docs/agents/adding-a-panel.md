@@ -40,8 +40,8 @@ def draw(ctx): ...                   # optional: reads those numbers, writes fig
 - Folders: pretrain numbers `output/Qlet/<bb>/pretrain/analysis/`, figures `docs/figures/runs/<bb>/pretrain/`; group: numbers `--out`, figures `docs/figures/runs/<name of --out>/`.
 - Two panels may declare the same option (`--max-trials`, `--datasets`) if they agree on the default. `--panel X --help` shows only X's options.
 - A panel that is only numbers (a table, a JSON) has no `draw`; one that only draws stored history (`training_dashboard`) has no `compute`.
-- `--redraw` skips `compute`: a heavy panel saves the arrays its figures read (snapshots save the trial and the qlet readout, the codebook its
-  usage arrays, ...), never a live model.
+- `--redraw` skips `compute`: a heavy panel saves the arrays its figures read (snapshots save the trial and the qlet readout, mask_response its
+  sweeps and snapshot window, ...), never a live model.
 - A failing panel prints its traceback and the rest still run; the exit code is 1 if any failed.
 
 ## Where analysis code lives
@@ -52,7 +52,7 @@ this rule; they are now `panels/shared/task_filter/`.)
 
 ## Procedure
 
-1. Copy the closest panel in `panels/<stage>/` (a numbers-only one: `atom_usage`; numbers + figure: `atom_templates`; many figures: `codebook/`).
+1. Copy the closest panel in `panels/<stage>/` (a numbers-only one: `atom_usage`; numbers + figure: `mask_response`; many figures: `denoiser_ica`).
 2. Write `compute` and `draw`; keep drawing functions pure (`plot_x(out_path, arrays...)`: no model, no dataset).
 3. Needs something a sibling panel has? Import it only if that is already in `panels/shared/`; if it sits inside the sibling, move it to
    `panels/shared/<topic>.py` in the same change (that is the second user), and keep the sibling working.

@@ -59,14 +59,6 @@ def color_of(recipe_names):
     return {r: PALETTE[i % len(PALETTE)] for i, r in enumerate(recipe_names)}
 
 
-def grouped_bars(ax, labels, series, colors, width=0.8, **kw):
-    """series {recipe: (mean [n], se [n])} -> bars side by side per label."""
-    n = len(series); w = width / max(n, 1); x = np.arange(len(labels))
-    for i, (r, (mu, se)) in enumerate(series.items()):
-        ax.bar(x + (i - (n - 1) / 2) * w, mu, w * 0.95, yerr=se, color=colors[r], capsize=1.5, error_kw={'lw': 0.8}, label=r, **kw)
-    ax.set_xticks(x); ax.set_xticklabels(labels, rotation=45, ha='right', fontsize=7)
-
-
 def own_numbers(ctx, group, name):
     """A single backbone's finetune-side numbers, kept with the backbone: output/Qlet/<backbone>/finetune/_analysis/<head>/<name>
     (not inside finetune/<head>/, whose subfolders are the finetune cells)."""

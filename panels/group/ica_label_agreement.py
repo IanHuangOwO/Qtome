@@ -1,4 +1,4 @@
-"""ica_label_agreement (group): the slot_label_agreement figure for ICA components -> denoise/ica_label_agreement.png (same layout: agreement bars with chance, then per-class maps), from the numbers of the pretrain panel
+"""ica_label_agreement (group): the slot_label_agreement figure for ICA components -> docs/figures/analysis/ica_def/ica_label_agreement.png (no backbone: the same figure for every group; same layout: agreement bars with chance, then per-class maps), from the numbers of the pretrain panel
 ica_label_agreement (output/ica_def/label_agreement_<dataset>.npz, no backbone; run it with --def-datasets TUAR TUEV PhysionetMI CHB_MIT). Components have no fixed identity like a slot, so the per-slot maps become per-class maps: of the components
 whose top ICLabel class in fit A is the row, the share whose matched component in fit B has the same class (and the mean probability overlap). Levels: seed = the same windows, another random start of the ICA; recording = two halves of the
 windows of one recording; dataset = two recordings (components matched by scalp pattern). Mean over recordings (dataset level: pairs of the first recordings)."""
@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from panels.pretrain.slot_labels import CLASSES
+from panels.shared import ica_def
 
 PRESETS = set()
 LEVELS = ('seed', 'recording', 'dataset')
@@ -64,4 +65,4 @@ def draw(ctx):
             'Probability agreement = overlap of the two 7-class probability vectors, sum of min (chance = the same match with one fit rolled by half).\nSeed: the same windows, another random start. Recording: two random halves of the windows of one recording. Dataset: two different recordings, each fitted on its own windows (a looser match: '
             'components have no identity across recordings, unlike a slot). Datasets: ' + ', '.join(f'{d} ({len(v[0])} recordings)' for d, v in data.items()) + '.')
     fig.text(0.01, 0.005, note, fontsize=7.5, va='bottom', wrap=True); fig.suptitle('ICA component label agreement: seed, recording, dataset', fontsize=11); fig.tight_layout(rect=(0, 0.1, 1, 0.95))
-    out = ctx.figure('denoise', 'ica_label_agreement.png'); fig.savefig(out, dpi=120); plt.close(fig); print(f'  -> {out}')
+    out = ica_def.out('ica_label_agreement', '', 'png'); fig.savefig(out, dpi=120); plt.close(fig); print(f'  -> {out}')   # no backbone: docs/figures/analysis/ica_def/, not a group folder

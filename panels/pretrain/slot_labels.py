@@ -17,7 +17,7 @@ import torch
 from IO.channels import get_standard_coords, resolve_canonical_channels
 from model.Qlet.patches import overlap_add_patches
 from panels.core.numbers import load_npz, save_npz
-from panels.shared.atom_dictionary import BANDS, FS, atom_templates, band_of, peak_freq
+from panels.shared.atom_dictionary import BANDS, FS, band_of
 from panels.shared.atom_readout import _signed_topo
 from panels.shared.eval_windows import batches, eval_windows
 
@@ -159,9 +159,8 @@ def _read(ctx, dsname):
     sources = src.transpose(1, 0, 2).reshape(src.shape[1], -1)                                      # [S, windows * T]
     psd_feature, probs = iclabel_probabilities(names, w.T, sources * UV)
     extra = agreement_labels(names, w, src, rec_of, ctx.args.label_agreement_windows) if ctx.args.label_agreement and rec_of is not None else {}
-    D, _ = atom_templates(model)
     save_npz(ctx.numbers(f'slot_labels_{dsname}.npz' if dsname else 'slot_labels.npz'), dataset=np.array(dsname or ''), topo=w, channels=np.array(names), coords=np.stack([get_standard_coords(n) for n in names]),
-             probs=probs, classes=np.array(CLASSES), peak=peak_freq(D), strength=strength, psd_feature=psd_feature,
+             probs=probs, classes=np.array(CLASSES), peak=np.arange(1, 101)[psd_feature.argmax(1)].astype(float), strength=strength, psd_feature=psd_feature,
              n_windows=np.array(len(keep)), **({**extra, 'lab_ds': probs.argmax(1), 'p_ds': probs} if extra else {}))
     best = probs.argmax(1)
     print('  ICLabel class of the atoms: ' + ', '.join(f'{c} {int((best == i).sum())}' for i, c in enumerate(CLASSES) if (best == i).any()))
@@ -182,17 +181,18 @@ def render_gallery(zs, out, titles=None, name='', agree=None):
     m = 3 if agree is None else 5                                                                      # columns per block
     fig, axes = plt.subplots(S, m * n, figsize=((11.5 + (0 if agree is None else 3.6)) * n, 0.72 * S + 1.4), gridspec_kw={'width_ratios': ([1.0, 1.5, 2.0] if agree is None else [1.0, 1.5, 2.0, 0.8, 0.8]) * n}, squeeze=False)
     for b, z in enumerate(zs):
-        order = np.argsort(z['peak'], kind='stable'); pos2d = project_coords_2d(z['coords']); tri = build_triangulation(pos2d)
+        pk = np.arange(1, 101)[z['psd_feature'].argmax(1)]               # peak of the source spectrum (old files saved the prior's peak)
+        order = np.argsort(pk, kind='stable'); pos2d = project_coords_2d(z['coords']); tri = build_triangulation(pos2d)
         for r, a in enumerate(order):
             ax_t, ax_p, ax_c = axes[r, m * b:m * b + 3]
             v = z['topo'][a]
             draw_topomap(ax_t, pos2d, v - v.mean(), cmap='RdBu_r', vmin=-np.abs(v - v.mean()).max(), vmax=np.abs(v - v.mean()).max(), triang=tri)
-            ax_t.set_ylabel(f'#{a}\n{z["peak"][a]:.0f} Hz\n{band_of(z["peak"][a])}', rotation=0, ha='right', va='center', fontsize=7)
+            ax_t.set_ylabel(f'#{a}\n{pk[a]:.0f} Hz\n{band_of(pk[a])}', rotation=0, ha='right', va='center', fontsize=7)
             ax_p.plot(freqs, z['psd_feature'][a], color='k', lw=0.9)
             for _, lo, hi in BANDS[1::2]:
                 ax_p.axvspan(lo, hi, color='#dddddd', alpha=0.6, lw=0)
             ax_p.set_xlim(1, 100); ax_p.set_yticks([]); ax_p.tick_params(labelsize=6)
-            ax_p.axvline(z['peak'][a], color='crimson', lw=0.8, ls=':')
+            ax_p.axvline(pk[a], color='crimson', lw=0.8, ls=':')
             ax_c.barh([0], [1], color='#f4f4f4')
             left = 0.0
             for k, p in enumerate(z['probs'][a]):

@@ -73,7 +73,7 @@ Add `model_params.<Name>.pretrain` (architecture, and a `loss` block whose keys 
 - **Finetuning is Qlet's.** `train_finetune.py` freezes a backbone and trains a `FeatureHead` on its qlet codes (`model/Qlet/head/`,
   `model/Qlet/finetune/`). A backbone with a different readout needs its own head code and entry point: there is no generic finetune hook.
 - **Analysis is panels, not plugin hooks** (`docs/agents/adding-a-panel.md`). The snapshot panels call `model(...)` generically, so they work
-  as they are; the codebook and the dashboard layouts read Qlet's `encode_atoms` and history keys, so a model with another readout
+  as they are; the slot panels (slot_labels, slot_waves) and the dashboard layouts read Qlet's `encode_atoms` and history keys, so a model with another readout
   adds its own panel files beside them.
 
 ### 6. Verify

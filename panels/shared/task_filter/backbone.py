@@ -6,6 +6,7 @@ from IO.preprocessing import slice_patches
 from model.factory import build_from_checkpoint
 from model.Qlet.head.extractor import AtomExtractor
 from model.Qlet.patches import overlap_add_patches
+from panels.shared.atom_dictionary import slot_peaks
 from panels.shared.task_filter.cells import CHANNELS, FS, layout, names, slot_map
 
 
@@ -32,8 +33,7 @@ class Backbone:
         ck = torch.load(f'{bb}/pretrain/checkpoint/last.pth', map_location='cpu', weights_only=False)
         self.model = build_from_checkpoint(ck).eval()
         D = self.model.atoms.templates().detach().cpu()
-        P = np.abs(np.fft.rfft((D - D.mean(1, keepdim=True)).numpy(), axis=1)) ** 2
-        self.freqs = np.fft.rfftfreq(D.shape[1], 1 / FS)[P.argmax(1)]    # [S] peak of each slot's prior wave
+        self.freqs = slot_peaks(f'{bb}/pretrain/analysis', self.model)      # [S] peak of each slot's real content (slot_labels), not of its prior
         self.D = torch.nn.functional.normalize(D, dim=-1).numpy()
 
     def patches(self, g):                                                 # gains [B, N, C, S] -> patches [B, C, N, L]
@@ -64,7 +64,7 @@ def imputed_encoder(bb, ds, model, coords64):
                 out.append((ext64 if impute else ext)(xp, coords64[None].expand(b, -1, -1), torch.arange(P)[None].expand(b, P), valid[None].expand(b, -1), impute_missing=impute, return_z=want_z, return_waves=not want_z))
         if want_z:
             raise NotImplementedError('the source bank panels decode with per-patch waves: want_z is not supported')
-        g = (torch.cat([o[0] for o in out]) * s_[:, :, :, None, None]).as_subclass(Gains)
+        g = (torch.cat([o[0] for o in out]) * s_[:, :, :, None]).as_subclass(Gains)        # amp [B, N, C, S], s_ [B, 1, 1]
         g.waves = torch.cat([o[1] for o in out])
         return g
     return encode

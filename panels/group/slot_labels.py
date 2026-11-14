@@ -5,7 +5,7 @@ pairs of parts that give the slot the same top class, mean over the slots, again
   within a recording: two different windows of one recording;
   within a dataset: two different recordings (each one's windows pooled);
   across datasets: the same slot read on two datasets (each with its own channels and topography);
-  across seeds: the slots of two backbones matched one-to-one on waveform similarity, the matched slots' dataset-level labels compared.
+  across seeds: the slots of two backbones matched one-to-one on the spectral similarity of their real waves per recording (slot_waves numbers), the matched slots' dataset-level labels compared.
 Two measures: class = the top class of the two parts is the same (chance = sum of squared class frequencies); probability = overlap of the two 7-class ICLabel probability vectors, sum of min(p_a, p_b) (1 = identical, chance = the same overlap between different slots).
 Left: bars (blue class, orange probability; mean over slots; dots = datasets; error bars = SE over seeds); then per-slot agreement by class and by probability (mean over the datasets; the per-dataset agreement is in slot_label_<dataset>.png) and the average spectrum of each slot, slots in the order of their number (first seed); the spectrum sits in front of the heatmaps."""
 import itertools
@@ -16,11 +16,8 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 
-from IO.config import QLET_OUTPUT
-from panels.core.context import load_model
 from panels.core.numbers import load_npz
-from panels.group.atom_seed_match import cross_similarity, match
-from panels.shared.atom_dictionary import atom_templates
+from panels.shared.slot_match import load_waves, match, per_recording
 from panels.shared.groups import mean_se, numbers_path, recipes
 from panels.shared.noise import CLASS_COLORS
 
@@ -88,9 +85,12 @@ def seed_levels_prob(zs):
 
 
 def add_across_seeds(ctx, seeds, res, resp):
-    """fifth level: slots of two backbones (seeds) matched one-to-one on the phase-invariant template similarity (atom_seed_match); the matched slots' dataset-level labels (class) / probability vectors are compared, per dataset.
+    """fifth level: slots of two backbones (seeds) matched one-to-one on the spectral similarity of their real waves per recording (panels/shared/slot_match, the slot_waves numbers; the same match as atom_seed_match); the matched slots' dataset-level labels (class) / probability vectors are compared, per dataset.
     Filled into res / resp (per seed: the slots of that seed, mean over the other seeds); chance = the same comparison between unmatched slots (class: sum of squared class frequencies, probability: slots rolled by half)."""
-    T = [atom_templates(load_model({}, f'{QLET_OUTPUT}/{bb}/pretrain/checkpoint/last.pth', ctx.device))[0] for _, bb, _ in seeds]; dsets = [d for d in seeds[0][2] if all(d in z for _, _, z in seeds)]
+    Wv = [load_waves(bb, seeds[0][2]) for _, bb, _ in seeds]; wd = [d for d in seeds[0][2] if all(d in w for w in Wv)]
+    if not wd:
+        print('  across seeds: no slot_waves numbers common to every seed (run --panel slot_waves on each); level left empty'); return
+    dsets = [d for d in seeds[0][2] if all(d in z for _, _, z in seeds)]
     lab = {d: np.stack([z[d]['lab_ds'] for _, _, z in seeds]) for d in dsets}; pro = {d: np.stack([z[d]['p_ds'] for _, _, z in seeds]) for d in dsets}
     cls = np.concatenate([lab[d].ravel() for d in dsets]); chance_c = float(((np.bincount(cls, minlength=len(CLS)) / cls.size) ** 2).sum()); cp = []
     for a in range(len(seeds)):
@@ -98,7 +98,7 @@ def add_across_seeds(ctx, seeds, res, resp):
         for b in range(len(seeds)):
             if a == b:
                 continue
-            r, c, _ = match(cross_similarity(T[a], T[b]))
+            r, c, _ = match(per_recording(Wv[a], Wv[b], wd)[0].mean(0))
             for d in dsets:
                 e = np.full(len(r), np.nan); e[r] = lab[d][a][r] == lab[d][b][c]; ec[d].append(e)
                 q = np.full(len(r), np.nan); q[r] = _sim(pro[d][a][r], pro[d][b][c]); ep[d].append(q)

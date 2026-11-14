@@ -46,8 +46,8 @@ python -m tools.misc.run_queue output/queue/<plan>.plan --max-parallel 2 --threa
 # Analysis: one file per analysis under panels/<stage>/ (compute the numbers, then draw the figures from them; failures don't stop the
 # other panels; presets are tagged in each panel's PRESETS). Pretrain = one backbone -> numbers in
 # output/Qlet/<backbone>/pretrain/analysis/, figures in docs/figures/runs/<backbone>/pretrain/ (standard: backbone_eval,
-# attention_range, atom_usage, ridge_probe, atom_vs_raw, atom_templates, atom_duplicates, slot_labels, snapshot,
-# training_dashboard, (denoiser_ica is on request: ICA / ICLabel-defined noise on TUAR, TUEV and PhysionetMI windows, needs the three loso impute64 cells (the atom removals read each qlet's class on the recording's own windows; the slot_labels panel is the stability check of those classes)); quick: attention_range, atom_usage, ridge_probe, atom_vs_raw, atom_templates, atom_duplicates; on request: atom_distribution, codebook (each loads every pretrain dataset: ~20-30 min),
+# attention_range, atom_usage, ridge_probe, atom_vs_raw, slot_labels, snapshot,
+# training_dashboard, (denoiser_ica is on request: ICA / ICLabel-defined noise on TUAR, TUEV and PhysionetMI windows, needs the three loso impute64 cells (the atom removals read each qlet's class on the recording's own windows; the slot_labels panel is the stability check of those classes)); quick: attention_range, atom_usage, ridge_probe, atom_vs_raw; (the atom_templates and atom_duplicates panels, both on the slot priors coef0, were removed 2026-11-14: the prior keeps its random start and is not the slot's wave; slots are compared on their real waves by slot_waves + the group atom_seed_match); on request: atom_distribution (loads every pretrain dataset: ~20-30 min; the codebook panel, built on the removed quadrature pair, was deleted 2026-11-14),
 # coord_robustness, long_context, profile, other task_filter_*; finetune: atom_maps,
 # probe_maps, class_snapshots, seed_equivalence, training_dashboard). Judge each change by its own mechanism metric, not finetuning
 # (ADR 0020). `--redraw` draws again from the saved numbers; `--panel <name> --help` shows a panel's own options. Writing a panel:
@@ -58,7 +58,7 @@ python analyze.py pretrain --run <backbone> [--preset quick] [--panel <name> ...
 python analyze.py pretrain --panel profile [--train]                    # parameter counts + timing, no checkpoint
 # Group = several backbones compared in one folder -> numbers in output/Qlet/<common name of the backbones>_analysis/ (--out overrides), figures in docs/figures/runs/<that folder's name>/. A group name is <recipe>_s<seed> (s1, small_s2) or a bare s1;
 # the recipe is the name without the seed, so one run can hold a recipe's seeds (qlet_tiny_v4flat_onephase_analysis) or several recipes (mean +- SE over each recipe's seeds).
-# The stage was called `finetune` until 2026-10-27 (that name still works). Standard panels: summary, atom_seed_match (all seed pairs; skipped with one group), and from the numbers the pretrain panels saved under each backbone: backbone_eval (masked MSE per mask), slot_labels
+# The stage was called `finetune` until 2026-10-27 (that name still works). Standard panels: summary, atom_seed_match (all seed pairs; skipped with one group), and from the numbers the pretrain panels saved under each backbone: mask_response (masked MSE per test mask beside its model-free reference, subplot a, and the table mask_response.md; the group backbone_eval panel was removed 2026-11-14 as a duplicate of subplot a), slot_labels
 # (ICLabel classes per seed and their agreement across seeds), denoiser_ica (noise = the ICA components ICLabel calls artifacts; noise left, brain kept, RRMSE / CC against the brain-only signal; raw and ICLabel are the grounding rows)
 # on request: report, gradient_correlation, subspace_affinity, pretrain_alignment. The denoiser_ica group panel needs the pretrain panel denoiser_ica run on every backbone first (2026-11-07 restart: the earlier TUAR band / annotation panels, the synthetic-noise panel, noise_classify and asr_cutoff were deleted).
 # Figures that describe one backbone stay in docs/figures/runs/<backbone>/; figures that compare backbones or seeds live in docs/figures/runs/<name>_analysis/ (subfolders denoise/, reconstruction/); the findings figures a report cites that belong to no run (ica_def) are in docs/figures/analysis/; the paper's figures are in docs/paper/figures/. The denoiser_ica and ica_components pretrain panels save numbers only (group panels draw).
@@ -273,6 +273,7 @@ with `python -m tools.misc.dataset_inventory`. Read `docs/agents/finetune-evalua
 
 - Issues: GitHub Issues (IanHuangOwO/Qtome) via `gh`; labels `needs-triage` / `needs-info` /
   `ready-for-agent` / `ready-for-human` / `wontfix` -- `docs/agents/issue-tracker.md`, `triage-labels.md`.
+- How each analysis figure gets its numbers (data, steps, chance level, how it can mislead): `docs/agents/figure-methods.md`; update it with the panel.
 - Adding a dataset / model / montage / panel: `docs/agents/adding-a-*.md`. Raw downloads (NEMAR / MOABB, resumable,
   checksummed): `python -m tools.misc.fetch_datasets`. `panels/` = every analysis and
   figure (one file each, run by `analyze.py`, `docs/agents/adding-a-panel.md`); `tools/misc/` = pipeline utilities run directly.
