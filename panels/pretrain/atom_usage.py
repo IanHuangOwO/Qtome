@@ -34,7 +34,7 @@ def atom_usage(model, config, out_path, max_windows=256):
         x_g = x.permute(0, 2, 1, 3).reshape(G, C, L)                         # G = b*N + n, as in forward
         v = valid[:, None, :].expand(B, N, C).reshape(G, C, 1).float() \
             * (x_g.abs().amax(-1, keepdim=True) > 0).float()                  # real channel AND real patch
-        contrib = st.decode(out.amp).float()                                 # [G, C, S, L]
+        contrib = st.decode(out.amp, out.waves).float()                                 # [G, C, S, L]
         recon = contrib.sum(2)
         err = (x_g - recon).pow(2)
         base += float((err * v).sum())

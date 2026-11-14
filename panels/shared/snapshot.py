@@ -290,7 +290,7 @@ def draw_recon(bundle, config, out_dir):
     )
 
 
-def draw_gallery(bundle, config, out_dir, cmap='YlOrRd'):
+def draw_gallery(bundle, config, out_dir, cmap='YlOrRd', iclabel=None):
     """Qlet gallery for one trial: whole-trial raw/recon PSD, then per qlet its topography, PSD,
     phase and waveform."""
     viz_dir = out_dir
@@ -355,5 +355,6 @@ def draw_gallery(bundle, config, out_dir, cmap='YlOrRd'):
         phase_ch_x=phase_ch_x_g, waveforms=waveforms_g, wave_info=wave_info,
         subject_id=bundle.subject_id, trial_idx=bundle.trial_idx, epoch_tag=tagged_epoch_tag,
         unit_label='Slot' if wave_info is not None else 'Atom',
+        iclabel=iclabel,
     )
     print(f"  [snapshot] -> {out_path}")

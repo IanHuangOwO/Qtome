@@ -11,7 +11,7 @@ import numpy as np
 from panels.shared.groups import color_of, grouped_bars, load_all, mean_se
 
 PRESETS = {'standard'}
-MASKS = ('token_runs', 'random_channel', 'channel_cluster', 'motor3_to_bci22', 'time_block', 'time_block_short', 'time_block_3', 'time_block_2')
+MASKS = ('token_runs', 'random_channel', 'channel_cluster', 'motor3_to_bci22', 'bci22_to_64', 'time_block', 'time_block_short', 'time_block_3', 'time_block_2')
 
 
 def compute(ctx):

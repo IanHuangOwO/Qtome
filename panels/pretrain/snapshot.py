@@ -8,6 +8,7 @@ import random
 
 from IO.dataset import build_dataset_from_config
 from panels.core.numbers import load_npz, save_npz
+from panels.pretrain.slot_labels import CLASS_COLORS
 from panels.shared.snapshot import build_pretrain_bundle, draw_gallery, draw_recon, load_snapshot, snapshot_numbers
 from panels.shared.trials import cap_subjects, pick_trial
 
@@ -45,7 +46,11 @@ def compute(ctx):
 
 def draw(ctx):
     out_dir = ctx.figure('snapshot', '')
+    iclabel = None                                                   # the slots' ICLabel bars, when the panel slot_labels has run (it runs first in the preset)
+    if os.path.exists(ctx.numbers('slot_labels.npz')):
+        sl = load_npz(ctx.numbers('slot_labels.npz'))
+        iclabel = dict(probs=sl['probs'], classes=[str(c) for c in sl['classes']], colors=CLASS_COLORS)
     for path in sorted(glob.glob(ctx.numbers('snapshot', '*.npz'))):
         snap = load_snapshot(load_npz(path))
         draw_recon(snap, snap.cfg, out_dir)
-        draw_gallery(snap, snap.cfg, out_dir, cmap=ctx.cmap)
+        draw_gallery(snap, snap.cfg, out_dir, cmap=ctx.cmap, iclabel=iclabel)

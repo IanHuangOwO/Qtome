@@ -47,6 +47,7 @@ from IO.channels import load_montage_channels
 from IO.channels import get_standard_coords
 from model.Qlet.finetune.feature_cache import transform_coords
 from panels.shared.eval_windows import batches, eval_windows, make_mask
+from panels.shared.mask_baselines import ar_time_predict, idw_predict, linear_time_predict, run_model
 from model.Qlet.embeddings import fourier_features
 from model.Qlet.patches import overlap_add_patches
 
@@ -74,12 +75,12 @@ def log_spectral_distance(rec_t, x_t, w_t, sizes=(32, 64, 128)):
     return sum(out) / len(out)
 
 
-def masked_spectrum(recon, x, score, stride, fs, n_fft=128):
+def masked_spectrum(recon, x, score, stride, fs, n_fft=128, sample_w=None):
     """recon / x [B, C, N, L], score [B, C, N] bool (scored tokens) -> (lsd * weight, weight,
     {band: predicted power}, {band: true power}, {band: error power}) summed over the batch, on the
     overlap-added trial with frames weighted by their share of scored samples."""
     rec_t, x_t = overlap_add_patches(recon.float(), stride), overlap_add_patches(x, stride)
-    w_t = overlap_add_patches(score[..., None].expand_as(x).float(), stride)          # [B, C, T]
+    w_t = overlap_add_patches((score[..., None].expand_as(x) if sample_w is None else sample_w).float(), stride)          # [B, C, T]; sample_w [B, C, N, L]: score single samples (a time hole's hidden ones)
     weight = float(w_t.sum())
     lsd = log_spectral_distance(rec_t, x_t, w_t) * weight
     B, C, T = x_t.shape
@@ -96,72 +97,8 @@ def masked_spectrum(recon, x, score, stride, fs, n_fft=128):
 
 # ---------- test masks ----------
 
-def idw_predict(x, coords, visible_ch, k=4):
-    """x [C, N, L]; predict every channel from the k nearest visible channels (1/d^2)."""
-    vis = visible_ch.nonzero().flatten()
-    if len(vis) == 0:
-        return torch.zeros_like(x)
-    d = torch.cdist(coords, coords[vis]).clamp_min(1e-3)                 # [C, V]
-    k = min(k, len(vis))
-    dk, ik = d.topk(k, dim=1, largest=False)
-    w = 1.0 / dk.pow(2); w = w / w.sum(1, keepdim=True)                   # [C, k]
-    return torch.einsum('ck,cknl->cnl', w, x[vis][ik])
-
-
-def linear_time_predict(x, m, stride):
-    """Overlap-add the visible patches to a signal, linearly interpolate the samples no visible
-    patch covers, slice back into patches. x, m: [C, N, L] / [C, N]."""
-    C, N, L = x.shape
-    sig = overlap_add_patches(x[None], stride)[0]                          # [C, T]
-    cover = overlap_add_patches((~m)[None, :, :, None].float().expand(1, C, N, L), stride)[0] > 1e-6
-    out = sig.clone()
-    t = np.arange(sig.shape[1])
-    for c in range(C):
-        hid = ~cover[c]
-        if hid.any() and (~hid).any():
-            out[c, hid] = torch.from_numpy(np.interp(t[hid.numpy()], t[~hid.numpy()], sig[c, ~hid].numpy())).float()
-    idx = torch.arange(N)[:, None] * stride + torch.arange(L)[None, :]
-    return out[:, idx]                                                    # [C, N, L]
-
-
-def ar_time_predict(x, m, stride, order=32):
-    """The linear reference for a time hole: per channel, fit an AR(order) model on the visible samples
-    of this window and fill the hidden ones with the values that minimise its prediction residual
-    given both sides (least-squares AR interpolation, Janssen et al. 1986). Unlike the straight line it
-    continues rhythms. Falls back to the straight line where too few samples are visible to fit.
-    x, m: [C, N, L] / [C, N]."""
-    C, N, L = x.shape
-    sig = overlap_add_patches(x[None], stride)[0].double().numpy()         # [C, T]
-    cover = (overlap_add_patches((~m)[None, :, :, None].float().expand(1, C, N, L), stride)[0] > 1e-6).numpy()
-    out = overlap_add_patches(linear_time_predict(x, m, stride)[None], stride)[0].double().numpy()
-    T, p = sig.shape[1], order
-    lag = np.arange(p + 1)
-    for c in range(C):
-        hid = ~cover[c]
-        if not hid.any() or not sig[c].any():
-            continue
-        rows = np.arange(p, T)
-        touch = hid[rows[:, None] - lag[None, :]]                          # [T - p, p + 1]: sample t - k hidden
-        fit = rows[~touch.any(1)]
-        var = sig[c][cover[c]].var()
-        if len(fit) < 4 * p or var < 1e-10:                                 # too little to fit, or a flat channel
-            continue
-        X = sig[c][fit[:, None] - lag[None, 1:]]
-        coef = np.linalg.lstsq(X.T @ X + 1e-3 * len(fit) * var * np.eye(p), X.T @ sig[c][fit], rcond=None)[0]
-        use = rows[touch.any(1)]
-        A = np.zeros((len(use), T))
-        A[np.arange(len(use))[:, None], use[:, None] - lag[None, :]] = np.concatenate([[1.0], -coef])[None, :]
-        # Residuals alone leave a hole at the window edge to an unstable backward recursion; the weak prior
-        # x ~ N(0, var) (rows scaled by the innovation std) bounds it and shrinks unpredictable samples to 0.
-        Ah = A[:, hid]
-        innov = max(float(np.mean((sig[c][fit] - X @ coef) ** 2)), 1e-6 * var)
-        out[c, hid] = np.linalg.solve(Ah.T @ Ah + innov / var * np.eye(Ah.shape[1]), -Ah.T @ (A[:, ~hid] @ sig[c, ~hid]))
-    idx = torch.arange(N)[:, None] * stride + torch.arange(L)[None, :]
-    return torch.from_numpy(out).float()[:, idx]                           # [C, N, L]
-
-
 KINDS = ['token_runs', 'random_channel', 'channel_cluster', 'time_block', 'motor3_to_bci22', 'time_block_short',
-         'time_block_3', 'time_block_2']
+         'time_block_3', 'time_block_2', 'bci22_to_64']
 
 
 # ---------- ablations ----------
@@ -199,14 +136,6 @@ class time_position:
 
 ABLATIONS = ['baseline', 'coords_shuffle', 'coords_mean', 'time_off', 'time_shuffle',   # time through FoPE (time_idx is unused)
              'coords_jitter_2mm', 'coords_jitter_5mm', 'coords_jitter_10mm', 'coords_mirror']
-
-
-def run_model(model, device, x, coords, t, **kw):
-    """One forward on `device`; the output's recon comes back on the CPU, where the scoring runs."""
-    kw = {k: v.to(device) if torch.is_tensor(v) else v for k, v in kw.items()}
-    out = model(x.to(device), coords.to(device), None if t is None else t.to(device), **kw)
-    out.recon = out.recon.cpu()
-    return out
 
 
 @torch.no_grad()
@@ -258,18 +187,18 @@ def evaluate(model, config, out_path, max_windows=512, name='', device='cpu'):
             out = run_model(model, device, x, coords, t, bool_masked_pos=mp, valid_channels=valid)
             se_model = (out.recon.float() - x).pow(2)                    # [B, C, N, L]
             add_spectrum(spec[kind], masked_spectrum(out.recon, x, sc, stride, fs))
-            ar_rec = x.clone()                                           # AR reference, time holes only
+            ar_rec = x.clone()                                           # AR reference, time holes and token runs
             for b in range(B):
                 if not sc[b].any():
                     continue
                 group = 'sparse' if int(valid[b].sum()) <= 22 else 'dense'
                 preds = {'model': se_model[b], 'zero': x[b].pow(2)}          # squared error per sample [C, N, L]
-                if kind in ('random_channel', 'channel_cluster', 'motor3_to_bci22'):
+                if kind in ('random_channel', 'channel_cluster', 'motor3_to_bci22', 'bci22_to_64'):
                     vis_ch = valid[b] & ~mp[b].any(1)
                     preds['idw'] = (idw_predict(x[b], coords[b], vis_ch) - x[b]).pow(2)
                 if kind.startswith('time_block') or kind == 'token_runs':
                     preds['linear'] = (linear_time_predict(x[b], mp[b], stride) - x[b]).pow(2)
-                if kind.startswith('time_block'):
+                if kind.startswith('time_block') or kind == 'token_runs':
                     ar_rec[b] = ar_time_predict(x[b], mp[b], stride)
                     preds['ar'] = (ar_rec[b] - x[b]).pow(2)
                 # 'hidden': only the samples no visible patch covers. A masked patch at a hole's edge shares

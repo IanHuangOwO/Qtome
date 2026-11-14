@@ -23,6 +23,7 @@ from panels.shared.eval_windows import batches, eval_windows
 
 PRESETS = {'standard'}
 CLASSES = ('brain', 'muscle', 'eye', 'heart', 'line noise', 'channel noise', 'other')   # mne_icalabel's column order
+CLASS_COLORS = ('#1baf7a', '#eb6834', '#2a78d6', '#9a5fd0', '#eda100', '#888888', '#cccccc')   # one per class, CLASSES order (also the snapshot gallery's bars)
 AGREE_LEVELS = ('window', 'recording', 'dataset', 'seeds')   # the levels of the gallery's agreement columns (across datasets is one pooled number: only in the group figure)
 UV = 10.0                      # shortcut: stand-in for microvolts per z-score unit (a typical EEG standard deviation)
 
@@ -62,7 +63,7 @@ def read_atoms(model, make_batches, slots, device):
     strength, count = torch.zeros(S, dtype=torch.float64), 0
     for ids, x, coords, t, valid in make_batches():
         out = model.encode_atoms(x.to(device), coords.to(device), t.to(device), valid.to(device))
-        topo = _signed_topo(out.amp.permute(0, 2, 1, 3))[..., slots.to(device)].double().cpu()      # [G, S, C*]
+        topo = _signed_topo(out.amp.transpose(1, 2))[..., slots.to(device)].double().cpu()      # [G, S, C*]
         h = out.h.double().cpu()                                                                    # [G, S]
         cov += torch.einsum('gs,gsc,gsd->scd', h ** 2, topo, topo)
         strength += h.sum(0); count += len(h)
@@ -177,7 +178,7 @@ def render_gallery(zs, out, titles=None, name='', agree=None):
     zs = [zs] if isinstance(zs, dict) else list(zs); n = len(zs); dn = str(zs[0].get('dataset', '')) if 'dataset' in zs[0] else ''
     windows = f'{int(zs[0]["n_windows"])} windows of {dn}' if dn else f'{int(zs[0]["n_windows"])} held-out dense-cap windows'
     S = max(len(z['peak']) for z in zs); titles = titles or [''] * n
-    colors = ('#1baf7a', '#eb6834', '#2a78d6', '#9a5fd0', '#eda100', '#888888', '#cccccc'); freqs = np.arange(1, 101)
+    colors = CLASS_COLORS; freqs = np.arange(1, 101)
     m = 3 if agree is None else 5                                                                      # columns per block
     fig, axes = plt.subplots(S, m * n, figsize=((11.5 + (0 if agree is None else 3.6)) * n, 0.72 * S + 1.4), gridspec_kw={'width_ratios': ([1.0, 1.5, 2.0] if agree is None else [1.0, 1.5, 2.0, 0.8, 0.8]) * n}, squeeze=False)
     for b, z in enumerate(zs):

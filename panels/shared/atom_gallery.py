@@ -30,7 +30,7 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
                         psd_ch_x, psd_x, freqs, importance, cmap='YlOrRd',
                         phase_ch_x=None, waveforms=None, wave_info=None,
                         subject_id=None, trial_idx=None, epoch_tag='',
-                        unit_label='Atom', n_per_row=5):
+                        unit_label='Atom', n_per_row=5, iclabel=None):
     """
     Whole-trial panel: the trial-wide Raw/Full-Recon view and every qlet's trial summary.
 
@@ -60,6 +60,9 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
     viz.extract.extract_atom_gallery): the qlet's decoded content at ONE pinned channel over
     the whole trial, rendered as an extra full-block-width row under each qlet's PSD/phase pair.
 
+    iclabel: optional dict(probs [Q, 7], classes [7] names, colors [7]): the slot's ICLabel class probabilities (pretrain panel
+    slot_labels, read on the held-out pool, not on this trial), drawn as a row of 7 bars (one per class) under the band row, top class named.
+
     """
     Q = psd_ch_x.shape[1]
     order = np.argsort(-importance)
@@ -79,8 +82,9 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
     has_wave = waveforms is not None
     has_band = wave_info is not None
     band_h = 0.9
-    rows_per_block = 2 + (1 if has_band else 0) + (1 if has_wave else 0)
-    block_h = psd_h + phase_h + (band_h if has_band else 0) + (wave_h if has_wave else 0)
+    has_ic = iclabel is not None
+    rows_per_block = 2 + (1 if has_band else 0) + (1 if has_ic else 0) + (1 if has_wave else 0)
+    block_h = psd_h + phase_h + (band_h if has_band else 0) + (band_h if has_ic else 0) + (wave_h if has_wave else 0)
     n_per_row = max(2, n_per_row)  # header needs 2 blocks (Raw, Full Recon) side by side
     n_atom_rows = math.ceil(Q / n_per_row) if Q else 0
     n_cols = n_per_row * 2
@@ -89,7 +93,7 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
     suptitle_in, margin_in = 1.6, 0.15
     fig_w = (topo_w + right_w) * n_per_row + bar_w
     fig_h = (psd_h + phase_h) + block_h * n_atom_rows + suptitle_in + margin_in
-    block_ratios = [psd_h, phase_h] + ([band_h] if has_band else []) + ([wave_h] if has_wave else [])
+    block_ratios = [psd_h, phase_h] + ([band_h] if has_band else []) + ([band_h] if has_ic else []) + ([wave_h] if has_wave else [])
     fig = plt.figure(figsize=(fig_w, fig_h))
     gs = fig.add_gridspec(total_rows, n_cols + 1,
                            height_ratios=[psd_h, phase_h] + block_ratios * n_atom_rows,
@@ -200,6 +204,16 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
         ax.tick_params(axis='y', labelsize=5)
         ax.set_title('error increase if removed (% of band power)', fontsize=6, color='dimgray')
 
+    def _ic_cell(row, block_col, q):
+        topo_col = block_col * 2
+        ax = fig.add_subplot(gs[row, topo_col:topo_col + 2])
+        p = np.asarray(iclabel['probs'][q]); k = int(p.argmax())
+        ax.bar(range(len(p)), p, color=iclabel['colors'])
+        ax.set_ylim(0, 1); ax.set_xticks(range(len(p)))
+        ax.set_xticklabels([c.replace('channel noise', 'chan').replace('line noise', 'line')[:5] for c in iclabel['classes']], fontsize=5)
+        ax.tick_params(axis='y', labelsize=5)
+        ax.set_title(f'ICLabel probability (top: {iclabel["classes"][k]} {p[k]:.2f})', fontsize=6, color='dimgray')
+
     for i, q in enumerate(order):
         block_row, block_col = divmod(i, n_per_row)
         topo_row = header_rows + block_row * rows_per_block
@@ -210,6 +224,9 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
         next_row = topo_row + 2
         if has_band:
             _band_cell(next_row, block_col, q)
+            next_row += 1
+        if has_ic:
+            _ic_cell(next_row, block_col, q)
             next_row += 1
         if has_wave:
             _waveform_cell(next_row, block_col, waveforms[q], color, label)
@@ -225,6 +242,9 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
         if has_band:
             fig.add_subplot(gs[next_row, topo_col:topo_col + 2]).axis('off')
             next_row += 1
+        if has_ic:
+            fig.add_subplot(gs[next_row, topo_col:topo_col + 2]).axis('off')
+            next_row += 1
         if has_wave:
             fig.add_subplot(gs[next_row, topo_col:topo_col + 2]).axis('off')
 
@@ -238,6 +258,11 @@ def plot_atom_gallery(out_path, pos2d, raw_power, recon_power, psd_raw, psd_reco
         ax_bar.set_xlabel('Importance', fontsize=9)
         ax_bar.set_title(f'{unit_label} Importance', fontsize=10, fontweight='bold')
 
+    if iclabel is not None:
+        from matplotlib.patches import Patch
+        fig.legend(handles=[Patch(color=c, label=n) for n, c in zip(iclabel['classes'], iclabel['colors'])], loc='upper right',
+                   ncol=len(iclabel['classes']), fontsize=8, frameon=False, title='ICLabel class (slot read on held-out windows)', title_fontsize=8,
+                   bbox_to_anchor=(0.98, 1 - (suptitle_in * 0.45) / fig_h))
     fig.text(0.5, 0.002, 'PSD y-axis: Channel (Iz -> Fp1) — log1p scale', ha='center', fontsize=8)
     fig.savefig(out_path, dpi=100)
     plt.close(fig)

@@ -2,6 +2,7 @@
 long_context): every backbone sees the same windows and the same masks."""
 import copy
 import json
+import os
 import zlib
 
 import torch
@@ -14,6 +15,11 @@ from IO.masking import ChannelClusterMask, RandomChannelMask, TimeBlockMask, ran
 def val_config(config):
     """The val half of train_pretrain.py's subject split (IO/splits.py's split_pretrain_subjects)."""
     cfg = copy.deepcopy(config)
+    gone = [k for k, v in config['dataset_params']['pretrain'].items() if not os.path.isdir(v['dataset_path'])]
+    if gone:                                              # a dataset archived since the backbone was trained (Inria_*): its windows are left out
+        print(f'  held-out windows: datasets without a folder are left out: {gone}')
+        cfg['dataset_params']['pretrain'] = {k: v for k, v in config['dataset_params']['pretrain'].items() if k not in gone}
+        config = cfg
     ratio = config['training_params']['pretrain'].get('train_val_split', 0.9)
     split = split_pretrain_subjects(config['dataset_params']['pretrain'], ratio)
     cfg['dataset_params']['pretrain'] = {k: dict(v, subject_to_use=split[k][1])
@@ -62,6 +68,13 @@ def make_mask(kind, valid_tok, coords, window_id, names_idx, named=None):
     elif kind in ('time_block_2', 'time_block_3'):   # one hole of 2 / 3 patches: 0.25 / 0.5 s with no sample visible
         k = int(kind[-1])
         m = TimeBlockMask(run_patches=(k, k)).generate(valid_tok, coords, k / N)
+    elif kind == 'bci22_to_64':                      # the 22 BCI channels visible, every other real channel hidden (more context than motor-3)
+        real = valid_tok.any(1) & (named if named is not None else True)
+        bci = torch.zeros(C, dtype=torch.bool); bci[names_idx['bci-22']] = True
+        if int((bci & real).sum()) < 20 or int((real & ~bci).sum()) < 20:
+            return None, None
+        m = valid_tok & ~bci[:, None]
+        return m, m
     elif kind == 'motor3_to_bci22':
         real = valid_tok.any(1) & (named if named is not None else True)
         motor = torch.zeros(C, dtype=torch.bool); motor[names_idx['motor-3']] = True
