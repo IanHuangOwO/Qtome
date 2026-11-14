@@ -69,6 +69,9 @@ class QletPretrain(nn.Module):
         n_shared_ffn_experts=1,
         ffn_top_k=2,
         patch_stride=None,
+        fope_train_len=None,
+        parallel_attention=False,
+        mask_position=False,
     ):
         super().__init__()
         self.patch_len = patch_len
@@ -78,15 +81,17 @@ class QletPretrain(nn.Module):
         self.head_dim = embed_dim
         self.num_channels = num_channels
 
-        self.embed   = SpatialTemporalEmbeddings(patch_len, embed_dim, spatial=spatial_embedding)
+        self.embed   = SpatialTemporalEmbeddings(patch_len, embed_dim, spatial=spatial_embedding, mask_position=mask_position)
         self.encoder = TSAEncoder(embed_dim, depth=enc_depth, num_heads=spatial_heads, mlp_ratio=mlp_ratio,
                                    dropout=dropout,
                                    n_routed_ffn_experts=n_routed_ffn_experts, n_shared_ffn_experts=n_shared_ffn_experts,
-                                   ffn_top_k=ffn_top_k)
+                                   ffn_top_k=ffn_top_k, parallel_attention=parallel_attention,
+                                   # FoPE's training length in patches (default 19 = a 5 s window of 100-sample patches at stride 50; ablation A1 sets 39 for patch 50)
+                                   **({} if fope_train_len is None else {'fope_train_len': int(fope_train_len)}))
         self.mask_token = nn.Parameter(torch.zeros(1, 1, 1, embed_dim))
         nn.init.normal_(self.mask_token, std=0.02)
-        # Masked tokens swap their CONTENT for mask_token before the time/coord embeddings
-        # are added (MAE convention), so a masked token still knows where and when it is.
+        # Masked tokens swap their CONTENT for mask_token before the coord embedding is added (MAE convention), so a masked token knows its channel's place
+        # but not its time (there is no absolute time term; FoPE only rotates q and k): mask_position adds the distance to the nearest visible patch.
         # Zero-padded (missing) channels are left out of spatial attention as keys (TSABlock).
         # spatial_embedding: Fourier coordinate embedding + a directional relative-position bias in
         # every block's spatial attention (RelativeSpatialBias), on or off together (the ablation).
@@ -279,7 +284,7 @@ class QletPretrain(nn.Module):
     NESTED_FRACTIONS, NESTED_WEIGHTS = (1 / 8, 1 / 4, 1 / 2, 1), (0.125, 0.125, 0.25, 0.5)
 
     def _recon_loss(self, recon, x, ranked, bool_masked_pos, valid_channels=None,
-                    mse_patch_weight=1.0, unmasked_weight=1.0, nested_sizes=None, nested_weights=None):
+                    mse_patch_weight=1.0, unmasked_weight=1.0, nested_sizes=None, nested_weights=None, band_weight=False):
         """Recon loss: the nested reconstruction loss (docs/notes/decisions/0018-nested-reconstruction-loss.md; adopted 2026-10-17 over 3 seeds,
         docs/notes/cards/2026-10-17-nested-loss-retest.md) -- per patch, sum_k w_k * |x - (strongest s_k qlets)|^2,
         qlets ranked per patch by strength (ranked [B, C, N, S, L], SourceBank.forward), nothing detached. The last
@@ -321,7 +326,14 @@ class QletPretrain(nn.Module):
         sel = torch.as_tensor([k - 1 for k in nested_sizes], device=x.device)
         prefix = ranked.float().cumsum(dim=3).index_select(3, sel)                     # [B, C, N, P, L]
         nw = torch.as_tensor(nested_weights, dtype=x.dtype, device=x.device).view(1, 1, 1, -1, 1)
-        nested_err = (prefix - x.unsqueeze(3)).pow(2)                                  # [B, C, N, P, L]
+        nested_d = prefix - x.unsqueeze(3)                                             # [B, C, N, P, L]
+        if band_weight:   # fixed DCT-domain gain (docs/notes/cards/2026-11-13-beta-reconstruction.md, adopted 2026-11-13) sqrt(w_m), w_m = 1 below 13 Hz, m/13 at 13-45 Hz, 1 above
+            Bd = self.atoms.B.to(nested_d.dtype); Lp = Bd.shape[0]
+            assert Lp == 100, 'band_weight: DCT index m = m Hz only at patch_len 100, fs 200'
+            m_ = torch.arange(Lp, device=x.device, dtype=nested_d.dtype)
+            g = torch.where((m_ >= 13) & (m_ < 45), m_ / 13, torch.ones_like(m_)).sqrt()
+            nested_d = ((nested_d @ Bd.T) * g) @ Bd
+        nested_err = nested_d.pow(2)                                                   # [B, C, N, P, L]
         total = mse_patch_weight * wmean((nested_err * nw).sum(dim=3), w)
 
         patch_err = (recon - x).pow(2)
@@ -340,7 +352,7 @@ class QletPretrain(nn.Module):
     def get_loss(self, x, recon, ranked, bool_masked_pos=None,
                  mse_patch_weight=1.0, unmasked_weight=1.0,
                  ffn_lb_loss=None, ffn_lb_weight=0.01, valid_channels=None,
-                 nested_sizes=None, nested_weights=None):
+                 nested_sizes=None, nested_weights=None, band_weight=False):
         """
         Returns (total, l_masked, l_unmasked).
 
@@ -359,7 +371,7 @@ class QletPretrain(nn.Module):
         total, l_masked, l_unmasked = self._recon_loss(
             recon, x, ranked, bool_masked_pos, valid_channels=valid_channels,
             mse_patch_weight=mse_patch_weight, unmasked_weight=unmasked_weight,
-            nested_sizes=nested_sizes, nested_weights=nested_weights)
+            nested_sizes=nested_sizes, nested_weights=nested_weights, band_weight=band_weight)
 
         if ffn_lb_loss is not None:
             total = total + ffn_lb_weight * ffn_lb_loss

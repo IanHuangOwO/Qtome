@@ -92,6 +92,9 @@ class PretrainDataset(Dataset):
         for mode in masking_strategy.modes:                                 # MontageMask: the same channel lookup
             if hasattr(mode, 'montage_idx') and mode.montage_idx is None:
                 mode.montage_idx = to_idx(mode.montages)
+            if hasattr(mode, 'cap_idx') and mode.cap_idx is None:           # the distinct real caps of the corpus (valid channel sets)
+                mode.cap_idx = sorted({tuple(v.nonzero().flatten().tolist()) for v in bd.all_valid_channels if int(v.sum()) >= mode.min_keep})
+                mode.cap_idx = [list(c) for c in mode.cap_idx]
         self._keep, self._masks = [], []
         for i in range(len(bd)):
             valid, keep = self._valid_masks[i], None

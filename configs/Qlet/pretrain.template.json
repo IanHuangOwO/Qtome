@@ -6570,7 +6570,8 @@
             0.125,
             0.25,
             0.5
-          ]
+          ],
+          "band_weight": true
         },
         "spatial_embedding": true
       }

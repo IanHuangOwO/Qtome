@@ -177,25 +177,53 @@ class RandomTokenMask(MaskMode):
 
 
 class MontageMask(MaskMode):
-    """A dense cap seen through a sparse montage: one montage drawn uniformly from `montages`
-    (configs/montages.json names), and every valid channel outside it hidden for the whole window --
-    hidden, so a target, unlike ChannelSubsampler, which makes them padding. Only windows with >=
-    dense_min_channels valid channels (applicable); fewer than min_keep montage channels on the cap
-    = no mask (None), and MaskingStrategy draws another mode. The dataset sets montage_idx (each
-    montage as canonical channel indices) before the first draw."""
+    """Cap filling: a sparse cap seen, the dense cap predicted. The visible channels are one sparse cap, every other valid channel is hidden for the whole window --
+    hidden, so a target, unlike ChannelSubsampler, which makes them padding. The visible cap is drawn from three sources, with the weights in `sources`:
+      named   one of `montages` (configs/montages.json names), all equally likely;
+      random  n channels of the window at random positions, n uniform in `random_size`;
+      caps    the channel set of another pretraining dataset (`cap_idx`, set by the dataset: the distinct real caps of the corpus), intersected with the window's channels;
+              used only when it leaves between min_keep and 70% of the window's channels.
+    Only windows with >= dense_min_channels valid channels (applicable); a draw that leaves fewer than min_keep visible or fewer than 2 hidden channels = no mask (None),
+    and MaskingStrategy draws another mode. The dataset sets montage_idx (each montage as canonical channel indices) and cap_idx before the first draw."""
     channel_mode = True
 
-    def __init__(self, montages: List[str], dense_min_channels: int = 32, min_keep: int = 3):
-        self.montages, self.dense_min, self.min_keep, self.montage_idx = list(montages), dense_min_channels, min_keep, None
+    def __init__(self, montages: List[str], dense_min_channels: int = 32, min_keep: int = 3,
+                 sources: Optional[dict] = None, random_size: Optional[List[int]] = None):
+        self.montages, self.dense_min, self.min_keep = list(montages), dense_min_channels, min_keep
+        self.sources = {'named': 1.0, 'random': 0.0, 'caps': 0.0, **(sources or {})}
+        bad = set(self.sources) - {'named', 'random', 'caps'}
+        assert not bad, f'MontageMask sources: unknown {sorted(bad)}'
+        self.random_size = tuple(random_size) if random_size else (3, 22)
+        self.montage_idx, self.cap_idx = None, None
 
     def applicable(self, valid, ratio):
         return int(valid.any(1).sum()) >= self.dense_min
 
-    def generate(self, valid, coords, ratio):
+    def _named(self, ch):
         assert self.montage_idx is not None, 'MontageMask: the dataset has not set montage_idx'
+        return [i for i in self.montage_idx[int(torch.randint(len(self.montage_idx), (1,)))] if ch[i]]
+
+    def _random(self, ch):
+        real = ch.nonzero().flatten()
+        lo, hi = self.random_size
+        n = int(torch.randint(lo, min(hi, len(real) - 2) + 1, (1,)))
+        return real[torch.randperm(len(real))[:n]].tolist()
+
+    def _cap(self, ch):
+        for _ in range(10):                                           # a few tries: some caps share too few channels with this window
+            keep = [i for i in self.cap_idx[int(torch.randint(len(self.cap_idx), (1,)))] if ch[i]]
+            if self.min_keep <= len(keep) <= 0.7 * int(ch.sum()):
+                return keep
+        return None
+
+    def generate(self, valid, coords, ratio):
         ch = valid.any(1)
-        keep = [i for i in self.montage_idx[int(torch.randint(len(self.montage_idx), (1,)))] if ch[i]]
-        if len(keep) < self.min_keep:
+        names = [k for k in ('named', 'random', 'caps') if self.sources[k] > 0 and (k != 'caps' or self.cap_idx)]
+        kind = names[int(torch.multinomial(torch.tensor([self.sources[k] for k in names], dtype=torch.float), 1))]
+        keep = {'named': self._named, 'random': self._random, 'caps': self._cap}[kind](ch)
+        if keep is None and kind == 'caps':
+            keep = self._named(ch)
+        if keep is None or len(keep) < self.min_keep or int(ch.sum()) - len(keep) < 2:
             return None
         hidden = ch.clone(); hidden[keep] = False
         return valid & hidden[:, None]
@@ -219,8 +247,10 @@ class MaskingStrategy:
         sched = ('type', 'prob', 'max_ratio', 'start_epoch', 'ramp_epochs', 'prob_from')
         self.modes = [MASK_MODES[m['type']](**{k: v for k, v in m.items() if k not in sched}) for m in modes]
         # a mode with start_epoch ramps its prob in like ChannelSubsampler (0 before start_epoch, full after
-        # ramp_epochs more); until then the rest of its prob goes to the mode named by prob_from
-        self._sched = [(i, int(m['start_epoch']), max(1, int(m.get('ramp_epochs', 10))), [x['type'] for x in modes].index(m['prob_from']))
+        # ramp_epochs more); until then the rest of its prob goes to the mode named by prob_from (a name, or a list of names that share it equally)
+        types = [x['type'] for x in modes]
+        frm = lambda m: [types.index(n) for n in ([m['prob_from']] if isinstance(m['prob_from'], str) else m['prob_from'])]   # one mode, or a list that shares it equally
+        self._sched = [(i, int(m['start_epoch']), max(1, int(m.get('ramp_epochs', 10))), frm(m))
                        for i, m in enumerate(modes) if 'start_epoch' in m]
         self.names = [m['type'] for m in modes]
         self.probs = torch.tensor([float(m['prob']) for m in modes])
@@ -247,7 +277,9 @@ class MaskingStrategy:
         p = self.probs.clone()
         for i, start, ramp, j in self._sched:
             on = 0.0 if self._epoch < start else min(1.0, (self._epoch - start + 1) / ramp)
-            p[j] += p[i] * (1 - on); p[i] *= on
+            for k in j:
+                p[k] += p[i] * (1 - on) / len(j)
+            p[i] *= on
         return p
 
     def ratios(self) -> List[float]:

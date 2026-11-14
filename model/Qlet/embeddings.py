@@ -76,13 +76,33 @@ def _rotate_half(x):
     return torch.cat([-x2, x1], dim=-1)
 
 
+MASK_DIST_CAP = 20      # a 5 s window has 19 patches
+
+
+def _visible_distance(masked):
+    """masked [M, N] bool -> (left, right) [M, N] long: patches to the nearest visible patch on each side (0 on a visible one), MASK_DIST_CAP when there is none."""
+    N = masked.shape[1]; pos = torch.arange(N, device=masked.device)[None].expand_as(masked)
+    last = torch.where(~masked, pos, torch.full_like(pos, -N)).cummax(1).values                 # last visible at or before n
+    nxt = torch.where(~masked, pos, torch.full_like(pos, 2 * N)).flip(1).cummin(1).values.flip(1)   # first visible at or after n
+    cap = torch.full_like(pos, MASK_DIST_CAP)
+    return torch.where(last < 0, cap, (pos - last).clamp(max=MASK_DIST_CAP)), torch.where(nxt >= N, cap, (nxt - pos).clamp(max=MASK_DIST_CAP))
+
+
 class SpatialTemporalEmbeddings(nn.Module):
-    def __init__(self, patch_len, dim, spatial=True):
+    def __init__(self, patch_len, dim, spatial=True, mask_position=False):
         super().__init__()
         self.proj = nn.Linear(patch_len, dim)
         self.norm = nn.LayerNorm(dim)
         # No absolute time term: time enters temporal attention through FoPE (TSAEncoder).
         self.spatial_active = False
+        # mask_position (the time-hole test): a masked token also gets how far the nearest visible patch of its own channel is, to the left and to the right
+        # (in patches, capped at MASK_DIST_CAP; the cap also stands for 'none'). Two zero-initialised tables, so it starts as the plain mask token. The mask token
+        # alone says nothing about where in a hole a token sits: FoPE only rotates q and k.
+        self.mask_pos = None
+        if mask_position:
+            self.mask_pos = nn.ModuleList([nn.Embedding(MASK_DIST_CAP + 1, dim) for _ in range(2)])
+            for e in self.mask_pos:
+                nn.init.zeros_(e.weight)
         # spatial=False: no coordinate embedding at all (the spatial-embedding ablation; the model
         # then pairs it with no RelativeSpatialBias either, see QletPretrain).
         # bias=False on BOTH linears: a bias on either one is a channel-INDEPENDENT constant the
@@ -102,7 +122,11 @@ class SpatialTemporalEmbeddings(nn.Module):
         z = self.proj(x.reshape(B * C, N, L))  # [B*C, N, D]
         if bool_masked_pos is not None:
             # masked content -> mask_token BEFORE the position terms below (see QletPretrain)
-            z = torch.where(bool_masked_pos.reshape(B * C, N, 1), mask_token.reshape(1, 1, -1).to(z.dtype), z)
+            mt = mask_token.reshape(1, 1, -1).to(z.dtype)
+            if self.mask_pos is not None:
+                dl, dr = _visible_distance(bool_masked_pos.reshape(B * C, N))
+                mt = mt + self.mask_pos[0](dl) + self.mask_pos[1](dr)                  # [B*C, N, D]
+            z = torch.where(bool_masked_pos.reshape(B * C, N, 1), mt, z)
 
         if coords is not None and self.spatial_active and self.coord_proj is not None:
             s = self.coord_proj(fourier_features(coords).reshape(B * C, -1)).unsqueeze(1)  # [B*C, 1, D]

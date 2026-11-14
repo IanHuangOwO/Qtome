@@ -44,6 +44,9 @@ def build_model(bp, num_channels):
         # above) — the shared build_model(bp, num_channels) interface
         # (model/factory.py) doesn't pass preprocess_params through.
         patch_stride=bp.get('patch_stride'),
+        fope_train_len=bp.get('fope_train_len'),
+        parallel_attention=bp.get('parallel_attention', False),
+        mask_position=bp.get('mask_position', False),
     )
 
 
@@ -56,7 +59,8 @@ class QletTrainer(BaseTrainer):
                                ffn_lb_loss=out.ffn_lb_loss, ffn_lb_weight=ffn_lb_weight,
                                valid_channels=out.valid_channels,
                                # nested reconstruction loss (docs/notes/decisions/0018-nested-reconstruction-loss.md); unset = QletPretrain.NESTED_* defaults
-                               nested_sizes=hparams.get('nested_sizes'), nested_weights=hparams.get('nested_weights'))
+                               nested_sizes=hparams.get('nested_sizes'), nested_weights=hparams.get('nested_weights'),
+                               band_weight=hparams.get('band_weight', False))
 
     @torch.no_grad()
     def epoch_snapshot(self, model):

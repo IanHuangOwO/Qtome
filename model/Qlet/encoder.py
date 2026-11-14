@@ -9,8 +9,11 @@ from model.Qlet.ffn import MoEFFN
 
 class TSABlock(nn.Module):
     def __init__(self, dim, num_heads=8, mlp_ratio=4., dropout=0.0,
-                 n_routed_ffn_experts=4, n_shared_ffn_experts=1, ffn_top_k=2):
+                 n_routed_ffn_experts=4, n_shared_ffn_experts=1, ffn_top_k=2, parallel_attention=False):
         super().__init__()
+        # parallel_attention (ablation A2, docs/notes/cards/2026-11-11-ablation-plan.md): spatial attention reads the block input instead of the
+        # temporal branch's output, both residuals add onto the input (x + T(x) + S(x), the CBraMod arrangement). False = sequential, the default.
+        self.parallel_attention = parallel_attention
         # Same nn.MultiheadAttention as spatial_attn below, over the PATCH axis N
         # instead of the channel axis C — so temporal mixing goes through PyTorch's
         # fused SDPA/flash kernels too. Softmax attention is a convex combination of v,
@@ -154,6 +157,7 @@ class TSABlock(nn.Module):
         window's zero-padded tail patches."""
         B, C, N, D = x.shape
         x_flat = x.view(B * C, N, D)
+        x_in = x_flat                                                                          # the block input, kept for parallel_attention
         self.last_branch_max = None
 
         if self.temporal_active:
@@ -166,7 +170,8 @@ class TSABlock(nn.Module):
 
         x_space = x_flat.view(B, C, N, D).permute(0, 2, 1, 3).reshape(B * N, C, D)
         if self.spatial_active:
-            x_norm = x_space.view(B, N, C, D)
+            x_src = x_in.view(B, C, N, D).permute(0, 2, 1, 3).reshape(B * N, C, D) if self.parallel_attention else x_space
+            x_norm = x_src.view(B, N, C, D)
             attn_out = self._spatial_attention(x_norm, valid_channels, spatial_bias).reshape(B * N, C, D)
             self._watch(attn_out)
             attn_out = self.norm_space_out(attn_out)
@@ -188,11 +193,12 @@ class TSAEncoder(nn.Module):
     Time position: FoPE on every block's temporal attention (fope_train_len = patches per training window)."""
     def __init__(self, dim, depth=8, num_heads=8, mlp_ratio=4., dropout=0.0,
                  n_routed_ffn_experts=4, n_shared_ffn_experts=1, ffn_top_k=2,
-                 fope_train_len=19):
+                 fope_train_len=19, parallel_attention=False):
         super().__init__()
         block = lambda: TSABlock(dim, num_heads=num_heads, mlp_ratio=mlp_ratio, dropout=dropout,
                                  n_routed_ffn_experts=n_routed_ffn_experts,
-                                 n_shared_ffn_experts=n_shared_ffn_experts, ffn_top_k=ffn_top_k)
+                                 n_shared_ffn_experts=n_shared_ffn_experts, ffn_top_k=ffn_top_k,
+                                 parallel_attention=parallel_attention)
         self.blocks = nn.ModuleList([block() for _ in range(depth)])
         self.fope = FoPE(num_heads, dim // num_heads, fope_train_len)
 
