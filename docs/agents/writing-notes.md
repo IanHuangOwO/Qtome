@@ -4,7 +4,7 @@ tags: [guide]
 ---
 # Writing notes
 
-The vault is `docs/` (Obsidian). Every note is one markdown file in `docs/notes/<kind>/` (`cards`, `reports`, `decisions`, `paper`; the two index notes `reports-index` and `references-overview` sit in `docs/notes/` itself), with frontmatter and `[[wikilinks]]`. Links use the file name only, so a note can move between folders.
+The vault is `docs/` (Obsidian). Every note is one markdown file in `docs/notes/<kind>/` (`cards`, `reports`, `decisions`, `paper`, `methods` = how each figure folder's numbers are made; the index notes `reports-index`, `references-overview` and `analysis-overview` sit in `docs/notes/` itself), with frontmatter and `[[wikilinks]]`. Links use the file name only, so a note can move between folders.
 Tables, scripts and raw numbers a note cites go in `docs/files/<note name>/`. Figures drawn by the panels land in `docs/figures/`
 (`runs/<backbone>/` for one backbone's panels, the rest at `docs/figures/<backbone-group>/`); embed them with a relative link, `![](../figures/...)`.
 `docs/` is mostly git-ignored (see `.gitignore`); only `agents/` stays tracked.

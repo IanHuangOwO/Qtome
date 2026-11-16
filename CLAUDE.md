@@ -273,7 +273,7 @@ with `python -m tools.misc.dataset_inventory`. Read `docs/agents/finetune-evalua
 
 - Issues: GitHub Issues (IanHuangOwO/Qtome) via `gh`; labels `needs-triage` / `needs-info` /
   `ready-for-agent` / `ready-for-human` / `wontfix` -- `docs/agents/issue-tracker.md`, `triage-labels.md`.
-- How each analysis figure gets its numbers (data, steps, chance level, how it can mislead): `docs/agents/figure-methods.md`; update it with the panel.
+- Every analysis figure, what it shows and how to read it: `docs/notes/analysis-overview.md`; how its numbers are made (data, steps, chance level, how it can mislead): the detail note of its figure folder, `docs/notes/methods/methods-<folder>.md`; update it with the panel.
 - Adding a dataset / model / montage / panel: `docs/agents/adding-a-*.md`. Raw downloads (NEMAR / MOABB, resumable,
   checksummed): `python -m tools.misc.fetch_datasets`. `panels/` = every analysis and
   figure (one file each, run by `analyze.py`, `docs/agents/adding-a-panel.md`); `tools/misc/` = pipeline utilities run directly.
