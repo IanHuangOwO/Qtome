@@ -72,6 +72,7 @@ class QletPretrain(nn.Module):
         fope_train_len=None,
         parallel_attention=False,
         mask_position=False,
+        temporal_position='fope',
     ):
         super().__init__()
         self.patch_len = patch_len
@@ -85,7 +86,7 @@ class QletPretrain(nn.Module):
         self.encoder = TSAEncoder(embed_dim, depth=enc_depth, num_heads=spatial_heads, mlp_ratio=mlp_ratio,
                                    dropout=dropout,
                                    n_routed_ffn_experts=n_routed_ffn_experts, n_shared_ffn_experts=n_shared_ffn_experts,
-                                   ffn_top_k=ffn_top_k, parallel_attention=parallel_attention,
+                                   ffn_top_k=ffn_top_k, parallel_attention=parallel_attention, temporal_position=temporal_position,
                                    # FoPE's training length in patches (default 19 = a 5 s window of 100-sample patches at stride 50; ablation A1 sets 39 for patch 50)
                                    **({} if fope_train_len is None else {'fope_train_len': int(fope_train_len)}))
         self.mask_token = nn.Parameter(torch.zeros(1, 1, 1, embed_dim))

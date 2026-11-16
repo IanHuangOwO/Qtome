@@ -130,26 +130,29 @@ class TSABlock(nn.Module):
                                              dropout_p=mha.dropout if self.training else 0.0)
         return mha.out_proj(out.transpose(2, 3).reshape(B, N, C, D))
 
-    def _temporal_attention(self, x, kpm, temporal_rot):
-        """x [B*C, N, D] -> [B*C, N, D]. Without a bias: temporal_attn as a plain MHA call. With
-        one ([H, N, N]): the same weights through scaled_dot_product_attention, the bias and the
-        padded-patch key mask broadcast over B*C."""
+    def _temporal_attention(self, x, kpm, temporal_rot, temporal_bias=None):
+        """x [B*C, N, D] -> [B*C, N, D]. temporal_rot: FoPE's (cos, sin) or None; temporal_bias: ALiBi's [H, N, N] or None
+        (TSAEncoder's temporal_position); the padded-patch key mask is added to the bias, broadcast over B*C."""
         mha = self.temporal_attn
         BC, N, D = x.shape
         H = mha.num_heads
         q, k, v = F.linear(x, mha.in_proj_weight, mha.in_proj_bias).chunk(3, dim=-1)
         q, k, v = (t.reshape(BC, N, H, D // H).transpose(1, 2) for t in (q, k, v))       # [BC, H, N, d]
-        cos, sin = (t.to(q.dtype)[None] for t in temporal_rot)                            # FoPE, [1, H, N, d]
-        q, k = q * cos + _rotate_half(q) * sin, k * cos + _rotate_half(k) * sin
+        if temporal_rot is not None:
+            cos, sin = (t.to(q.dtype)[None] for t in temporal_rot)                        # FoPE, [1, H, N, d]
+            q, k = q * cos + _rotate_half(q) * sin, k * cos + _rotate_half(k) * sin
         mask = None
         if kpm is not None:
             mask = torch.zeros(BC, 1, 1, N, dtype=q.dtype, device=q.device).masked_fill(
                 kpm[:, None, None, :], float('-inf'))
+        if temporal_bias is not None:
+            bias = temporal_bias.to(q.dtype)[None]                                           # [1, H, N, N]
+            mask = bias if mask is None else mask + bias
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask,
                                              dropout_p=mha.dropout if self.training else 0.0)
         return mha.out_proj(out.transpose(1, 2).reshape(BC, N, D))
 
-    def forward(self, x, valid_channels=None, spatial_bias=None, valid_patches=None, temporal_rot=None):
+    def forward(self, x, valid_channels=None, spatial_bias=None, valid_patches=None, temporal_rot=None, temporal_bias=None):
         """valid_channels [B, C] bool (optional): zero-padded channels are left out of
         spatial attention as keys, so a montage's missing channels can't dilute the
         softmax (their own rows still get computed, then ignored downstream).
@@ -163,7 +166,7 @@ class TSABlock(nn.Module):
         if self.temporal_active:
             kpm_t = None if valid_patches is None else \
                 (~valid_patches.bool()).repeat_interleave(C, dim=0)             # [B*C, N], True = ignore
-            attn_out_t = self._temporal_attention(x_flat, kpm_t, temporal_rot)
+            attn_out_t = self._temporal_attention(x_flat, kpm_t, temporal_rot, temporal_bias)
             self._watch(attn_out_t)
             attn_out_t = self.norm_time_out(attn_out_t)
             x_flat = x_flat + self.drop_t(self.scale_t * attn_out_t)
@@ -190,17 +193,44 @@ class TSAEncoder(nn.Module):
     """depth TSABlocks at one resolution: every block sees all N patches of every channel. (Until
     2026-10-13 the patch axis was pooled by 2 between stages of blocks and upsampled back through gated
     skips; the flat stack reconstructs better at the same parameter count, docs/notes/cards/2026-10-12-no-pooling.md.)
-    Time position: FoPE on every block's temporal attention (fope_train_len = patches per training window)."""
+    Time position (temporal_position), on every block's temporal attention:
+      'fope'        FoPE rotation of q and k (fope_train_len = patches per training window); the only option until 2026-11-16.
+      'fope_alibi'  FoPE plus an ALiBi distance penalty on the logits: -slope_h * |lag in patches|, one learned slope per head
+                    (Press et al. 2022), shared by every block, starting geometric from 2^(-8/H) to 2^-8 (local to near-global heads).
+      'alibi'       the ALiBi penalty alone (no rotation).
+    Both are functions of the patch positions self.positions(N) (0 .. N-1), so a time-position ablation overrides that one method."""
+    TEMPORAL_POSITIONS = ('fope', 'fope_alibi', 'alibi')
+
     def __init__(self, dim, depth=8, num_heads=8, mlp_ratio=4., dropout=0.0,
                  n_routed_ffn_experts=4, n_shared_ffn_experts=1, ffn_top_k=2,
-                 fope_train_len=19, parallel_attention=False):
+                 fope_train_len=19, parallel_attention=False, temporal_position='fope'):
         super().__init__()
         block = lambda: TSABlock(dim, num_heads=num_heads, mlp_ratio=mlp_ratio, dropout=dropout,
                                  n_routed_ffn_experts=n_routed_ffn_experts,
                                  n_shared_ffn_experts=n_shared_ffn_experts, ffn_top_k=ffn_top_k,
                                  parallel_attention=parallel_attention)
         self.blocks = nn.ModuleList([block() for _ in range(depth)])
-        self.fope = FoPE(num_heads, dim // num_heads, fope_train_len)
+        assert temporal_position in self.TEMPORAL_POSITIONS, temporal_position
+        self.temporal_position = temporal_position
+        self.fope = FoPE(num_heads, dim // num_heads, fope_train_len) if 'fope' in temporal_position else None
+        if 'alibi' in temporal_position:
+            slopes = 2.0 ** (-8.0 * torch.arange(1, num_heads + 1) / num_heads)
+            self.alibi_log_slope = nn.Parameter(slopes.log())                                # learned, kept positive by exp
+        else:
+            self.alibi_log_slope = None
+
+    def positions(self, n, device=None):
+        """The patch positions the time encodings read: 0 .. n-1."""
+        return torch.arange(n, device=device, dtype=torch.float32)
+
+    def time_codes(self, n, device=None):
+        """-> (FoPE (cos, sin) or None, ALiBi bias [H, n, n] or None)."""
+        pos = self.positions(n, device)
+        rot = self.fope(pos) if self.fope is not None else None
+        bias = None
+        if self.alibi_log_slope is not None:
+            bias = -self.alibi_log_slope.exp()[:, None, None] * (pos[:, None] - pos[None, :]).abs()[None]
+        return rot, bias
 
     def enable_spatial(self):
         for block in self.blocks:
@@ -219,11 +249,11 @@ class TSAEncoder(nn.Module):
         if record_norms:
             self.last_block_norms = []
         ffn_lb_loss = x.new_zeros(())
-        rot = self.fope(torch.arange(x.shape[2], device=x.device, dtype=torch.float32))   # token times
+        rot, tbias = self.time_codes(x.shape[2], x.device)                                   # token times
         for i, block in enumerate(self.blocks):
             x_in = x
             x, blk_ffn_lb = block(x, valid_channels, None if spatial_bias is None else spatial_bias[:, i],
-                                  valid_patches, rot)
+                                  valid_patches, rot, tbias)
             ffn_lb_loss = ffn_lb_loss + blk_ffn_lb
             if record_norms:
                 with torch.no_grad():

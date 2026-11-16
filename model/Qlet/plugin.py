@@ -47,6 +47,7 @@ def build_model(bp, num_channels):
         fope_train_len=bp.get('fope_train_len'),
         parallel_attention=bp.get('parallel_attention', False),
         mask_position=bp.get('mask_position', False),
+        temporal_position=bp.get('temporal_position', 'fope'),   # 'fope' | 'fope_alibi' | 'alibi' (TSAEncoder); old checkpoints have no key: FoPE
     )
 
 
