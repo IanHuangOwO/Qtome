@@ -49,7 +49,7 @@ def build(tf, ds, thr):
         for xc, s, g in enc:
             p = {'backbone64': dec(g[:, :, sel])[..., :T]}
             for n, m in rec_keep.items():
-                p[n] = dec(g[:, :, sel] * m.view(1, 1, 1, -1, 1))[..., :T]
+                p[n] = dec(g[:, :, sel] * m.view(1, 1, 1, -1))[..., :T]
             for k, v in p.items():
                 parts.setdefault(k, []).append(_np(v) * s)
         sig.update({k: np.concatenate(v) for k, v in parts.items()})

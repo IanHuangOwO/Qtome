@@ -1,4 +1,4 @@
-"""slot_labels (group): do the ICLabel classes of the slots agree, at four scales? -> denoise/slot_label_agreement.png and slot_labels.md (numbers of the pretrain panel slot_labels run with --label-dataset <datasets>
+"""slot_labels (group): do the ICLabel classes of the slots agree, at four scales? -> slot_label_agreement.png and slot_labels.md (group folder root) (numbers of the pretrain panel slot_labels run with --label-dataset <datasets>
 --label-agreement on each backbone). Per slot the top ICLabel class is read on parts of the data with the slot's topography fixed (the dataset-level one; only the slot's source changes). Agreement = the share of
 pairs of parts that give the slot the same top class, mean over the slots, against chance = the probability two random labels of the same level are equal (sum of squared class frequencies):
   within a window: the two halves (2.5 s) of one 5 s window;
@@ -167,10 +167,10 @@ def draw(ctx):
             'Probability agreement = overlap of the two 7-class probability vectors, sum of min (1 = identical; chance = the overlap between different slots).\nWithin window: the two 2.5 s halves of one 5 s window (60 windows per dataset). Within recording: two windows of one recording (up to 12 windows). '
             'Within dataset: two recordings (each one\'s windows pooled, 8 recordings).\nAcross datasets: the same slot read on two datasets, each with its own channels and topography. Across seeds: slots of two backbones matched one-to-one on waveform similarity, labels of the matched slots compared (dataset-level, per dataset). Datasets: ' + ', '.join(zs0) + f'. {len(seeds)} seed(s).')
     fig.text(0.01, 0.005, note, fontsize=7.5, va='bottom'); fig.suptitle('Slot label agreement: window, recording, dataset, across datasets, across seeds', fontsize=11); fig.tight_layout(rect=(0, 0.07, 1, 0.95))
-    out = ctx.figure('denoise', 'slot_label_agreement.png'); fig.savefig(out, dpi=120); plt.close(fig)
+    out = ctx.figure('slot_label_agreement.png'); fig.savefig(out, dpi=120); plt.close(fig)
     L = ['| measure | level | ' + ' | '.join(dsets) + ' | mean | chance |', '|---|---|' + '---|' * (len(dsets) + 2)]
     for k, rs in enumerate(allres):
         for l in LEVELS:
             cells = [f'{np.nanmean([np.nanmean(r[0][l][d]) for r in rs if d in r[0][l]]):.2f}' if any(d in r[0][l] for r in rs) else '' for d in dsets]
             L.append(f'| {NAME[k]} | {l} | ' + ' | '.join(cells) + f' | {np.nanmean(mean_slots[k][l]):.2f} | {np.nanmean([r[1][l] for r in rs]):.2f} |')
-    open(ctx.numbers('denoise', 'slot_labels.md'), 'w').write('\n'.join(L) + '\n\nclass = share of pairs of parts giving a slot the same top ICLabel class (chance = sum of squared class frequencies); probability = overlap sum(min(p_a, p_b)) of the two parts\' ICLabel probability vectors (chance = overlap between different slots). Mean over slots and seeds.\n'); print('\n'.join(L)); print(f'  -> {out}')
+    open(ctx.numbers('slot_labels.md'), 'w').write('\n'.join(L) + '\n\nclass = share of pairs of parts giving a slot the same top ICLabel class (chance = sum of squared class frequencies); probability = overlap sum(min(p_a, p_b)) of the two parts\' ICLabel probability vectors (chance = overlap between different slots). Mean over slots and seeds.\n'); print('\n'.join(L)); print(f'  -> {out}')

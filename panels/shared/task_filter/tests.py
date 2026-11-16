@@ -130,6 +130,14 @@ def _raw(w, chans):                                                       # tria
 
 
 def asr_clean(noisy, calib, chans, cutoff=20):
+    """ASR (asrpy) calibrated on calib, applied to noisy; cached by the content of both (panels/shared/ref_cache.memo_array)."""
+    import asrpy
+    from panels.shared.ref_cache import memo_array
+    return memo_array('asr', (noisy, calib), dict(chans=list(chans), cutoff=cutoff, fs=FS, asrpy=getattr(asrpy, '__version__', '?'), v=1),
+                      lambda: _asr_clean(noisy, calib, chans, cutoff))
+
+
+def _asr_clean(noisy, calib, chans, cutoff):
     import asrpy
     cal = _raw(calib, chans)
     for bs in (100, 99, 101, 98):                                         # asrpy's block covariance fails when the cleaned calibration length is 2 mod the block size

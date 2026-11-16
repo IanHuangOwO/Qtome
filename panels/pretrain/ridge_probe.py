@@ -16,13 +16,11 @@ import json
 
 import numpy as np
 import torch
-from sklearn.linear_model import RidgeClassifier
-from sklearn.model_selection import GridSearchCV, LeaveOneGroupOut
 from sklearn.metrics import balanced_accuracy_score
 
 from model.Qlet.finetune.feature_cache import CachedAtomDataset, get_atom_cache
 from IO.splits import load_sessions, make_runs
-from panels.shared.ridge import ALPHAS, DATASETS, _features, _pca_axes
+from panels.shared.ridge import ALPHAS, DATASETS, _features, _pca_axes, loso_cell, loso_scores
 from model.Qlet.finetune.protocol import apply_protocol
 
 
@@ -34,15 +32,7 @@ def ridge_probe(config, checkpoint, out_path, n_pca=8, datasets=DATASETS, pool=1
     from model.Qlet.finetune.sources import pool_tokens
     res = {}
     for ds, proto in datasets:
-        ds_args = {'dataset_path': f'datas/finetune/{ds}', 'subject_to_use': ['all'], 'channels_to_use': ['all']}
-        cfg = copy.deepcopy(config)
-        cfg['dataset_params']['finetune'] = {ds: ds_args}
-        cfg['training_params']['finetune'] = {'pretrained_checkpoint': checkpoint, 'protocol': proto,
-                                              'split': {'type': 'loso'}}
-        cfg['model_params'].setdefault('Qlet', {}).setdefault('finetune', {})
-        cfg = apply_protocol(cfg)
-        sessions = cfg['training_params']['finetune']['split'].get('sessions')
-        subs = list(json.load(open(f"{ds_args['dataset_path']}/metadata.json"))['data_structure'])
+        cfg, ds_args, sessions, subs = loso_cell(config, checkpoint, ds, proto)
         data = CachedAtomDataset(get_atom_cache(cfg, ds, subs, latent='output'), subs)
         z, y = _features(feature, data, checkpoint), data.labels.numpy()   # [T, N', Cv, D]
         if pool > 1:
@@ -51,18 +41,7 @@ def ridge_probe(config, checkpoint, out_path, n_pca=8, datasets=DATASETS, pool=1
         keep = np.ones(len(y), bool)
         if sessions is not None:
             keep = np.isin(load_sessions(cfg, ds_args, subs, subj), sessions)
-        T, Np, Cv, D = z.shape
-        scores = {}
-        for s in subs:
-            tr, te = keep & (subj != int(s)), keep & (subj == int(s))
-            mu, W = _pca_axes(z[torch.from_numpy(tr)].reshape(-1, D), n_pca)
-            f = ((z - mu) @ W).reshape(T, -1).numpy()                                # [T, N' * Cv * n_pca]
-            m, sd = f[tr].mean(0), f[tr].std(0) + 1e-6
-            # alpha by leave-one-subject-out on the training subjects (the test is cross-subject; a
-            # leave-one-trial-out choice rewards subject-specific fit)
-            clf = GridSearchCV(RidgeClassifier(class_weight='balanced'), {'alpha': ALPHAS}, cv=LeaveOneGroupOut(),
-                               scoring='balanced_accuracy').fit((f[tr] - m) / sd, y[tr], groups=subj[tr])
-            scores[s] = float(balanced_accuracy_score(y[te], clf.predict((f[te] - m) / sd)))
+        scores = loso_scores(z, y, subj, keep, subs, n_pca)
         res[ds] = {'split': 'loso', 'sessions': sessions, 'per_subject': scores,
                    'mean': float(np.mean(list(scores.values())))}
         print(f'  {ds:12s} loso ridge probe: {res[ds]["mean"] * 100:5.1f}  (sessions {sessions}; '

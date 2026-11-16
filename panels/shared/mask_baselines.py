@@ -18,6 +18,16 @@ def idw_predict(x, coords, visible_ch, k=4):
     return torch.einsum('ck,cknl->cnl', w, x[vis][ik])
 
 
+def idw_patch_predict(x, coords, valid, m, k=4):
+    """Per patch, inverse-distance interpolation from the channels visible in that patch (token masks hide different channels
+    in each patch). x [C, N, L], valid [C] bool, m [C, N] bool masked."""
+    out = x.clone()
+    for n in range(x.shape[1]):
+        if m[:, n].any():
+            out[:, n] = idw_predict(x[:, n:n + 1], coords, valid & ~m[:, n], k)[:, 0]
+    return out
+
+
 def linear_time_predict(x, m, stride):
     """Overlap-add the visible patches to a signal, linearly interpolate the samples no visible
     patch covers, slice back into patches. x, m: [C, N, L] / [C, N]."""

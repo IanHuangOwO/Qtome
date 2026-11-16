@@ -11,6 +11,7 @@ from sklearn.metrics import balanced_accuracy_score
 
 from model.Qlet.finetune.feature_cache import CachedAtomDataset, get_atom_cache
 from IO.splits import load_sessions
+from panels.shared.ref_cache import code_hash, memo_array
 from panels.shared.ridge import ALPHAS, DATASETS
 from model.Qlet.finetune.protocol import apply_protocol
 
@@ -71,7 +72,11 @@ def atom_vs_raw(config, checkpoint, out_path, datasets=DATASETS):
         bp = torch.stack([torch.stack([(torch.fft.rfft(sp, n=nfft, dim=-1).abs().pow(2)[..., (f >= lo) & (f < hi)]).mean(-1)
                                        for lo, hi in BANDS_HZ], -1) for sp in spans], 1)   # [T, seg, Cv, bands]
         X_raw = (bp + 1e-6).log().reshape(len(y), -1).numpy()
-        st, rw = _loso_ridge(X_atom, y, subj, keep, subs), _loso_ridge(X_raw, y, subj, keep, subs)
+        st = _loso_ridge(X_atom, y, subj, keep, subs)
+        # the raw half does not depend on the backbone: cached by the content of its inputs
+        rw = memo_array('atom_vs_raw_raw_band', (X_raw, y, subj, keep), dict(subs=subs, code=code_hash('panels/pretrain/atom_vs_raw.py')),
+                        lambda: np.array(list(map(_loso_ridge(X_raw, y, subj, keep, subs).get, subs))))
+        rw = {s: float(v) for s, v in zip(subs, rw)}
         d = np.array([st[s] - rw[s] for s in subs])
         res[ds] = {'sessions': sessions, 'atom_power': float(np.mean(list(st.values()))),
                    'raw_band': float(np.mean(list(rw.values()))), 'diff': float(d.mean()),

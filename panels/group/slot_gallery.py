@@ -1,5 +1,5 @@
 """slot_gallery (group): every qlet of each backbone of the group as an EEG component, all together: scalp topography, power spectrum (ICLabel's feature) and ICLabel class probabilities, the atoms of each backbone
-ordered by peak frequency, the backbones (seeds) side by side in one figure -> denoise/slot_label.png (slots are not matched across seeds, so nothing is averaged; the seed-agreement summary is the group panel
+ordered by peak frequency, the backbones (seeds) side by side in one figure -> slot_label.png (group folder root) (slots are not matched across seeds, so nothing is averaged; the seed-agreement summary is the group panel
 slot_labels). Needs the pretrain panel slot_labels on each backbone (numbers only: it draws no figure of its own unless --label-seed-figure)."""
 import os
 
@@ -35,4 +35,4 @@ def draw(ctx):
             r = by_group.get(g)
             agree.append(None if pool or r is None or ds not in r[0][0][LEVELS[0]] else {key: np.stack([rs[0][l][ds] for l in keep], -1) for key, rs in (('class', r[0]), ('prob', r[1]))})
         if zs:
-            render_gallery(zs, ctx.figure('denoise', 'slot_label.png' if pool else f'slot_label_{ds}.png'), titles, agree=None if all(x is None for x in agree) else agree)
+            render_gallery(zs, ctx.figure('slot_label.png' if pool else f'slot_label_{ds}.png'), titles, agree=None if all(x is None for x in agree) else agree)

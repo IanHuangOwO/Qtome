@@ -6,7 +6,8 @@ schemes are compared on one task.
 
 1. Test masks -- masked-patch MSE (plain patch MSE on masked real tokens, as _recon_loss's
    l_masked) for each mask type, next to two model-free baselines:
-     idw     inverse-distance interpolation from the 4 nearest visible channels (channel masks)
+     idw     inverse-distance interpolation from the 4 nearest visible channels (channel masks; token_runs: per patch, from
+             the channels visible in that patch)
      linear  linear interpolation over time across the hidden samples (time masks)
      ar      least-squares AR(32) interpolation per channel from both sides of the hole (time blocks)
      zero    predicting 0 (= signal power of the normalised data)
@@ -47,7 +48,7 @@ from IO.channels import load_montage_channels
 from IO.channels import get_standard_coords
 from model.Qlet.finetune.feature_cache import transform_coords
 from panels.shared.eval_windows import batches, eval_windows, make_mask
-from panels.shared.mask_baselines import ar_time_predict, idw_predict, linear_time_predict, run_model
+from panels.shared.mask_baselines import ar_time_predict, idw_patch_predict, idw_predict, linear_time_predict, run_model
 from model.Qlet.embeddings import fourier_features
 from model.Qlet.patches import overlap_add_patches
 
@@ -117,21 +118,21 @@ def ablate(name, coords, t, valid):
 
 
 class time_position:
-    """Context manager for the time-position ablations: while inside, FoPE gets every patch at position 0
-    ('time_off': temporal attention no longer knows order or distance) or the positions in one fixed random order
-    ('time_shuffle'). Any other name changes nothing."""
+    """Context manager for the time-position ablations: while inside, the encoder's time encodings (FoPE and / or ALiBi,
+    TSAEncoder.positions) get every patch at position 0 ('time_off': temporal attention no longer knows order or distance) or
+    the positions in one fixed random order ('time_shuffle'). Any other name changes nothing."""
     def __init__(self, model, name):
-        self.fope, self.name = model.encoder.fope, name
+        self.enc, self.name = model.encoder, name
 
     def __enter__(self):
-        fwd = self.fope.forward
+        fwd = self.enc.positions
         if self.name == 'time_off':
-            self.fope.forward = lambda pos: fwd(torch.zeros_like(pos))
+            self.enc.positions = lambda n, device=None: torch.zeros_like(fwd(n, device))
         elif self.name == 'time_shuffle':
-            self.fope.forward = lambda pos: fwd(pos[torch.randperm(len(pos), generator=torch.Generator().manual_seed(0)).to(pos.device)])
+            self.enc.positions = lambda n, device=None: fwd(n, device)[torch.randperm(n, generator=torch.Generator().manual_seed(0))]
 
     def __exit__(self, *exc):
-        self.fope.__dict__.pop('forward', None)
+        self.enc.__dict__.pop('positions', None)
 
 
 ABLATIONS = ['baseline', 'coords_shuffle', 'coords_mean', 'time_off', 'time_shuffle',   # time through FoPE (time_idx is unused)
@@ -196,6 +197,8 @@ def evaluate(model, config, out_path, max_windows=512, name='', device='cpu'):
                 if kind in ('random_channel', 'channel_cluster', 'motor3_to_bci22', 'bci22_to_64'):
                     vis_ch = valid[b] & ~mp[b].any(1)
                     preds['idw'] = (idw_predict(x[b], coords[b], vis_ch) - x[b]).pow(2)
+                elif kind == 'token_runs':
+                    preds['idw'] = (idw_patch_predict(x[b], coords[b], valid[b], mp[b]) - x[b]).pow(2)
                 if kind.startswith('time_block') or kind == 'token_runs':
                     preds['linear'] = (linear_time_predict(x[b], mp[b], stride) - x[b]).pow(2)
                 if kind.startswith('time_block') or kind == 'token_runs':

@@ -21,7 +21,8 @@ from IO.masking import ChannelClusterMask, RandomChannelMask, TimeBlockMask, ran
 from model.Qlet.patches import overlap_add_patches
 from panels.pretrain.backbone_eval import SPEC_BANDS
 from panels.shared.eval_windows import batches, eval_windows, make_mask
-from panels.shared.mask_baselines import ar_time_predict, idw_predict, run_model
+from panels.shared.mask_baselines import ar_time_predict, idw_patch_predict, idw_predict, run_model
+from panels.shared.ref_cache import code_hash, data_fingerprint, lookup, store
 
 PRESETS = set()
 STRATS = ('token_runs', 'random_channel', 'channel_cluster', 'time_block')
@@ -74,7 +75,8 @@ def _signal(p, stride):
 
 
 @torch.no_grad()
-def sweeps(model, config, device, max_windows):
+def sweeps(model, config, device, max_windows, refs=True):
+    """refs False: the model-free references (zero, idw, ar) are skipped (they come from the reference cache)."""
     stride = config['preprocess_params'].get('patch_stride', config['preprocess_params']['patch_length'])
     ds, idx = eval_windows(config, max_windows)
     ratio = {k: {r: Acc() for r in RATIOS} for k in STRATS}
@@ -96,13 +98,16 @@ def sweeps(model, config, device, max_windows):
                         continue
                     a = ratio[kind][r]; sc = mp[b]
                     if kind in ('random_channel', 'channel_cluster'):
-                        a.add('model', (rec[b] - x[b]).pow(2).mean(-1), sc); a.add('zero', x[b].pow(2).mean(-1), sc)
-                        a.add('idw', (idw_predict(x[b], coords[b], valid[b] & ~mp[b].any(1)) - x[b]).pow(2).mean(-1), sc)
+                        a.add('model', (rec[b] - x[b]).pow(2).mean(-1), sc)
+                        if refs:
+                            a.add('zero', x[b].pow(2).mean(-1), sc)
+                            a.add('idw', (idw_predict(x[b], coords[b], valid[b] & ~mp[b].any(1)) - x[b]).pow(2).mean(-1), sc)
                     else:                                   # only the samples no visible patch covers: the reference returns the visible ones unchanged
                         hid = _hidden_samples(mp[b], N, L, stride) & sc[:, :, None]
                         if hid.any():
-                            a.add('model', (rec[b] - x[b]).pow(2), hid); a.add('zero', x[b].pow(2), hid)
-                            a.add('ar', (ar_time_predict(x[b], mp[b], stride) - x[b]).pow(2), hid)
+                            a.add('model', (rec[b] - x[b]).pow(2), hid)
+                            if refs:
+                                a.add('zero', x[b].pow(2), hid); a.add('ar', (ar_time_predict(x[b], mp[b], stride) - x[b]).pow(2), hid)
         # ---- visible electrodes
         dense = valid.sum(1) >= 32
         n_dense += int(dense.sum())
@@ -120,8 +125,9 @@ def sweeps(model, config, device, max_windows):
                     if not dense[b]:
                         continue
                     a = vis[n]; sc = mp[b]
-                    a.add('model', (rec[b] - x[b]).pow(2).mean(-1), sc); a.add('zero', x[b].pow(2).mean(-1), sc)
-                    a.add('idw', (idw_predict(x[b], coords[b], visch[b]) - x[b]).pow(2).mean(-1), sc)
+                    a.add('model', (rec[b] - x[b]).pow(2).mean(-1), sc)
+                    if refs:
+                        a.add('zero', x[b].pow(2).mean(-1), sc); a.add('idw', (idw_predict(x[b], coords[b], visch[b]) - x[b]).pow(2).mean(-1), sc)
         # ---- time hole length
         for k in HOLES:
             if k + 1 >= N:
@@ -135,17 +141,18 @@ def sweeps(model, config, device, max_windows):
                 if not hid.any():
                     continue
                 a = hole[k]
-                a.add('model', (rec[b] - x[b]).pow(2), hid); a.add('zero', x[b].pow(2), hid)
-                a.add('ar', (ar_time_predict(x[b], mp[b], stride) - x[b]).pow(2), hid)
+                a.add('model', (rec[b] - x[b]).pow(2), hid)
+                if refs:
+                    a.add('zero', x[b].pow(2), hid); a.add('ar', (ar_time_predict(x[b], mp[b], stride) - x[b]).pow(2), hid)
     out = {'ratios': np.array(RATIOS), 'visible': np.array(VISIBLE), 'holes': np.array(HOLES), 'stride': np.array(stride), 'n_windows': np.array(len(idx)),
            'n_dense_windows': np.array(n_dense), 'strategies': np.array(STRATS)}
     for kind in STRATS:
         for p in ('model', 'zero', 'idw', 'ar'):
             if any(p in ratio[kind][r].n for r in RATIOS):
                 out[f'ratio__{kind}__{p}'] = np.array([ratio[kind][r].mean(p) for r in RATIOS])
-    for p in ('model', 'zero', 'idw'):
+    for p in ('model', 'zero', 'idw')[:None if refs else 1]:
         out[f'visible__{p}'] = np.array([vis[n].mean(p) for n in VISIBLE])
-    for p in ('model', 'zero', 'ar'):
+    for p in ('model', 'zero', 'ar')[:None if refs else 1]:
         out[f'hole__{p}'] = np.array([hole[k].mean(p) for k in HOLES])
     return out, (ds, idx, stride)
 
@@ -164,7 +171,7 @@ def band_power(rec, x, w, stride, fs):
     return out
 
 
-def bands(model, config, device, max_windows):
+def bands(model, config, device, max_windows, refs=True):
     """Per frequency band, the model and its model-free reference on the five standard test masks: power of the error, of the reconstruction and of the truth
     (summed over the windows) on the hidden samples. Time-type masks keep the visible samples as they are for both, and weight only the samples no visible patch covers."""
     stride = config['preprocess_params'].get('patch_stride', config['preprocess_params']['patch_length']); fs = float(config['preprocess_params']['sample_freq'])
@@ -172,7 +179,7 @@ def bands(model, config, device, max_windows):
     n2i = {norm(n): i for i, n in enumerate(bd.channel_names)}
     names_idx = {m: [n2i[norm(n)] for n in load_montage_channels(m) if norm(n) in n2i] for m in ('motor-3', 'bci-22')}
     names = list(SPEC_BANDS)
-    tot = {(k, p, q): dict.fromkeys(names, 0.0) for k in BAND_KINDS for p in ('model', 'ref') for q in ('pred', 'err')}
+    tot = {(k, p, q): dict.fromkeys(names, 0.0) for k in BAND_KINDS for p in ('model', 'ref', 'idw') for q in ('pred', 'err')}   # idw: token runs' second reference
     tru = {k: dict.fromkeys(names, 0.0) for k in BAND_KINDS}
     for wids, x, coords, t, valid in batches(ds, idx, bs=16):
         B, C, N, L = x.shape
@@ -187,13 +194,17 @@ def bands(model, config, device, max_windows):
                 continue
             rec = run_model(model, device, x, coords, t, bool_masked_pos=mp, valid_channels=valid).recon.float()
             if kind in ('token_runs', 'time_block'):
-                ref = torch.stack([ar_time_predict(x[b], mp[b], stride) if sc[b].any() else x[b] for b in range(B)])
+                ref = torch.stack([ar_time_predict(x[b], mp[b], stride) if sc[b].any() else x[b] for b in range(B)]) if refs else None
                 hid = torch.stack([_hidden_samples(mp[b], N, L, stride) for b in range(B)]) & sc[..., None]
-                rec, ref = torch.where(hid, rec, x), torch.where(hid, ref, x)          # the visible samples are the truth for both
+                rec = torch.where(hid, rec, x)                                          # the visible samples are the truth for both
+                ref = torch.where(hid, ref, x) if refs else None
+                ref2 = torch.where(hid, torch.stack([idw_patch_predict(x[b], coords[b], valid[b], mp[b]) for b in range(B)]), x) \
+                    if refs and kind == 'token_runs' else None       # per patch, from the channels visible in that patch
             else:
-                ref = torch.stack([idw_predict(x[b], coords[b], valid[b] & ~mp[b].any(1)) if sc[b].any() else x[b] for b in range(B)])
+                ref2 = None
+                ref = torch.stack([idw_predict(x[b], coords[b], valid[b] & ~mp[b].any(1)) if sc[b].any() else x[b] for b in range(B)]) if refs else None
                 hid = sc[..., None].expand_as(x)
-            for p_, r in (('model', rec), ('ref', ref)):
+            for p_, r in [('model', rec)] + ([('ref', ref)] if refs else []) + ([('idw', ref2)] if ref2 is not None else []):
                 pr, px, pe = band_power(r, x, hid, stride, fs)
                 for b_ in names:
                     tot[(kind, p_, 'pred')][b_] += pr[b_]; tot[(kind, p_, 'err')][b_] += pe[b_]
@@ -202,7 +213,9 @@ def bands(model, config, device, max_windows):
     out = {'band_names': np.array(names)}
     for k in BAND_KINDS:
         out[f'band__{k}__true'] = np.array([tru[k][b] for b in names])
-        for p_ in ('model', 'ref'):
+        for p_ in ('model', 'ref', 'idw')[:None if refs else 1]:
+            if p_ == 'idw' and k != 'token_runs':
+                continue
             for q in ('pred', 'err'):
                 out[f'band__{k}__{q}__{p_}'] = np.array([tot[(k, p_, q)][b] for b in names])
     return out
@@ -257,10 +270,19 @@ def snapshot(model, config, device, ds, idx, stride, kinds=SNAP_KINDS, lo=32):
 
 def compute(ctx):
     model = ctx.model.to(ctx.device).eval()
-    res, (ds, idx, stride) = sweeps(model, ctx.config, ctx.device, ctx.args.mask_windows)
+    # the model-free references (zero, idw, ar) depend on the windows and the seeded masks only: cached (panels/shared/ref_cache.py)
+    parts = dict(windows=ctx.args.mask_windows, preprocess=ctx.config['preprocess_params'], data_params=ctx.config['dataset_params']['pretrain'],
+                 split=ctx.config['training_params']['pretrain'].get('train_val_split', 0.9),
+                 data=data_fingerprint([v['dataset_path'] for v in ctx.config['dataset_params']['pretrain'].values()]),
+                 code=code_hash('panels/pretrain/mask_response.py', 'panels/shared/mask_baselines.py', 'panels/pretrain/backbone_eval.py', 'configs/montages.json'))
+    ref = lookup('mask_response_refs', parts, 'npz')
+    res, (ds, idx, stride) = sweeps(model, ctx.config, ctx.device, ctx.args.mask_windows, refs=ref is None)
+    b = bands(model, ctx.config, ctx.device, ctx.args.mask_windows, refs=ref is None)
+    if ref is None:
+        ref = store('mask_response_refs', parts, {k: v for k, v in {**res, **b}.items() if k.split('__')[-1] in ('zero', 'idw', 'ar', 'ref')}, 'npz')
+    res.update(b); res.update(ref)
     ds, idx = eval_windows(ctx.config, 400)                                   # the snapshot scans more windows than the sweeps for a clean one
     res.update(snapshot(model, ctx.config, ctx.device, ds, idx, stride))
-    res.update(bands(model, ctx.config, ctx.device, ctx.args.mask_windows))
     np.savez(ctx.numbers('mask_response.npz'), **res)
     print(f"  mask_response: {int(res['n_windows'])} windows ({int(res['n_dense_windows'])} with 32 or more channels)")
     for kind in STRATS:
