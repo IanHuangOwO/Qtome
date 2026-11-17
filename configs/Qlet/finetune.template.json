@@ -6511,12 +6511,12 @@
           {
             "type": "time_block",
             "prob": 0.1,
-            "max_ratio": 0.4,
+            "max_ratio": 0.2,
             "run_patches": [
               3,
-              8
+              4
             ],
-            "max_blocks": 2
+            "max_blocks": 1
           },
           {
             "type": "random_token",
