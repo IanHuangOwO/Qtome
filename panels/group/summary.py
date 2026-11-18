@@ -1,4 +1,4 @@
-"""summary: one table of every finetune run of every group's backbone under --head (all cells, tail balanced accuracy), paired tests of
+"""summary: -> finetune/summary.md (+ .csv). One table of every finetune run of every group's backbone under --head (all cells, tail balanced accuracy), paired tests of
 each group against --ref -> summary.md, plus summary.csv (per group x cell: mean / sd of tail, last, kappa_tail, kappa_last) and
 summary_subjects.csv (every subject score). --metric kappa_tail etc. for another score, --rank N for the top N rows per column instead.
 
@@ -144,13 +144,13 @@ def compute(ctx):
     ref = f'{ctx.groups[ctx.ref]}:{ctx.head}' if ctx.ref else None
     text = render(table, ctx.args.metric, ref, ctx.args.rank)
     print(text)
-    out = ctx.figure('summary.md')
+    out = ctx.figure('finetune', 'summary.md')
     with open(out, 'w') as f:
         f.write(text + '\n')
     print(f"  -> {out}")
     subj = subject_rows(ctx.groups, ctx.head)
     for name, rows in (('summary.csv', mean_rows(subj)), ('summary_subjects.csv', subj)):
-        print(f"  -> {write_csv(ctx.figure(name), rows)}")
+        print(f"  -> {write_csv(ctx.figure('finetune', name), rows)}")
 
 
 if __name__ == '__main__':

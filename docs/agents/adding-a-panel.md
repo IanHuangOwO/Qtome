@@ -25,7 +25,7 @@ tools/misc/                pipeline utilities run directly (sweep, run_queue, co
 """name: one line saying what it computes and where the files go (this line is shown by `analyze.py list`).
 ...longer description, options..."""
 PRESETS = {'standard', 'quick'}      # which presets run it; empty or absent = on request only
-NEEDS_CHECKPOINT = True              # pretrain only; False when it runs without a backbone (profile)
+NEEDS_CHECKPOINT = True              # pretrain only; False when it runs without a backbone (the ica_def_* panels)
 
 def add_args(flags):                 # optional: this panel's own options
     flags.add('--share', type=float, default=0.1, help='...')
@@ -52,7 +52,7 @@ this rule; they are now `panels/shared/task_filter/`.)
 
 ## Procedure
 
-1. Copy the closest panel in `panels/<stage>/` (a numbers-only one: `atom_usage`; numbers + figure: `mask_response`; many figures: `denoiser_ica`).
+1. Copy the closest panel in `panels/<stage>/` (a numbers-only one: `temporal_ablation`; numbers + figure: `mask_response`; many figures: `denoiser_ica`).
 2. Write `compute` and `draw`; keep drawing functions pure (`plot_x(out_path, arrays...)`: no model, no dataset).
 3. Needs something a sibling panel has? Import it only if that is already in `panels/shared/`; if it sits inside the sibling, move it to
    `panels/shared/<topic>.py` in the same change (that is the second user), and keep the sibling working.

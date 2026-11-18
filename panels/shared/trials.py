@@ -1,4 +1,4 @@
-"""Trial and subject selection shared by the panels that draw real trials (snapshot, atom_distribution)."""
+"""Trial and subject selection shared by the panels that draw real trials (snapshot)."""
 import json
 import os
 import random

@@ -1,5 +1,5 @@
-"""The held-out pretrain windows and the fixed test masks that the backbone checks share (backbone_eval, atom_usage, attention_range,
-long_context): every backbone sees the same windows and the same masks."""
+"""The held-out pretrain windows and the fixed test masks that the backbone checks share (backbone_eval, mask_response, attention_range,
+representation and the other probes of the encoder): every backbone sees the same windows and the same masks."""
 import copy
 import json
 import os
