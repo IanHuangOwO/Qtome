@@ -1,6 +1,6 @@
 """The context every panel receives: the run's config and paths, the lazily built model, the device and the parsed options.
 Numbers go under ctx.numbers_dir, figures under ctx.fig_dir -- in the docs vault, not in output/ (pretrain: numbers in
-output/Qlet/<backbone>/pretrain/analysis, figures in docs/figures/runs/<backbone>/pretrain; group: numbers in --out, figures in
+output/Qlet/<backbone>/pretrain/analysis, figures in backbone_figures(<backbone>)/pretrain (a seed run: docs/figures/runs/<recipe>_analysis/s<k>/pretrain); group: numbers in --out, figures in
 docs/figures/<name of --out>)."""
 import json
 import os
@@ -12,6 +12,17 @@ import torch
 from IO.config import QLET_OUTPUT, resolve_output_dir
 
 FIGURES = 'docs/figures'          # every figure the panels draw; the Obsidian vault embeds them from here
+
+
+def backbone_figures(name):
+    """One backbone's figure folder. A seed run <recipe>_s<k> sits inside its recipe's group folder, docs/figures/runs/<recipe>_analysis/s<k>/
+    (the folder the group panels of the recipe's seeds draw into, 2026-11-18); a name without a seed suffix keeps docs/figures/runs/<name>/."""
+    import re
+    m = re.match(r'^(.+?)[_-](s\d+)$', name)
+    return os.path.join(FIGURES, 'runs', f'{m.group(1)}_analysis', m.group(2)) if m else os.path.join(FIGURES, 'runs', name)
+
+
+assert backbone_figures('qlet_abl_band_tb34_s1') == 'docs/figures/runs/qlet_abl_band_tb34_analysis/s1' and backbone_figures('foo') == 'docs/figures/runs/foo'
 
 
 def deep_merge(base: dict, override: dict) -> dict:
@@ -135,8 +146,8 @@ def make_ctx(stage, args, panel_modules, error):
         config = deep_merge(config, json.load(open(args.config)))
     if checkpoint:
         numbers_dir = resolve_output_dir(config, 'analysis')
-        # numbers in <backbone>/pretrain/analysis, figures in docs/figures/runs/<backbone>/pretrain
-        fig_dir = os.path.join(FIGURES, 'runs', os.path.basename(os.path.dirname(os.path.dirname(numbers_dir))), 'pretrain')
+        # numbers in <backbone>/pretrain/analysis, figures in backbone_figures(<backbone>)/pretrain
+        fig_dir = os.path.join(backbone_figures(os.path.basename(os.path.dirname(os.path.dirname(numbers_dir)))), 'pretrain')
     else:
         numbers_dir = fig_dir = 'output/tools-profile'
     os.makedirs(numbers_dir, exist_ok=True)

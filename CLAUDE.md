@@ -45,7 +45,7 @@ python -m tools.misc.run_queue output/queue/<plan>.plan --max-parallel 2 --threa
 
 # Analysis: one file per analysis under panels/<stage>/ (compute the numbers, then draw the figures from them; failures don't stop the
 # other panels; presets are tagged in each panel's PRESETS). Pretrain = one backbone -> numbers in
-# output/Qlet/<backbone>/pretrain/analysis/, figures in docs/figures/runs/<backbone>/pretrain/ (standard: backbone_eval,
+# output/Qlet/<backbone>/pretrain/analysis/, figures in docs/figures/runs/<recipe>_analysis/s<k>/pretrain/ for a seed run <recipe>_s<k> (else docs/figures/runs/<backbone>/pretrain/; `panels/core/context.py` backbone_figures, since 2026-11-18) (standard: backbone_eval,
 # attention_range, slot_labels, snapshot,
 # training_dashboard, (denoiser_ica is on request: ICA / ICLabel-defined noise on TUAR, TUEV and PhysionetMI windows, needs the three loso impute64 cells (the atom removals read each qlet's class on the recording's own windows; the slot_labels panel is the stability check of those classes)); quick: attention_range; (the atom_templates and atom_duplicates panels, both on the slot priors coef0, were removed 2026-11-14: the prior keeps its random start and is not the slot's wave; slots are compared on their real waves by slot_waves + the group atom_seed_match); on request: the representation panels (layer_probe, raw_probe, fm_probe, artifact_probe, montage_robustness, representation,
 # temporal_ablation), mask_response, band_error, slot_waves, the denoiser_* panels, task_filter_*; (removed 2026-11-17 as outside the analysis story:
@@ -62,7 +62,7 @@ python analyze.py pretrain --run <backbone> [--preset quick] [--panel <name> ...
 # The stage was called `finetune` until 2026-10-27 (that name still works). Standard panels: summary, atom_seed_match (all seed pairs; skipped with one group), and from the numbers the pretrain panels saved under each backbone: mask_response (masked MSE per test mask beside its model-free reference, subplot a, and the table mask_response.md; the group backbone_eval panel was removed 2026-11-14 as a duplicate of subplot a), slot_labels
 # (ICLabel classes per seed and their agreement across seeds), denoiser_ica (noise = the ICA components ICLabel calls artifacts; noise left, brain kept, RRMSE / CC against the brain-only signal; raw and ICLabel are the grounding rows)
 # on request: gradient_correlation, subspace_affinity, pretrain_alignment. The denoiser_ica group panel needs the pretrain panel denoiser_ica run on every backbone first (2026-11-07 restart: the earlier TUAR band / annotation panels, the synthetic-noise panel, noise_classify and asr_cutoff were deleted).
-# Figures that describe one backbone stay in docs/figures/runs/<backbone>/; figures that compare backbones or seeds live in docs/figures/runs/<name>_analysis/ (subfolders denoise/, reconstruction/); the findings figures a report cites that belong to no run (ica_def) are in docs/figures/analysis/; the paper's figures are in docs/paper/figures/. The denoiser_ica and ica_components pretrain panels save numbers only (group panels draw).
+# Figures that describe one backbone are in its seed subfolder of the recipe's group folder (docs/figures/runs/<recipe>_analysis/s<k>/); figures that compare backbones or seeds live in docs/figures/runs/<name>_analysis/ (subfolders denoise/, reconstruction/); the findings figures a report cites that belong to no run (ica_def) are in docs/figures/analysis/; the paper's figures are in docs/paper/figures/. The denoiser_ica and ica_components pretrain panels save numbers only (group panels draw).
 python analyze.py group --group base=<backbone> --group X=<backbone> --ref base [--head frozen_learned] [--panel <name> ...]
 # Cross-task gradient panels (on request, per backbone; EEG-FM-Bench Figs. 3, 4, 8): backbone gradients of each finetune cell's trained head, shared probe cached as gradient_probe_<group>.npz
 python analyze.py group --group base=<backbone> --head <head> --panel gradient_correlation --panel subspace_affinity --panel pretrain_alignment [--cells <cell> ...]
@@ -72,7 +72,7 @@ python -m panels.group.summary 'output/Qlet/<backbone>/finetune/<head>/*' [--ref
 # analyze.py pretrain, run on request (not in a preset). --filter-source 'multi' (multi-task filter: MI + P300 + SSVEP
 # heads) or one dataset (single-task filter); needs loso cells <ds>_impute64_loso_seed1 (impute_missing_channels=true).
 # Numbers: output/Qlet/<backbone>/pretrain/analysis/filter/<source>/ (filter.pt, eval_*) and .../compare/; figures
-# (filter_analysis_*, filter_<ds>_*, compare_*.png): docs/figures/runs/<backbone>/filter/<source>/ and .../compare/
+# (filter_analysis_*, filter_<ds>_*, compare_*.png): <backbone figures>/filter/<source>/ and .../compare/
 python analyze.py pretrain --run <backbone> --panel task_filter_build               # fit and save the filter (again)
 python analyze.py pretrain --run <backbone> --panel task_filter_filter [--share 0.1]   # the filter alone: importance maps, power kept of white input
 python analyze.py pretrain --run <backbone> --panel task_filter_eval [--filter-test mi p300 noise] [--target <ds> ...]
@@ -149,7 +149,7 @@ Key fields (templates show defaults):
   masks runs of 2 patches per channel (a lone patch leaks through the overlap; 2 hide 0.25 s fully; 3 before 2026-10-13); `time_block` one hole of 3-4 patches
   (`max_ratio` 0.2, `run_patches` [3, 4], `max_blocks` 1; templates since 2026-11-17, the user's choice as the more logical mask: one seed,
   short-hole MSE -1.4..0%, long time block +3.2%, other masks 0..-1.8%, probes level, docs/notes/cards/2026-11-16-short-time-blocks.md;
-  before: `max_blocks` 2, 1-2 holes of >= 3 patches splitting a ratio up to 0.4, backbones up to `qlet_abl_band_s1-3`); `subsample` removes channels down to a
+  before: `max_blocks` 2, 1-2 holes of >= 3 patches splitting a ratio up to 0.4, backbones up to `qlet_abl_band_s1-3`, archived 2026-11-18; the current backbones are `qlet_abl_band_tb34_s1-3`); `subsample` removes channels down to a
   `montages.json` sub-montage for part of the dense-cap windows (`prob` 0.1 in the templates since 2026-10-06, the
   user's choice without a test; earlier backbones used 0.2). Draw probabilities of the four masking methods (adopted
   2026-10-13 on 3 flat seeds, docs/notes/cards/2026-10-12-token-runs-plus-time-block.md: token-run MSE -18%, channel masks -2%,
@@ -260,7 +260,7 @@ onto an easy epoch of the mask curriculum; `artifacts/config.json`, `artifacts/h
 fingerprint) and `output/Qlet/<backbone>/finetune/<head>/<cell>/` (`artifacts/group_eval.json`: per-subject `tail` = mean
 of the last 10 epochs' balanced accuracy, `last`, kappa; `finetune/run_<fold>/` = `head.pth`, `history.json` (curves, lr, per-subject bal. acc. and kappa every epoch), `predictions.npz`
 (eval trial indices, labels, last-epoch logits)). Runs store
-logs, numbers and checkpoints only: **every figure lives in the vault, `docs/figures/runs/<backbone>/`** (`pretrain/` = the
+logs, numbers and checkpoints only: **every figure lives in the vault, `docs/figures/runs/<recipe>_analysis/s<k>/` for a seed run (`docs/figures/runs/<backbone>/` otherwise)** (`pretrain/` = the
 pretrain panels, incl. `training_dashboard.png`, `snapshot/`; `filter/` = the task-filter panels; `finetune/<head>/<cell>/<fold>_training_dashboard.png`),
 drawn afterwards from the stored numbers by the analysis panels (`--panel training_dashboard`, `--panel snapshot`);
 training draws nothing. `output/Qlet/<name>_analysis/` (name = what the backbones' names share, e.g. `qlet_small_v4flat_onephase_analysis`) holds the numbers and tables of the multi-backbone analysis (regenerable); its figures are in `docs/figures/runs/<name>_analysis/`,

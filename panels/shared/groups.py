@@ -9,7 +9,7 @@ import textwrap
 import numpy as np
 
 from IO.config import QLET_OUTPUT
-from panels.core.context import FIGURES
+from panels.core.context import backbone_figures
 
 PALETTE = ('#2a78d6', '#eb6834', '#1baf7a', '#9a5fd0', '#eda100', '#888888')
 
@@ -68,8 +68,8 @@ def own_numbers(ctx, group, name):
 
 
 def own_figure(ctx, group, name):
-    """A single backbone's finetune-side figure: docs/figures/runs/<backbone>/finetune/<head>/<name> (next to its training dashboards)."""
-    path = os.path.join(FIGURES, 'runs', ctx.groups[group], 'finetune', ctx.head, name)
+    """A single backbone's finetune-side figure: backbone_figures(<backbone>)/finetune/<head>/<name> (next to its training dashboards)."""
+    path = os.path.join(backbone_figures(ctx.groups[group]), 'finetune', ctx.head, name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     return path
 

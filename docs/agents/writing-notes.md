@@ -6,7 +6,7 @@ tags: [guide]
 
 The vault is `docs/` (Obsidian). Every note is one markdown file in `docs/notes/<kind>/` (`cards`, `reports`, `decisions`, `paper`, `methods` = how each figure folder's numbers are made; the index notes `reports-index`, `references-overview` and `analysis-overview` sit in `docs/notes/` itself), with frontmatter and `[[wikilinks]]`. Links use the file name only, so a note can move between folders.
 Tables, scripts and raw numbers a note cites go in `docs/files/<note name>/`. Figures drawn by the panels land in `docs/figures/`
-(`runs/<backbone>/` for one backbone's panels, the rest at `docs/figures/<backbone-group>/`); embed them with a relative link, `![](../figures/...)`.
+(`runs/<recipe>_analysis/s<k>/` for one seed run's panels, the rest at `docs/figures/<backbone-group>/`); embed them with a relative link, `![](../figures/...)`.
 `docs/` is mostly git-ignored (see `.gitignore`); only `agents/` stays tracked.
 
 ## Frontmatter
@@ -39,7 +39,7 @@ file as a plain path. Outside `docs/` (code comments, CLAUDE.md) write the path,
 ## Figures that were deleted
 
 `docs/figures/` is regenerable and not backed up. Removed on 2026-10-29 to save about 230 MB: the per-epoch reconstruction snapshots
-(`figures/runs/<backbone>/pretrain/recon/`, redraw with `python analyze.py pretrain --run <backbone> --panel snapshot`) and the per-fold finetune
+(`figures/runs/<recipe>_analysis/s<k>/pretrain/recon/`, redraw with `python analyze.py pretrain --run <backbone> --panel snapshot`) and the per-fold finetune
 training dashboards (`*fold*_training_dashboard.png`, redraw with `--panel training_dashboard` on the finetune stage). A report that needs a figure
 to outlive its run copies it into `docs/files/<report>/`.
 
