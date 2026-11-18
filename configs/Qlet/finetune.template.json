@@ -6586,19 +6586,19 @@
         "spatial_embedding": true
       },
       "finetune": {
-        "_comment": "Modular head (head/feature_head FeatureHead): each features entry is {type, its own keys} and gets its own spatial filter. Types: atom_power (log power, time_pool flat|learned|window|none, time_rank, window), signed_a (signed phase-locked: atom_rank, time_rank), latent_signed (signed_ab on the encoder output z), raw_band / raw_signal (raw-input baseline). Default: the all-atom head, atom_power (induced band power, MI) + signed_ab (signed atom gains, phase-locked / P300); the stronger head swaps signed_ab for latent_signed (signed z, latent_proj pca). Any entry may set its own spatial_k (default below).",
+        "_comment": "Modular head (head/feature_head FeatureHead): each features entry is {type, its own keys} and gets its own spatial filter. Types: atom_power (log power, time_pool flat|learned|window|none, time_rank, window), signed_a (signed phase-locked: atom_rank, time_rank; few-shot), signed_window (signed, built like atom_power: one time window per qlet; the loso head since 2026-11-17), latent_signed (signed_ab on the encoder output z), raw_band / raw_signal (raw-input baseline). Default: the all-atom head, atom_power (induced band power, MI) + signed_ab (signed atom gains, phase-locked / P300); the stronger head swaps signed_ab for latent_signed (signed z, latent_proj pca). Any entry may set its own spatial_k (default below).",
         "spatial_k": 8,
         "dropout": 0.3,
         "features": [
           {
             "type": "atom_power",
             "time_pool": "learned",
-            "time_rank": 2
+            "time_rank": 8
           },
           {
-            "type": "signed_a",
-            "atom_rank": 4,
-            "time_rank": 2
+            "type": "signed_window",
+            "time_pool": "learned",
+            "time_rank": 8
           }
         ]
       }

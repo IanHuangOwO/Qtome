@@ -60,6 +60,17 @@ def _selfcheck_head_modules():
     ref = torch.stack([x[..., s] @ W[s].T for s in range(S)], -1)
     assert torch.allclose(ph.spatials['atom_power'](x), ref, atol=1e-5)
 
+    sw = resolve_head_config(dict(features=[{'type': 'atom_power'}, {'type': 'signed_window'}], spatial_k=3, time_pool='learned',
+                                  time_rank=2, dropout=0.0), num_patches=8, num_channels=6, num_classes=3, num_atoms=S,
+                             sample_freq=200.0, patch_len=50, patch_stride=50)
+    sh = FeatureHead(sw)
+    assert sh({'atom': x}).shape == (2, 3) and _entry_dim(sw, 'signed_window') == _entry_dim(sw, 'atom_power') == 3 * S
+    pw, sg = sh.entries['atom_power'], sh.entries['signed_window']   # signed_window = atom_power without the square and the log
+    sg.time.load_state_dict(pw.time.state_dict())
+    xm = spatial_mix(sh.spatials['atom_power'], x, 2)
+    assert torch.allclose(sg(xm), pw.time(xm).flatten(1), atol=1e-6)
+    assert torch.allclose(torch.log(pw.time(xm.pow(2)) + 1e-12).flatten(1), pw(xm), atol=1e-6)
+
     print('head_modules self-check OK')
 
 

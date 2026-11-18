@@ -50,6 +50,16 @@ class AtomPowerEntry(_Entry):
         return torch.log(self.time(a.pow(2)) + 1e-12).flatten(1)
 
 
+class SignedWindowEntry(AtomPowerEntry):
+    """signed_window: the signed branch built like atom_power (2026-11-17, the user: mirror the power branch's choices): spatially
+    mixed a kept signed -> one learned softmax time window per qlet (time_pool / time_rank as atom_power) -> no square, no log.
+    No qlet mix (signed_a's atom_rank): one value per virtual channel and qlet, so the qlet x time map is the window itself. A
+    softmax window is a positive average: it reads one span's amplitude and polarity, not a difference between two times."""
+    def forward(self, a):
+        a = _window(self.e, a)
+        return self.time(a).flatten(1)
+
+
 class AtomPowerSmoothEntry(AtomPowerEntry):
     """atom_power with smoothing: a^2 swings between 0 and the full amplitude as the phase moves through
     a patch, so before the log it is (1) mixed across qlets by a learned non-negative matrix (columns sum to 1, init near
@@ -184,7 +194,7 @@ class LatentSignedEntry(_Entry):
         return torch.einsum('rn,bnkm->bkmr', self.q, self.proj(z)).flatten(1)
 
 
-ENTRY_TYPES = {'atom_power': AtomPowerEntry, 'atom_power_smooth': AtomPowerSmoothEntry, 'signed_a': SignedAEntry, 'latent_signed': LatentSignedEntry,
+ENTRY_TYPES = {'atom_power': AtomPowerEntry, 'atom_power_smooth': AtomPowerSmoothEntry, 'signed_a': SignedAEntry, 'signed_window': SignedWindowEntry, 'latent_signed': LatentSignedEntry,
                'raw_band': RawBandEntry, 'raw_signal': RawSignalEntry}
 
 

@@ -1,5 +1,5 @@
 """atom_maps: where a head with a atom_power entry reads from, per cell and group (a latent_signed entry of the same head, if any, is drawn
-on top: virtual channel x time and spatial filters, as probe_maps; a signed_a entry is drawn on top in qlet space instead -- qlet x
+on top: virtual channel x time and spatial filters, as probe_maps; a signed_a or signed_window entry is drawn on top in qlet space instead -- qlet x
 time, gain-scaled, scalp maps of its top qlets): each qlet's learned time weights (Qlets ranked by decision importance, labelled
 with their template's peak frequency) and, for the most important qlets, which electrodes' power the decision uses, over every fold and
 finetune seed of the cell -> atom_maps_<cell>_<group>.png. Run it with --head <a label whose head has atom_power>, e.g. combined or
@@ -70,7 +70,7 @@ def plot_atom_maps(out_path, tw, imp, chan, t_axis, atom_labels, xy, channel_nam
     template peak and importance share) and the channel map of the `top` most important qlets on the scalp.
     The same head's signed half, if any, on top on the same time axis:
     z_maps (importance [K, N], spatial [K, C]) of a latent_signed entry -- virtual channel x time and spatial filters
-    (z has no qlet axis); signed_maps (importance [S, N], per-atom importance [S], channel map [S, C]) of a signed_a
+    (z has no qlet axis); signed_maps (importance [S, N], per-atom importance [S], channel map [S, C]) of a signed_a or signed_window
     entry -- drawn in qlet space like the power half, so the two halves read side by side."""
     tw, imp, chan, t_axis, xy = (np.asarray(v) for v in (tw, imp, chan, t_axis, xy))
     ncol = 4
@@ -79,7 +79,7 @@ def plot_atom_maps(out_path, tw, imp, chan, t_axis, atom_labels, xy, channel_nam
         gs = fig.add_gridspec(4, 2 + ncol, width_ratios=[2.2] + [1] * ncol + [0.08])
         stw, simp, schan = (np.asarray(v) for v in signed_maps)
         _atom_block(fig, gs, 0, stw, simp, schan, t_axis, atom_labels, xy, channel_names, event_s,
-                     'signed atom half (signed_a): decision weight per atom x time (gain-scaled), ranked',
+                     'signed half (signed_a: decision weight per qlet x time, gain-scaled; signed_window: time window per qlet), ranked',
                      'importance share', top, ncol)
         _atom_block(fig, gs, 2, tw, imp, chan, t_axis, atom_labels, xy, channel_names, event_s,
                      'atom power half (atom_power): time weight per atom, ranked by importance', 'time weight',
@@ -157,6 +157,9 @@ def compute(ctx):
                 subs = list(json.load(open(cfg['dataset_params']['finetune'][ds]['dataset_path'] + '/metadata.json'))['data_structure'])
                 amp = CachedAtomDataset(get_atom_cache(cfg, ds, subs), subs).amp
                 s_tw, s_imp, s_chan, _ = summarise_signed_atoms(heads, amp)
+                arrays.update(s_tw=s_tw.numpy(), s_imp=s_imp.numpy(), s_chan=s_chan.numpy())
+            elif any(f['type'] == 'signed_window' for f in torch.load(heads[0], map_location='cpu', weights_only=False)['head_config']['features']):
+                s_tw, s_imp, s_chan, _ = summarise_atoms(heads, 'signed_window')   # built like atom_power: its own time window per qlet
                 arrays.update(s_tw=s_tw.numpy(), s_imp=s_imp.numpy(), s_chan=s_chan.numpy())
             t, note = time_axis(cfg, tw.shape[1], override)
             h0 = torch.load(heads[0], map_location='cpu', weights_only=False)
