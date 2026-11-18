@@ -7,7 +7,7 @@ interpolation for tokens and time holes, AR(32) for time holes):
   visible masked MSE against the number of visible electrodes (3 .. 22 kept at random positions, the rest hidden) on windows with 32 or more real channels.
   hole    masked MSE on the samples no visible patch covers, against the length of one time hole (2 .. 10 patches).
 Bands: per frequency band, the power of the error and of the reconstruction against the truth on the hidden samples, for the model and its reference (inverse-distance for the
-channel masks, AR(32) for token runs and time blocks), on the five standard test masks.
+channel masks, AR(32) for time blocks, AR(32) and per-patch inverse-distance for token runs), on the six standard test masks.
 Snapshot: one real window under each of the four strategies, the hidden samples as the truth (grey) and the reconstruction (red).
 Scores are the plain patch MSE on the masked tokens (the same score as backbone_eval); the hole sweep scores the hidden samples only."""
 import os
@@ -172,7 +172,7 @@ def band_power(rec, x, w, stride, fs):
 
 
 def bands(model, config, device, max_windows, refs=True):
-    """Per frequency band, the model and its model-free reference on the five standard test masks: power of the error, of the reconstruction and of the truth
+    """Per frequency band, the model and its model-free reference on the six standard test masks: power of the error, of the reconstruction and of the truth
     (summed over the windows) on the hidden samples. Time-type masks keep the visible samples as they are for both, and weight only the samples no visible patch covers."""
     stride = config['preprocess_params'].get('patch_stride', config['preprocess_params']['patch_length']); fs = float(config['preprocess_params']['sample_freq'])
     ds, idx = eval_windows(config, max_windows); bd = ds.base_dataset; norm = bd._normalize_label
@@ -233,7 +233,7 @@ def _clean(x, valid, stride):
 
 @torch.no_grad()
 def snapshot(model, config, device, ds, idx, stride, kinds=SNAP_KINDS, lo=32):
-    """One clean window with `lo` to 40 real channels (32 or more so that the motor-3 cap exists), the fixed test masks of backbone_eval; 8 channels each (hidden ones first for channel masks).
+    """One clean window with `lo` to 64 real channels (32 or more so that the motor-3 cap exists), the fixed test masks of backbone_eval; 8 channels each (hidden ones first for channel masks).
     Falls back to the four strategies on a 19 to 40 channel window when no window has the cap."""
     bd = ds.base_dataset; out = {}
     norm = bd._normalize_label; n2i = {norm(n): i for i, n in enumerate(bd.channel_names)}

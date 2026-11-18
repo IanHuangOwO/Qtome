@@ -118,6 +118,9 @@ def extract_atom_gallery(model, x: torch.Tensor, coords: torch.Tensor,
             None, waveforms)
 
 
+SOURCE_BANDS = (('delta', 0.5, 4), ('theta', 4, 8), ('alpha', 8, 13), ('beta', 13, 30), ('gamma', 30, 45), ('line', 47, 53), ('high', 53, 90))
+
+
 @torch.no_grad()
 def extract_source_info(model, x, coords, time_idx=None, valid_channels=None, fs=None, freq_resolution=None):
     """Source bank only, one trial (B=1): the numbers the gallery adds to each slot (docs/notes/cards/2026-11-01-m100-anatomy.md): freqs [F], spec [S, F] strength-weighted mean over patches of the power spectrum of the slot's own wave (src_spec_lo / _hi: 10th / 90th percentile across patches), removal [S, nb] the increase of the reconstruction error power in each band when the slot's contribution is removed (2<e, c> + |c|^2 summed over the trial,
