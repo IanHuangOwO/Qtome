@@ -55,7 +55,7 @@ def build(tf, ds, thr):
         sig.update({k: np.concatenate(v) for k, v in parts.items()})
         sig['ASR 5'] = asr_clean(x32, x32, dst_c, 5).astype(np.float64) * 1e5
         if registry.EXTRA:
-            env = types.SimpleNamespace(chans=dst_c, x32=x32, enc=enc, sel=sel, dec=dec, keep=keep, sig=sig)
+            env = types.SimpleNamespace(chans=dst_c, x32=x32, enc=enc, sel=sel, dec=dec, keep=keep, sig=sig, encode=encode, top=top, model=tf.backbone.model, bb=tf.bb)
             for name, fn in registry.EXTRA.items():                                           # the methods added in panels/shared/methods.py
                 sig[name] = np.asarray(fn(x, env), dtype=np.float64)
         return sig

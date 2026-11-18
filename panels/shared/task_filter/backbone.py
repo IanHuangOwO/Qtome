@@ -55,16 +55,24 @@ def imputed_encoder(bb, ds, model, coords64):
     assert idx.tolist() == [slot[n] for n in names(ds)[1] if n in CHANNELS] and torch.allclose(coords[idx], coords64[idx], atol=1e-5)
     ext, ext64 = AtomExtractor(model, idx.tolist()).eval(), AtomExtractor(model, list(range(64))).eval()
 
-    def encode(w, impute, want_z=False):                                   # want_z: also the encoder output z [B, N, C or 64, D] the qlets read
+    def encode(w, impute, want_z=False, mask=None):                         # want_z: also the encoder output z [B, N, C or 64, D] the qlets read; mask [B, 64, N] bool: tokens fed as the mask token
         w = torch.from_numpy(w).float(); mu, s_ = w.mean((1, 2), keepdim=True), w.std((1, 2), keepdim=True)
         x = torch.zeros(len(w), len(valid), w.shape[-1]); x[:, idx] = (w - mu) / s_; out = []
         with torch.no_grad():
             for i in range(0, len(w), 64):
                 xp, _ = slice_patches(x[i:i + 64], pp['patch_length'], pp['patch_stride']); b, P = xp.shape[0], xp.shape[2]
-                out.append((ext64 if impute else ext)(xp, coords64[None].expand(b, -1, -1), torch.arange(P)[None].expand(b, P), valid[None].expand(b, -1), impute_missing=impute, return_z=want_z, return_waves=not want_z))
+                out.append((ext64 if impute else ext)(xp, coords64[None].expand(b, -1, -1), torch.arange(P)[None].expand(b, P), valid[None].expand(b, -1), impute_missing=impute, return_z=want_z, return_waves=not want_z,
+                                                      extra_mask=None if mask is None else torch.as_tensor(mask[i:i + 64])))
         if want_z:
             raise NotImplementedError('the source bank panels decode with per-patch waves: want_z is not supported')
         g = (torch.cat([o[0] for o in out]) * s_[:, :, :, None]).as_subclass(Gains)        # amp [B, N, C, S], s_ [B, 1, 1]
         g.waves = torch.cat([o[1] for o in out])
         return g
+
+    def inputs(w):                                                         # the model input encode builds (real channels only): x [B, 64, N, L], coords [B, 64, 3], valid [B, 64]
+        w = torch.from_numpy(w).float(); x = torch.zeros(len(w), len(valid), w.shape[-1])
+        x[:, idx] = (w - w.mean((1, 2), keepdim=True)) / w.std((1, 2), keepdim=True)
+        xp, _ = slice_patches(x, pp['patch_length'], pp['patch_stride'])
+        return xp, coords64[None].expand(len(w), -1, -1), valid[None].expand(len(w), -1)
+    encode.inputs = inputs
     return encode
