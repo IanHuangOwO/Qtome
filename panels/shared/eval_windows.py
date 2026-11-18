@@ -75,6 +75,13 @@ def make_mask(kind, valid_tok, coords, window_id, names_idx, named=None):
             return None, None
         m = valid_tok & ~bci[:, None]
         return m, m
+    elif kind == 'p300_8_to_64':                     # the 8 P300 channels visible (spread over the head), every other real channel hidden (between motor-3 and BCI-22)
+        real = valid_tok.any(1) & (named if named is not None else True)
+        p3 = torch.zeros(C, dtype=torch.bool); p3[names_idx['p300-8']] = True
+        if int(real.sum()) < 32 or not int((p3 & real).sum()) == 8:
+            return None, None
+        m = valid_tok & ~p3[:, None]
+        return m, m
     elif kind == 'motor3_to_bci22':
         real = valid_tok.any(1) & (named if named is not None else True)
         motor = torch.zeros(C, dtype=torch.bool); motor[names_idx['motor-3']] = True

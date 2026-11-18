@@ -8,7 +8,7 @@ interpolation for tokens and time holes, AR(32) for time holes):
   hole    masked MSE on the samples no visible patch covers, against the length of one time hole (2 .. 10 patches).
 Bands: per frequency band, the power of the error and of the reconstruction against the truth on the hidden samples, for the model and its reference (inverse-distance for the
 channel masks, AR(32) for time blocks, AR(32) and per-patch inverse-distance for token runs), on the six standard test masks.
-Snapshot: one real window under each of the four strategies, the hidden samples as the truth (grey) and the reconstruction (red).
+Snapshot: one real window under nine test masks (three strategies; time holes big to small; cap filling hard to easy, SNAP_ROWS), the hidden samples as the truth (grey) and the reconstruction (red).
 Scores are the plain patch MSE on the masked tokens (the same score as backbone_eval); the hole sweep scores the hidden samples only."""
 import os
 
@@ -34,6 +34,7 @@ HOLES = (2, 3, 4, 6, 8, 10)
 
 def add_args(flags):
     flags.add('--mask-windows', type=int, default=128, help='held-out windows for the mask_response sweeps')
+    flags.add('--snapshot-only', action='store_true', default=False, help='mask_response: redo only the snapshot window in the saved numbers (the sweeps stay)')
 
 
 def _seed(wid, tag):
@@ -221,7 +222,11 @@ def bands(model, config, device, max_windows, refs=True):
     return out
 
 
-SNAP_KINDS = STRATS + ('motor3_to_bci22', 'bci22_to_64')   # the hardest and the easiest named cap filling
+SNAP_ROWS = (('token_runs', 'random_channel', 'channel_cluster'),
+             ('time_block', 'time_block_short', 'time_block_2'),                   # time holes, big to small
+             ('motor3_to_bci22', 'p300_8_to_64', 'bci22_to_64'))                     # cap filling, hard to easy (3, 8, 22 channels visible)
+SNAP_KINDS = sum(SNAP_ROWS, ())
+CAP_KINDS = ('motor3_to_bci22', 'p300_8_to_64', 'bci22_to_64')
 
 
 def _clean(x, valid, stride):
@@ -233,11 +238,12 @@ def _clean(x, valid, stride):
 
 @torch.no_grad()
 def snapshot(model, config, device, ds, idx, stride, kinds=SNAP_KINDS, lo=32):
-    """One clean window with `lo` to 64 real channels (32 or more so that the motor-3 cap exists), the fixed test masks of backbone_eval; 8 channels each (hidden ones first for channel masks).
+    """One clean window with `lo` to 64 real channels (32 or more so that the motor-3 and P300-8 caps exist), the fixed test masks of backbone_eval in SNAP_ROWS
+    (strategies; time holes big to small; cap filling hard to easy); 8 channels each (hidden ones first for channel masks).
     Falls back to the four strategies on a 19 to 40 channel window when no window has the cap."""
     bd = ds.base_dataset; out = {}
     norm = bd._normalize_label; n2i = {norm(n): i for i, n in enumerate(bd.channel_names)}
-    names_idx = {m: [n2i[norm(n)] for n in load_montage_channels(m) if norm(n) in n2i] for m in ('motor-3', 'bci-22')}
+    names_idx = {m: [n2i[norm(n)] for n in load_montage_channels(m) if norm(n) in n2i] for m in ('motor-3', 'bci-22', 'p300-8')}
     for wids, x, coords, t, valid in batches(ds, idx, bs=1):
         B, C, N, L = x.shape
         if not lo <= int(valid[0].sum()) <= (64 if lo >= 32 else 40):
@@ -253,8 +259,8 @@ def snapshot(model, config, device, ds, idx, stride, kinds=SNAP_KINDS, lo=32):
             rec = run_model(model, device, x, coords, t, bool_masked_pos=m[None], valid_channels=valid).recon.float()[0]
             real = valid[0].nonzero().flatten().tolist(); hidden_ch = m.any(1).nonzero().flatten().tolist()
             order = sorted(real, key=lambda c: -float(std[c]))
-            if kind in ('random_channel', 'channel_cluster', 'motor3_to_bci22', 'bci22_to_64'):    # hidden channels first, then visible ones
-                pick = sorted(hidden_ch, key=lambda c: -float(std[c]))[:5 if kind in ('motor3_to_bci22', 'bci22_to_64') else 4]
+            if kind in ('random_channel', 'channel_cluster') + CAP_KINDS:                         # hidden channels first, then visible ones
+                pick = sorted(hidden_ch, key=lambda c: -float(std[c]))[:5 if kind in CAP_KINDS else 4]
                 pick += [c for c in order if c not in hidden_ch][:8 - len(pick)]
             else:
                 pick = order[:8]
@@ -270,6 +276,12 @@ def snapshot(model, config, device, ds, idx, stride, kinds=SNAP_KINDS, lo=32):
 
 def compute(ctx):
     model = ctx.model.to(ctx.device).eval()
+    if ctx.args.snapshot_only:
+        z = dict(np.load(ctx.numbers('mask_response.npz')))
+        z = {k: v for k, v in z.items() if not k.startswith('snap__')}
+        stride = int(z['stride']); ds, idx = eval_windows(ctx.config, 400)
+        z.update(snapshot(model, ctx.config, ctx.device, ds, idx, stride)); np.savez(ctx.numbers('mask_response.npz'), **z)
+        print('  mask_response: snapshot redone, sweeps kept'); return
     # the model-free references (zero, idw, ar) depend on the windows and the seeded masks only: cached (panels/shared/ref_cache.py)
     parts = dict(windows=ctx.args.mask_windows, preprocess=ctx.config['preprocess_params'], data_params=ctx.config['dataset_params']['pretrain'],
                  split=ctx.config['training_params']['pretrain'].get('train_val_split', 0.9),
@@ -297,11 +309,15 @@ def draw(ctx):
     if 'snap__window' not in z.files:
         print('  no snapshot window with 19 to 40 channels and all four masks'); return
     kinds = [k for k in SNAP_KINDS if f'snap__{k}__truth' in z.files]
-    fig, axes = plt.subplots(2, 3, figsize=(15, 7))
-    for a in axes.flat[len(kinds):]:
-        a.axis('off')
-    titles = {'token_runs': 'token runs (50% of tokens, runs of 3 patches)', 'random_channel': 'random channels (30%)', 'channel_cluster': 'channel cluster (30%)', 'time_block': 'time block (30% of time)', 'motor3_to_bci22': 'cap filling, hardest: motor-3 visible, the rest hidden', 'bci22_to_64': 'cap filling, easiest: BCI-22 visible, the rest hidden'}
-    for ax, kind in zip(axes.flat, kinds):
+    fig, axes = plt.subplots(len(SNAP_ROWS), 3, figsize=(15, 3.5 * len(SNAP_ROWS)))
+    titles = {'token_runs': 'token runs (50% of tokens, runs of 3 patches)', 'random_channel': 'random channels (30%)', 'channel_cluster': 'channel cluster (30%)',
+              'time_block': 'time holes, big: 30% of time (holes of 3-8 patches)', 'time_block_short': 'time hole, medium: 4 patches (0.75 s fully hidden)',
+              'time_block_2': 'time hole, small: 2 patches (0.25 s fully hidden)',
+              'motor3_to_bci22': 'cap filling, hard: motor-3 visible, the rest of BCI-22 hidden', 'p300_8_to_64': 'cap filling, medium: P300-8 visible, the rest hidden',
+              'bci22_to_64': 'cap filling, easy: BCI-22 visible, the rest hidden'}
+    for ax, kind in zip(axes.flat, SNAP_KINDS):
+        if kind not in kinds:
+            ax.axis('off'); continue
         tr, rc, hd = z[f'snap__{kind}__truth'], z[f'snap__{kind}__recon'], z[f'snap__{kind}__hidden']
         t = np.arange(tr.shape[1]) / 200.0
         for r in range(len(tr)):
@@ -311,7 +327,11 @@ def draw(ctx):
             ax.plot(t, np.where(hd[r], np.nan, y0 + sc(tr[r])), color='k', lw=0.5)
             ax.plot(t, np.where(hd[r], y0 + sc(tr[r]), np.nan), color='0.45', lw=0.6)
             ax.plot(t, np.where(hd[r], y0 + sc(rc[r]), np.nan), color='#c0392b', lw=0.8)
-        ax.set_yticks([]); ax.set_xlabel('s'); ax.set_xlim(0, t[-1]); ax.set_title(titles[kind], fontsize=9)
+        lo_, hi_ = 0.0, t[-1]
+        if kind in SNAP_ROWS[1]:                                    # time holes: zoom on the hidden span plus 0.5 s of context each side
+            h = np.flatnonzero(hd.any(0))
+            lo_, hi_ = max(0.0, t[h[0]] - 0.5), min(t[-1], t[h[-1]] + 0.5)
+        ax.set_yticks([]); ax.set_xlabel('s'); ax.set_xlim(lo_, hi_); ax.set_title(titles[kind], fontsize=9)
     axes[0, 0].plot([], [], color='k', lw=0.8, label='visible'); axes[0, 0].plot([], [], color='0.45', lw=0.8, label='hidden: truth')
     axes[0, 0].plot([], [], color='#c0392b', lw=0.8, label='hidden: reconstruction'); axes[0, 0].legend(fontsize=7, loc='upper right', ncol=3)
     fig.tight_layout(); out = ctx.figure('mask_snapshot.png'); fig.savefig(out, dpi=140); plt.close(fig); print(f'  -> {out}')
