@@ -22,7 +22,7 @@ def backbone_figures(name):
     return os.path.join(FIGURES, 'runs', f'{m.group(1)}_analysis', m.group(2)) if m else os.path.join(FIGURES, 'runs', name)
 
 
-assert backbone_figures('qlet_abl_band_tb34_s1') == 'docs/figures/runs/qlet_abl_band_tb34_analysis/s1' and backbone_figures('foo') == 'docs/figures/runs/foo'
+assert backbone_figures('qlet_abl_band_s1') == 'docs/figures/runs/qlet_abl_band_analysis/s1' and backbone_figures('foo') == 'docs/figures/runs/foo'
 
 
 def deep_merge(base: dict, override: dict) -> dict:

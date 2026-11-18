@@ -149,7 +149,7 @@ Key fields (templates show defaults):
   masks runs of 2 patches per channel (a lone patch leaks through the overlap; 2 hide 0.25 s fully; 3 before 2026-10-13); `time_block` one hole of 3-4 patches
   (`max_ratio` 0.2, `run_patches` [3, 4], `max_blocks` 1; templates since 2026-11-17, the user's choice as the more logical mask: one seed,
   short-hole MSE -1.4..0%, long time block +3.2%, other masks 0..-1.8%, probes level, docs/notes/cards/2026-11-16-short-time-blocks.md;
-  before: `max_blocks` 2, 1-2 holes of >= 3 patches splitting a ratio up to 0.4, backbones up to `qlet_abl_band_s1-3`, archived 2026-11-18; the current backbones are `qlet_abl_band_tb34_s1-3`); `subsample` removes channels down to a
+  before: `max_blocks` 2, 1-2 holes of >= 3 patches splitting a ratio up to 0.4, backbones up to `qlet_abl_band_original_s1-3`, archived 2026-11-18; the current backbones are `qlet_abl_band_s1-3`); `subsample` removes channels down to a
   `montages.json` sub-montage for part of the dense-cap windows (`prob` 0.1 in the templates since 2026-10-06, the
   user's choice without a test; earlier backbones used 0.2). Draw probabilities of the four masking methods (adopted
   2026-10-13 on 3 flat seeds, docs/notes/cards/2026-10-12-token-runs-plus-time-block.md: token-run MSE -18%, channel masks -2%,
