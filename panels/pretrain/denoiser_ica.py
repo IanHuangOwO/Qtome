@@ -66,9 +66,9 @@ def compute(ctx):
             s = D.sample(ds, f, idx, ctx.args.nr_windows)
             if s is None:
                 continue
-            x, _ = s; x = x / x.std((1, 2), keepdims=True); name = os.path.basename(f).split('_')[0]      # each window to unit spread before anything (equal weight; the backbone sees it z-scored anyway)
+            x, _ = s; ws = x.std((1, 2)); x = x / ws[:, None, None]; name = os.path.basename(f).split('_')[0]      # each window to unit spread before anything (equal weight; the backbone sees it z-scored anyway)
             try:
-                keep = {}; sig = apply(x, keep); proba = D.soft_proba(x, chans, keep, ds); sc = 1.0
+                keep = {}; sig = apply(x, keep, scale=ws); proba = D.soft_proba(x, chans, keep, ds); sc = 1.0      # scale: the registered methods see one recording scale
                 pA = D.win_power(x / sc, chans, keep); total = pA.sum()
                 ma, mb = D.artifact_mask(keep), np.array([c == 'brain' for c in keep['classes']]); ha0 = pA[ma].sum(0)
                 rank = np.argsort(np.argsort(D.soft_scores(pA, proba)[2])); bin_of = np.minimum(rank * NB // len(rank), NB - 1)      # windows ranked by the soft artifact share (no cut-off)

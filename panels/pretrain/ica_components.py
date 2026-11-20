@@ -142,7 +142,7 @@ def draw_plain(ctx):
     fig.tight_layout(rect=(0, 0.06, 1, 0.96)); out = _out(ds, 'png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
 
 
-METHODS = ('ICLabel', 'backbone64', 'atoms -artifacts', 'atoms -artifacts keep eye', 'ASR 5')   # "after" bars of the methods mode (the first is the plain mode's 'after')
+METHODS = ('ICLabel', 'ASR 5', 'refill surprise', 'blink removal +pole', 'blink map')   # backbone64 / atom removals until 2026-11-20   # "after" bars of the methods mode (the first is the plain mode's 'after')
 
 
 def compute_methods(ctx):
@@ -163,9 +163,9 @@ def compute_methods(ctx):
             m = np.ones(len(y), bool) if lab == 'all' else y == LABELS[ds][lab]
             if m.sum() < (30 if lab == 'all' else ctx.args.ilc_min_windows) or len(res[lab]) >= ctx.args.ilc_recs:
                 continue
-            x = X[rng.permutation(np.flatnonzero(m))[:NW]]; x = x / x.std((1, 2), keepdims=True)
+            x = X[rng.permutation(np.flatnonzero(m))[:NW]]; ws = x.std((1, 2)); x = x / ws[:, None, None]
             try:
-                keep = {}; sig = apply(x, keep); row = _stats(x, keep, chans)
+                keep = {}; sig = apply(x, keep, scale=ws); row = _stats(x, keep, chans)                # scale: the registered methods see one recording scale
                 for mt in METHODS:
                     k = {}; iclabel_clean(sig[mt].astype(np.float32) * 1e-5, chans, thr, k, len(chans) - 1, cache); st = _stats(sig[mt], k, chans)
                     st[2 + K:] = [v * _rel_power(sig[mt], x) for v in st[2 + K:]]                  # class power shares of the output's own power x (output power / before power): the bar shrinks with the power a method removes

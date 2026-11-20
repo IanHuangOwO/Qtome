@@ -93,9 +93,9 @@ def draw(ctx):
                 L.append(f'| {m} | ' + ' | '.join(f'{mean_se(list(d[:, k]))[0]:+.3f} ({mean_se(list(d[:, k]))[1]:.3f})' for k in range(len(groups))) + ' |')
                 a3.bar(np.arange(len(groups)) + (j - len(shown) / 2 + .5) * w, [np.nanmean(d[:, k]) for k in range(len(groups))], w, color=COLORS.get(m, '#888888'), label=m,
                        yerr=[np.nanstd(d[:, k]) / np.sqrt(len(d)) for k in range(len(groups))], error_kw=dict(lw=.7))
-            ref = np.nanmean(sco[:, methods.index('backbone64'), :] - sco[:, 0, :], 0)                  # reference of the qlet methods only: what the reconstruction alone does (ICLabel and ASR run on the raw windows: their reference is raw = 0 and random-removed)
+            ref = np.nanmean(sco[:, methods.index('backbone64'), :] - sco[:, 0, :], 0) if 'backbone64' in methods else None                  # reference of the qlet methods only: what the reconstruction alone does (ICLabel and ASR run on the raw windows: their reference is raw = 0 and random-removed)
             for j, m in enumerate(shown):
-                if m.startswith('atoms'):
+                if m.startswith('atoms') and ref is not None:
                     for k in range(len(groups)):
                         x = k + (j - len(shown) / 2 + .5) * w; a3.hlines(ref[k], x - w / 2, x + w / 2, color='k', lw=1.6, ls='--', label='backbone64 level (the reference of the qlet bars)' if (row, k, m) == (0, 0, 'atoms -artifacts') else None, zorder=5)
             a3.set_xticks(range(len(groups))); a3.set_xticklabels(tick); a3.axhline(0, color='k', lw=.5); spare(a3, groups)

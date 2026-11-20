@@ -2,7 +2,9 @@
 (--inj-dataset) get one artificial noise added (panels/shared/synth.py: eye blink + step, muscle burst, electrode pop, 60 Hz line) at --inj-levels dB over the window's own clean value of the quantity that noise is scored on.
 Both the clean windows x and the noise n are known, so every method's output c (panels/shared/denoise_methods.py, applied to x + n) is regressed on them, c ~ s*x + a*n over the recording: s = signal kept (1 = all),
 a = noise left (1 = untouched, 0 = gone). Raw reads s = a = 1. SNR change = 20 log10(s / a) (0 = no change, > 0 cleaner); rrmse = ||c - x|| / ||x|| (raw = the noise's own size). Saved per kind and level, [recordings, methods]:
-<kind>__<db>__{signal,left,rrmse}. Caveat: injected noise is simpler than recorded noise (known shape, one source), so a method can do better here than on real recordings."""
+<kind>__<db>__{signal,left,rrmse}; eye also {blink_left,step_left} (c ~ s*x + a_b*blink + a_s*step: the two parts scored apart, since the step carries most of the eye's
+energy). Since 2026-11-20 the eye event (blink + step) is in --inj-eye-share of the windows only (a separate draw, so the other kinds are unchanged): with an event in every window
+the recording-relative gates calibrate on blinks. Caveat: injected noise is simpler than recorded noise (known shape, one source), so a method can do better here than on real recordings."""
 import os
 
 import numpy as np
@@ -27,14 +29,21 @@ def add_args(flags):
     flags.add('--inj-dataset', default='PhysionetMI', help='denoiser_ica_inject: the mostly clean dataset the noise is added to')
     flags.add('--inj-recs', type=int, default=4, help='denoiser_ica_inject: recordings (spread out)')
     flags.add('--inj-windows', type=int, default=60, help='denoiser_ica_inject: windows per recording')
+    flags.add('--inj-eye-share', type=float, default=0.2, help='denoiser_ica_inject: share of windows that get the eye event (the rest stay clean)')
     flags.add('--inj-levels', type=float, nargs='+', default=[1, 3, 5, 8, 12], help='denoiser_ica_inject: dB the scored quantity rises over the clean window')
+
+
+def kept_parts(c, x, nb, ns):
+    """c ~ s*x + a_b*nb + a_s*ns over everything -> (a_b, a_s): how much of the blink and of the step is left."""
+    A = np.stack([x.ravel(), nb.ravel(), ns.ravel()], 1)
+    return tuple(float(v) for v in np.linalg.lstsq(A, c.ravel(), rcond=None)[0][1:])
 
 
 def compute(ctx):
     ds = ctx.args.inj_dataset; _, tf = filter_context(ctx, ctx.args.filter_source); chans, apply = build(tf, ds, ctx.args.nr_thr); _, idx = D.channels(ds)
     lab = {m['label']: [m['cartesian'][k] for k in 'xyz'] for m in MONT}; xyz = np.array([lab[n] for n in chans])
     dist = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1); np.fill_diagonal(dist, np.inf); nbr = dist.argmin(1); fp = frontal(chans)
-    rng = np.random.default_rng(0); res = {}; done = 0
+    rng = np.random.default_rng(0); erng = np.random.default_rng(1); res = {}; done = 0
     for f in D.recordings(ds):
         if done >= ctx.args.inj_recs:
             break
@@ -44,11 +53,21 @@ def compute(ctx):
         x = s[0]; x = x / x.std((1, 2), keepdims=True); name = os.path.basename(f).split('_')[0]; T = x.shape[-1]; row = {}
         try:
             for kind in NOISE:
-                n0 = shapes(kind, len(x), len(chans), T, xyz, rng); ch = np.abs(n0).max(-1).argmax(-1) if kind == 'electrode' else None
+                if kind == 'eye':
+                    nb, ns = shapes(kind, len(x), len(chans), T, xyz, rng, parts=True)
+                    on = np.zeros(len(x), bool); on[erng.choice(len(x), max(1, round(ctx.args.inj_eye_share * len(x))), replace=False)] = True
+                    nb, ns = nb * on[:, None, None], ns * on[:, None, None]; n0 = nb + ns
+                else:
+                    n0 = shapes(kind, len(x), len(chans), T, xyz, rng)
+                ch = np.abs(n0).max(-1).argmax(-1) if kind == 'electrode' else None
                 for db in ctx.args.inj_levels:
                     n = scale(kind, x, n0, db, fp, ch, nbr); sig = apply(x + n)
+                    if kind == 'eye':
+                        w = np.sqrt((n ** 2).sum((1, 2)) / np.maximum((n0 ** 2).sum((1, 2)), 1e-30))[:, None, None]      # the per-window scale, applied to each part
                     for m in METHODS:
-                        s_, a_ = kept(sig[m], x, n); row.setdefault((kind, db, m), []).append((s_, a_, float(np.sqrt(((sig[m] - x) ** 2).sum() / (x ** 2).sum()))))
+                        s_, a_ = kept(sig[m], x, n); rr = float(np.sqrt(((sig[m] - x) ** 2).sum() / (x ** 2).sum()))
+                        ab, as_ = kept_parts(sig[m], x, nb * w, ns * w) if kind == 'eye' else (np.nan, np.nan)
+                        row.setdefault((kind, db, m), []).append((s_, a_, rr, ab, as_))
                     print(f'  {ds} {name} {kind} {db:g} dB: ' + ' '.join(f'{m} {row[(kind, db, m)][-1][0]:.2f}/{row[(kind, db, m)][-1][1]:.2f}' for m in METHODS), flush=True)
         except Exception as e:
             print(f'  {ds} {name}: skipped ({type(e).__name__}: {e})'); continue
@@ -58,7 +77,7 @@ def compute(ctx):
     arrays = {}
     for kind in NOISE:
         for db in ctx.args.inj_levels:
-            a = np.array([res[(kind, db, m)] for m in METHODS], float).transpose(1, 0, 2)               # [recordings, methods, 3]
-            for j, k in enumerate(('signal', 'left', 'rrmse')):
+            a = np.array([res[(kind, db, m)] for m in METHODS], float).transpose(1, 0, 2)               # [recordings, methods, 5]
+            for j, k in enumerate(('signal', 'left', 'rrmse') + (('blink_left', 'step_left') if kind == 'eye' else ())):
                 arrays[f'{kind}__{db:g}__{k}'] = a[..., j]
     save_npz(ctx.numbers(f'denoiser_ica_inject_{ds}.npz'), methods=np.array(METHODS), levels=np.array(ctx.args.inj_levels), dataset=np.array(ds), **arrays)

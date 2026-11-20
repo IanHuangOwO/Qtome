@@ -16,10 +16,10 @@ from panels.shared.synth import NOISE, TITLE
 PRESETS = {'standard'}
 DATASETS = ('PhysionetMI', 'CHB_MIT')
 MARK = {'ICLabel': 'D', 'backbone64': '^', 'ASR 5': '*'}
-HOW = ('How the noise is made and added. Clean windows x are the dataset\'s own windows (one scale each). One noise shape n is drawn per window: eye = a 0.4 s blink bump weighted by closeness to Fpz plus a slow tanh step with a left-right sign; '
+HOW = ('How the noise is made and added. Clean windows x are the dataset\'s own windows (one scale each). One noise shape n is drawn per window: eye = a blink (Hann bump, 0.16 s wide at half height) on the measured blink map plus a horizontal saccade (tanh step, 0.25 of the blink, random side) on the measured saccade map, both high-passed at 0.5 Hz like the cached data (maps, width and size measured on SPIS eyes-open EEG without ICA, card 2026-11-20-eye-injection), in 20% of the windows only, blink and saccade also scored apart (before 2026-11-20: 0.4 s Fpz bump plus an unfiltered half-size step, in every window); '
        'muscle = white noise band-passed 30-90 Hz on every channel, weighted towards one temporal side (T7 or T8) plus a diffuse part, under a 1 s bump; electrode = a pop on one random channel that decays over 0.3 s, random sign; '
-       'line = a 60 Hz sine on every channel with random per-channel gain and phase. n is then scaled per window so that the quantity the noise is scored on (frontal 1-10 Hz power, 30-90 Hz power, squared peak of the popped channel against its nearest neighbour, '
-       '59-61 Hz power) is the stated dB over the same quantity of the clean window; the noisy window is x + n. Every method runs on x + n only. Since x and n are known, the output c is regressed on them (c ~ s x + a n): s = signal kept, a = noise left. '
+       'line = a measured line noise (since 2026-11-20): per window a template recording\'s per-channel amplitude and phase at its 50 or 60 Hz, with its measured slow amplitude drift (card 2026-11-20-line-noise-map; before: a 60 Hz sine with random per-channel gain and phase). n is then scaled per window so that the quantity the noise is scored on (frontal 1-10 Hz power, 30-90 Hz power, squared peak of the popped channel against its nearest neighbour, '
+       '59-61 Hz power) is the stated dB over the same quantity of the clean window (line, since 2026-11-20: the power of the line noise is the stated dB minus 13 relative to the total power of the clean window, a share of the noisy window of about 0.06 / 0.09 / 0.14 / 0.24 / 0.44 at 1 / 3 / 5 / 8 / 12 dB); the noisy window is x + n. Every method runs on x + n only. Since x and n are known, the output c is regressed on them (c ~ s x + a n): s = signal kept, a = noise left. '
        'SNR change = 20 log10(s / a): 0 = no change, higher = cleaner. Caveat: x carries whatever real noise the dataset has, and counts as signal.')
 
 
@@ -49,8 +49,9 @@ def draw(ctx):
         for kind in NOISE:
             for db_ in levels:
                 s_, a_, rm = get(kind, db_, 'signal'), get(kind, db_, 'left'), get(kind, db_, 'rrmse'); d = np.array([snr(s_[k], a_[k]) for k in range(len(s_))]); m_, se_ = mean_se(d)
-                L += [f'#### {kind} at {db_:g} dB over clean', '', '| method | signal kept | noise left | SNR change (dB) | rrmse |', '|---|---|---|---|---|']
-                L += [f'| {m} | {s_[:, methods.index(m)].mean():.2f} | {a_[:, methods.index(m)].mean():.2f} | {m_[methods.index(m)]:+.1f} ({se_[methods.index(m)]:.1f}) | {rm[:, methods.index(m)].mean():.2f} |' for m in shown] + ['']
+                parts = f'{kind}__{db_:g}__blink_left' in v[0]; pb, ps = (get(kind, db_, 'blink_left'), get(kind, db_, 'step_left')) if parts else (None, None)
+                L += [f'#### {kind} at {db_:g} dB over clean', '', '| method | signal kept | noise left | SNR change (dB) | rrmse |' + (' blink left | step left |' if parts else ''), '|---|---|---|---|---|' + ('---|---|' if parts else '')]
+                L += [f'| {m} | {s_[:, methods.index(m)].mean():.2f} | {a_[:, methods.index(m)].mean():.2f} | {m_[methods.index(m)]:+.1f} ({se_[methods.index(m)]:.1f}) | {rm[:, methods.index(m)].mean():.2f} |' + (f' {pb[:, methods.index(m)].mean():.2f} | {ps[:, methods.index(m)].mean():.2f} |' if parts else '') for m in shown] + ['']
         # one figure per dataset, a column per noise kind: SNR change, and the trade-off over the strengths
         fig, ax = plt.subplots(3, len(NOISE), figsize=(4.2 * len(NOISE) + 2, 11.6), squeeze=False)
         for c, kind in enumerate(NOISE):

@@ -149,13 +149,14 @@ def _asr_clean(noisy, calib, chans, cutoff):
     return np.stack(np.split(asr.transform(_raw(noisy, chans)).get_data(), len(noisy), -1)).astype(np.float32)
 
 
-def iclabel_clean(noisy, chans, thr=0.8, keep=None, n_components=None, cache_dir=None, seed=0):
+def iclabel_clean(noisy, chans, thr=0.8, keep=None, n_components=None, cache_dir=None, seed=0, remove=None):
     """-> cleaned trials, number of components removed. Extended infomax ICA and ICLabel on the average-referenced copy
     (ICLabel's training reference), n_components channels - 1 unless given (fewer when the trials have lost dimensions); components labelled eye, muscle, heart, line noise or channel noise with probability
     > thr are removed, and what they carry is subtracted from the trials in their own reference.
     keep: filled with the fitted `ica`, `classes` (the ICLabel class of every component, 'uncertain' under thr), and `labels` / `proba` (the top class and its probability), for ic_power.
     cache_dir: the fitted ICA and ICLabel's output are kept there (a dataset's `ica_cache` folder), named by a hash of the trials, channels, n_components and the library versions; thr is applied
-    after loading, so one fit serves every threshold. seed: the ICA's random_state (0 = the default, same cache keys as before; another seed gives a separate fit)."""
+    after loading, so one fit serves every threshold. seed: the ICA's random_state (0 = the default, same cache keys as before; another seed gives a separate fit).
+    remove: the classes taken out (None = every artifact class: eye, muscle, heart, line noise, channel noise)."""
     import hashlib
     import mne
     import mne_icalabel
@@ -175,7 +176,7 @@ def iclabel_clean(noisy, chans, thr=0.8, keep=None, n_components=None, cache_dir
             np.savez(stem + '.tmp.npz', labels=np.array(lab['labels']), proba=np.asarray(lab['y_pred_proba'])); os.replace(stem + '.tmp.npz', stem + '.npz')
     short = {'muscle artifact': 'muscle', 'eye blink': 'eye', 'heart beat': 'heart'}                  # mne-icalabel's names -> panels.shared.noise.CLASSES
     classes = [short.get(l, l) if p > thr else 'uncertain' for l, p in zip(lab['labels'], lab['y_pred_proba'])]
-    ica.exclude = [i for i, c in enumerate(classes) if c not in ('brain', 'other', 'uncertain')]
+    ica.exclude = [i for i, c in enumerate(classes) if (c not in ('brain', 'other', 'uncertain') if remove is None else c in remove)]
     if keep is not None:
         keep.update(ica=ica, classes=classes, labels=[short.get(l, l) for l in lab['labels']], proba=np.asarray(lab['y_pred_proba']))
     removed = raw.get_data() - ica.apply(raw.copy()).get_data()

@@ -42,7 +42,7 @@ GROUPS = {
                    ('ErpCore2021', True, [f'ErpCore2021_{t}' for t in ('ERN', 'MMN', 'N170', 'N2pc', 'N400', 'P3')]),
                    ('PURSUE', True, [f'PURSUE_{t}' for t in ('LRP_ERN', 'MMN', 'N170', 'N2pc', 'N400', 'P300')])]),
     'rest / clinical': (0.125, ['SRM_RestingState', 'MDD_Mumtaz', 'Neonatal_Helsinki', 'UCSD_PD', 'SPIS',
-                                'NMT_Clinical', 'LSE_IndiaTanzania', 'PD_Rest', 'Rest_PrePostCognitive']),
+                                'NMT_Clinical', 'LSE_IndiaTanzania', 'PD_Rest', 'Rest_PrePostCognitive', 'TUEG']),   # TUEG added 2026-11-20 (user)
     'cognitive / affective': (0.125, ['BCMI_MusicEmotion', 'BCIC2020-3', 'STEW', 'Gao2026']),
 }
 SUFFIX = 'fs200_bp0.5-100.0_cont5'

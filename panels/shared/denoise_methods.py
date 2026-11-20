@@ -1,5 +1,5 @@
-"""The denoising methods the denoiser_ica panels compare, applied to windows of one dataset: raw (nothing), ICLabel (the ICA artifact components removed: the reference by construction), backbone64
-(the reconstruction, nothing removed), atom removal by each qlet's ICLabel class read on the recording's own windows, and ASR (cutoff 5)."""
+"""The denoising methods the denoiser_ica panels compare, applied to windows of one dataset: raw (nothing), ICLabel (the ICA artifact components removed: the reference by construction), ASR (cutoff 5),
+and the methods registered in panels/shared/methods.py (the three refill methods). backbone64 and the atom removals by qlet class were dropped 2026-11-20; slot_classes stays for the slot_labels story."""
 import types
 
 import numpy as np
@@ -7,7 +7,6 @@ import torch
 
 from model.Qlet.patches import overlap_add_patches
 from panels.shared import methods as registry
-from panels.shared.noise import ATOM_GROUPS
 from panels.shared.task_filter.tests import _setup, asr_clean, iclabel_clean
 
 
@@ -32,31 +31,27 @@ def slot_classes(sel_gains, names):
 
 
 def build(tf, ds, thr):
-    """-> (channel names, apply). apply(x [N, C, T] float64, keep=None) -> {method: windows in x's units}; x is one recording's windows on a single scale (the backbone sees them z-scored per
-    window and its output is scaled back). keep: filled with the ICLabel fit (ica, classes, ...) and the slot classes read on this recording's windows (keep['slot_classes']); the atom removals (ATOM_GROUPS) use those classes."""
+    """-> (channel names, apply). apply(x [N, C, T] float64, keep=None, scale=None) -> {method: windows in x's units}; x is one recording's windows on a single scale (the backbone sees them z-scored per
+    window and its output is scaled back). keep: filled with the ICLabel fit (ica, classes, ...). scale [N] (optional): x was cut from the recording with each window divided by its own spread
+    (the ICA panels do this so no window dominates the pooled ICA); then ICLabel and ASR run on x as given, and the registered methods (panels/shared/methods.py) on the windows put back on one
+    recording scale (x * scale / rms(scale)), their outputs mapped back per window: the blink removals' size gate is recording-relative (window spread over the recording's), which per-window
+    scaling erases (card 2026-11-20-recording-blink-map). Without scale, every method sees x."""
     _, dst_c, sel, encode, _ = _setup(tf, ds); dec = tf.backbone.decode; cache = f'datas/finetune/{ds}/ica_cache'
 
-    def apply(x, keep=None):
+    def apply(x, keep=None, scale=None):
         T = x.shape[-1]; x32 = x.astype(np.float32) * 1e-5                                    # volts, what the mne tools expect (x is unit-spread)
-        clean, _ = iclabel_clean(x32, dst_c, thr, keep, None, cache); sig = {'raw': x, 'ICLabel': clean.astype(np.float64) * 1e5}; parts = {}
-        enc = []
-        for i in range(0, len(x), 96):
-            xc = x[i:i + 96]; sd = xc.std((1, 2), keepdims=True); enc.append((xc, sd, encode(xc / sd, True)))
-        top = slot_classes([(g[:, :, sel].as_subclass(torch.Tensor), g.waves) for _, _, g in enc], dst_c)
-        if keep is not None:
-            keep['slot_classes'] = top
-        rec_keep = {n: torch.tensor([t not in grp for t in top], dtype=torch.float32) for n, grp in ATOM_GROUPS.items()}
-        for xc, s, g in enc:
-            p = {'backbone64': dec(g[:, :, sel])[..., :T]}
-            for n, m in rec_keep.items():
-                p[n] = dec(g[:, :, sel] * m.view(1, 1, 1, -1))[..., :T]
-            for k, v in p.items():
-                parts.setdefault(k, []).append(_np(v) * s)
-        sig.update({k: np.concatenate(v) for k, v in parts.items()})
+        clean, _ = iclabel_clean(x32, dst_c, thr, keep, None, cache); sig = {'raw': x, 'ICLabel': clean.astype(np.float64) * 1e5}
         sig['ASR 5'] = asr_clean(x32, x32, dst_c, 5).astype(np.float64) * 1e5
         if registry.EXTRA:
-            env = types.SimpleNamespace(chans=dst_c, x32=x32, enc=enc, sel=sel, dec=dec, keep=keep, sig=sig, encode=encode, top=top, model=tf.backbone.model, bb=tf.bb)
+            f = np.ones((len(x), 1, 1)) if scale is None else (np.asarray(scale, float) / np.sqrt(np.mean(np.square(scale))))[:, None, None]
+            xb = x * f                                                                        # the registered methods' input: one scale per recording
+            enc = []
+            for i in range(0, len(xb), 96):
+                xc = xb[i:i + 96]; sd = xc.std((1, 2), keepdims=True); enc.append((xc, sd, encode(xc / sd, True)))
+            bsig = {'raw': xb}                                                                # outputs on xb's scale (a later method reads an earlier one's, e.g. the refill)
+            env = types.SimpleNamespace(chans=dst_c, x32=xb.astype(np.float32) * 1e-5, enc=enc, sel=sel, dec=dec, keep=keep, sig=bsig, encode=encode, model=tf.backbone.model, bb=tf.bb,
+                                        thr=thr, cache=cache, tf=tf)
             for name, fn in registry.EXTRA.items():                                           # the methods added in panels/shared/methods.py
-                sig[name] = np.asarray(fn(x, env), dtype=np.float64)
+                bsig[name] = np.asarray(fn(xb, env), dtype=np.float64); sig[name] = bsig[name] / f
         return sig
     return dst_c, apply
