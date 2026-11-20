@@ -52,21 +52,3 @@ def load(tf, path):
     if not os.path.exists(path):
         build(tf, path)
     return np.load(path)
-
-
-def project_out(a, V, chosen):
-    """a [B, N, 64, S] gains -> the part removed: on each chosen qlet, the gains' projection on its V [K, 64, RANK]."""
-    out = torch.zeros_like(a); Vt = torch.as_tensor(V, dtype=a.dtype)
-    for j, k in enumerate(chosen):
-        out[..., k] = torch.einsum('bnc,cr,dr->bnd', a[..., k], Vt[j], Vt[j])
-    return out
-
-
-if __name__ == '__main__':                                       # self-check: a gain vector along V is removed whole, an orthogonal one is untouched
-    torch.manual_seed(0); V = torch.linalg.qr(torch.randn(1, 64, 2).double())[0]
-    a = torch.zeros(1, 1, 64, 3).double(); a[0, 0, :, 1] = V[0, :, 0] * 3; a[0, 0, :, 2] = V[0, :, 1]
-    w = torch.randn(64).double(); w -= V[0] @ (V[0].T @ w); a[0, 0, :, 0] = w
-    r = project_out(a, V, [1])
-    assert torch.allclose(r[..., 1], a[..., 1]) and r[..., 0].abs().max() == 0 and r[..., 2].abs().max() == 0
-    r = project_out(a + 0 * a, torch.cat([V, V]), [0, 2]); assert r[..., 0].abs().max() < 1e-12 and torch.allclose(r[..., 2], a[..., 2])
-    print('eye_template self-check ok')
