@@ -182,3 +182,55 @@ method('blink removal +pole', color='#35978f', text='as refill + frontal blink r
 method('blink map', color='#8c510a', text='the surprise refill, then patches matching the recording\'s own blink map (learned from its clear frontal blinks on the 64-slot slow qlets) lose that map')(blink_map_removal)
 
 
+
+
+def _saccade_geometry():
+    """(mirror slot index [64], lateral frontal-temporal slots, measured saccade map on the 64 slots, unit norm): card 2026-11-21-saccade-map."""
+    import re
+    from panels.shared.synth import POS, eog_map
+    from panels.shared.task_filter.cells import CHANNELS
+
+    def mirror(n):
+        m = re.fullmatch(r'([A-Za-z]+?)(\d+)', n)
+        return n if not m else f'{m.group(1)}{int(m.group(2)) + 1 if int(m.group(2)) % 2 else int(m.group(2)) - 1}'
+    mir = np.array([CHANNELS.index(mirror(c)) if mirror(c) in CHANNELS else i for i, c in enumerate(CHANNELS)])
+    lat = [CHANNELS.index(c) for c in ('AF7', 'AF8', 'F7', 'F8', 'F5', 'F6', 'FT7', 'FT8', 'FC5', 'FC6', 'T7', 'T8') if c in CHANNELS]
+    v = eog_map('saccade', np.array([POS[c.upper()] for c in CHANNELS]))
+    return mir, lat, v / np.linalg.norm(v)
+
+
+def saccade_map_removal(x, env, K=5):
+    """Card docs/notes/cards/2026-11-21-saccade-map.md: on the blink map's output, each recording's own saccade map in the 64-slot slow-qlet
+    gains. Pass 1: confident saccades (size K AND left-right antisymmetric share on the lateral slots AND measured-saccade-map share, thresholds
+    from the templates, `saccade_map[_K<k>].json`), at least 5 -> the map u (top left singular vector of their gains); pass 2: size K AND match
+    share to u >= the template median; on those patches u u^T A is removed from the slow qlets, decoded on the real channels and subtracted."""
+    import json
+    import torch
+    ch = _eye(env)['chosen'].tolist()
+    th = json.load(open(os.path.join(env.bb, 'pretrain', 'analysis', 'saccade_map.json' if K == 5 else f'saccade_map_K{K}.json')))
+    y = env.sig['blink map'] if 'blink map' in env.sig else blink_map_removal(x, env)
+    G, A, r, _ = slow_patches(y, env.encode, env.sel, ch, all64=True)
+    mir, lat, v = _saccade_geometry()
+    E = (A ** 2).sum((2, 3)); Em = np.maximum(E, 1e-12)
+    anti = ((((A - A[:, :, mir]) / 2)[:, :, lat]) ** 2).sum((2, 3)) / Em
+    smap = (np.einsum('c,bnck->bnk', v, A) ** 2).sum(-1) / Em
+    cal = E[r <= np.median(r)].ravel(); big = E > cal.mean() + K * cal.std()
+    conf = big & (anti >= th['anti']) & (smap >= th['smap'])
+    if conf.sum() < 5:
+        return y
+    u = np.linalg.svd(np.concatenate(list(A[conf]), 1), full_matrices=False)[0][:, 0]                               # [64]
+    hit = big & ((np.einsum('c,bnck->bnk', u, A) ** 2).sum(-1) / Em >= th['match'])
+    if not hit.any():
+        return y
+    R = np.einsum('c,d,bndk->bnck', u, u, A) * hit[:, :, None, None] / r[:, None, None, None]                       # z units, all 64 slots
+    out, T, i, s = [], y.shape[-1], 0, y.std((1, 2), keepdims=True)
+    for g in G:
+        d = g[:, :, env.sel] * 0; dd = d.as_subclass(torch.Tensor)
+        dd[..., ch] = torch.as_tensor(R[i:i + len(g)][:, :, env.sel], dtype=dd.dtype)
+        out.append(np.asarray(env.dec(d), dtype=np.float64)[..., :T]); i += len(g)
+    return y - np.concatenate(out) * s
+
+
+# characterised on s1 (card 2026-11-21-saccade-map: safe, removes only large saccades), not registered: method('blink map + saccade', color='#01665e', text='blink map, then the recording\'s own saccade map (left-right antisymmetric slow pattern, learned from its clear saccades) removed from matching large patches (size gate mean + 5 SD)')(saccade_map_removal)
+# safe but removes only large saccades (card 2026-11-21-saccade-map), not registered: method('blink map + saccade K3', color='#5ab4ac', text='as blink map + saccade, size gate mean + 3 SD')(lambda x, env: saccade_map_removal(x, env, 3))
+# safe but removes only large saccades (card 2026-11-21-saccade-map), not registered: method('blink map + saccade K2', color='#003c30', text='as blink map + saccade, size gate mean + 2 SD')(lambda x, env: saccade_map_removal(x, env, 2))
