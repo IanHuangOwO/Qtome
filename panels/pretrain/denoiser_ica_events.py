@@ -218,7 +218,7 @@ def compute(ctx):
                 print(f'  {ds} {f}: skipped ({type(e).__name__}: {e})'); continue
             R.append(row_r); DS.append(row_d); TB.append(row_b); TF.append(frac); N.append(np.bincount(grp, minlength=ng)); REC.append((Fr, Fm, grp, target)); FN.append(f)
             print(f'  {ds} {len(R)}: {len(art)} artifact components, windows per group ' + ' '.join(f'{g} {c}' for g, c in zip(groups, N[-1])) + '; 1-45 Hz removed in background / artifact: ' +
-                  ' '.join(f'{m} {np.nanmean(row_r[j][0, 5]):.2f}/{np.nanmean(row_r[j][art_k, 5]):.2f}' for j, m in enumerate(METHODS) if m in ('ICLabel', 'atoms -artifacts', 'ASR 5')), flush=True)
+                  ' '.join(f'{m} {np.nanmean(row_r[j][0, 5]):.2f}/{np.nanmean(row_r[j][art_k, 5]):.2f}' for j, m in enumerate(METHODS) if m in ('ICLabel', 'ASR 5', 'blink map')), flush=True)
         arrays[f'{ds}__shift'] = np.array(DS, float); arrays[f'{ds}__bin_removed'] = np.array(TB, float); arrays[f'{ds}__bin_art'] = np.array(TF, float); arrays[f'{ds}__removed'] = np.array(R, float); arrays[f'{ds}__n'] = np.array(N, int)
         if len(REC) > 2:
             arrays[f'{ds}__score_loro'], arrays[f'{ds}__auc_loro'], arrays[f'{ds}__det_loro'] = scores_loro(REC, FN, pool, ng, ds)

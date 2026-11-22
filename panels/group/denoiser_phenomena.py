@@ -12,7 +12,7 @@ from panels.shared.methods import current
 from panels.shared.groups import load_all, mean_se
 
 PRESETS = set()
-FRONT = ('ICLabel', 'ASR 5', 'backbone64')                            # the methods without the backbone first, then the backbone, then what is built on it
+FRONT = ('ICLabel', 'ASR 5')                            # the methods without the backbone first, then the backbone, then what is built on it
 
 
 def compute(ctx):

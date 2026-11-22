@@ -1,5 +1,6 @@
 """The denoising methods the denoiser_ica panels compare, applied to windows of one dataset: raw (nothing), ICLabel (the ICA artifact components removed: the reference by construction), ASR (cutoff 5),
-and the methods registered in panels/shared/methods.py (the three refill methods). backbone64 and the atom removals by qlet class were dropped 2026-11-20; slot_classes stays for the slot_labels story."""
+and the methods registered in panels/shared/methods.py (refill surprise, blink map, and the refill + ICLabel comparison rows). Below 3 channels no ICA row
+(ICA needs >= 3). backbone64 and the atom removals by qlet class were dropped 2026-11-20; slot_classes stays for the slot_labels story."""
 import types
 
 import numpy as np
@@ -8,10 +9,6 @@ import torch
 from model.Qlet.patches import overlap_add_patches
 from panels.shared import methods as registry
 from panels.shared.task_filter.tests import _setup, asr_clean, iclabel_clean
-
-
-def _np(v):
-    return np.asarray(v.detach().cpu().numpy() if torch.is_tensor(v) else v, dtype=np.float64)
 
 
 

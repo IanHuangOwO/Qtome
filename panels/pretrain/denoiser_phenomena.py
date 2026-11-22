@@ -1,6 +1,6 @@
 """denoiser_phenomena: does each denoising method keep the textbook effect of each finetune dataset? -> pretrain/analysis/denoiser_phenomena.npz
-(numbers only; the group panel denoiser_phenomena draws). The same trials are measured raw and after each denoising method (ICLabel, backbone64,
-atom removals, ASR 5; panels/shared/denoise_methods.build, as the denoiser_ica panels), on the first 5 s of every trial (raw cut the same way),
+(numbers only; the group panel denoiser_phenomena draws). The same trials are measured raw and after each denoising method (ICLabel, ASR 5 and
+the registered methods; panels/shared/denoise_methods.build, as the denoiser_ica panels), on the first 5 s of every trial (raw cut the same way),
 and the class effect is computed on each.
 Effects (EFFECTS below, from the class names of each dataset's metadata):
   band  log band power of class A minus class B (dB), per channel and band (delta 1-4, theta 4-8, alpha 8-13, beta 13-30, gamma 30-45 Hz):

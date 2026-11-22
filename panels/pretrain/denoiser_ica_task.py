@@ -1,8 +1,12 @@
-"""denoiser_ica_task: does a denoiser keep the task information? -> pretrain/analysis/denoiser_ica_task.npz (numbers only; the group panel denoiser_ica reads them). Labelled datasets only: BNCI2014001 (4-class MI)
-and BNCI2014009 (P300). Per subject, every method is applied to the subject's trials (panels/shared/denoise_methods.py), then the same cross-validated shrinkage LDA as panels/pretrain/ica_def_task.py (balanced accuracy).
-Rows: raw, ICLabel (the artifact components removed), random-removed (as many randomly chosen ICA components removed as ICLabel removed, mean of draws: the dimension control), backbone64, atoms -artifacts (and keep eye), ASR 5, shuffled labels (raw trials, labels permuted, mean of draws: the chance level of this probe).
-Two probes: the within-subject 5-fold CV above (arrays[<dataset>]) and a leave-one-subject-out score (arrays[<dataset>__loso], same layout): per method, the features of every subject (each subject's features standardised over its own trials, no labels used) from that method's output, the LDA trained on the other subjects and tested on the held-out one; random-removed = mean over the draws (a subject without an artifact component keeps its raw features), shuffled labels = the training labels permuted within each subject.
-Read: method minus raw (does it cost task information?) and method minus random-removed (is the loss specific?). The ICA behind ICLabel is the one of ica_def_task (shared cache); subjects without an artifact component have no random row."""
+"""denoiser_ica_task: does a denoiser keep the task information? -> pretrain/analysis/denoiser_ica_task.npz (numbers only; the group panel
+denoiser_ica draws task.png). Labelled datasets (--nrt-datasets): MI (BNCI2014001, PhysionetMI, BNCI2014004), P300 (BNCI2014009, BNCI2014008),
+SSVEP (Nakanishi2015, Kalunga2016), sleep stages (Sleep_EDFx), clinical (TUAB); --nrt-recs subjects each (spread; TUAB half normal, half
+abnormal), at most --nrt-trials trials per subject (stratified). Per subject every method is applied to its trials (panels/shared/denoise_methods.py),
+then the cross-validated shrinkage LDA of panels/pretrain/ica_def_task.py (balanced accuracy; features per task kind there).
+Rows: raw, the methods, random-removed (as many random ICA components as ICLabel removed, mean of draws: the dimension control), shuffled labels
+(chance). No ICA rows below 3 channels (Sleep_EDFx). Two probes: within-subject 5-fold CV (arrays[<dataset>]; not TUAB, one label per recording)
+and leave-one-subject-out (arrays[<dataset>__loso]; panels/shared/loso.py, between-subject standardisation for TUAB).
+Read: method minus raw (does it cost task information?) and method minus random-removed (is the loss specific?)."""
 
 import numpy as np
 

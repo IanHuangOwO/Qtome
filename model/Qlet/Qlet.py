@@ -6,7 +6,7 @@ import torch.nn as nn
 from model.Qlet.source_bank import SourceBank
 from model.Qlet.embeddings import RelativeSpatialBias, SpatialTemporalEmbeddings
 from model.Qlet.encoder import TSAEncoder
-from model.Qlet.head.config import make_head_checkpoint, needs_atom, needs_raw, needs_latent
+from model.Qlet.head.config import needs_atom, needs_raw, needs_latent
 from model.Qlet.head.extractor import AtomExtractor
 from model.Qlet.head.feature_head import FeatureHead
 from model.Qlet.patches import fold_sum
@@ -449,9 +449,6 @@ class FinetuneModel(nn.Module):
             if needs_raw(self.head_cfg):
                 inp['raw'] = x[:, self.channel_idx] * vm[:, self.channel_idx].float()[:, :, None, None]
         return self.head(inp), None, None
-
-    def head_checkpoint(self, backbone_checkpoint):
-        return make_head_checkpoint(self.head, self.head_cfg, self.channel_idx.tolist(), backbone_checkpoint)
 
     @classmethod
     def from_checkpoint(cls, backbone, ckpt):

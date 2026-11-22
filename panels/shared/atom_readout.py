@@ -5,33 +5,9 @@ backbone through QletPretrain.encode_atoms), unlike viz/topomap.py. Every qlet i
 patch (static dictionary), so nothing here tracks selection.
 """
 
-from dataclasses import dataclass
 
 import numpy as np
 import torch
-
-
-@dataclass
-class PatchGridResult:
-    """Per-patch qlet content, no cross-patch averaging (see extract_atom_psd_by_patch).
-    patch_ids: [P] sampled patch indices. S = n_atoms; column s is qlet s.
-    topo: [P, S, C] signed per-channel amp (the mixing column) of qlet s at that patch.
-    psd: [P, S, C, F] per-channel power spectrum of qlet s's decoded content at that patch.
-    h: [P, S] qlet strength at that patch.
-    recon_topo / recon_psd: [P, C] / [P, C, F] norm and spectrum of the patch's full
-      reconstruction (computed from the summed signal: norm and FFT are not linear).
-    raw_topo / raw_psd: [P, C] / [P, C, F] the same for the raw input patch.
-    freqs: [F].
-    """
-    patch_ids: np.ndarray
-    topo: np.ndarray
-    psd: np.ndarray
-    h: np.ndarray
-    recon_topo: np.ndarray
-    recon_psd: np.ndarray
-    raw_topo: np.ndarray
-    raw_psd: np.ndarray
-    freqs: np.ndarray
 
 
 def _decode(model, out):

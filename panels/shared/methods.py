@@ -2,7 +2,8 @@
 (`names()`), the figures read colours (`COLORS`) and the legend text (`TEXT`), and panels/shared/denoise_methods.py runs the registered methods.
 
 Built in (order = the order of the figures): raw (nothing), ICLabel (ICA artifact components removed), random-removed (as many random components: the control, not a method), ASR 5.
-Registered (the model methods, user): refill surprise, blink map (blink removal +pole removed 2026-11-22, user). backbone64 and the atom removals by ICLabel class were dropped then.
+Registered (the model methods, user): refill surprise, blink map (blink removal +pole removed 2026-11-22, user); comparison rows with ICA after the refill
+(not the model's removal): refill + ICLabel, refill + ICLabel no eye. backbone64 and the atom removals by ICLabel class were dropped 2026-11-20.
 
 Add a method: write a function and decorate it, nothing else (colour and text show in every figure's legend, every panel's numbers get a column on the next run):
 
