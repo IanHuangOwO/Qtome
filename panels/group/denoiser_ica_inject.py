@@ -16,12 +16,12 @@ from panels.shared.synth import NOISE, TITLE
 
 PRESETS = {'standard'}
 DATASETS = ('PhysionetMI', 'CHB_MIT')
-MARK = {'ICLabel': 'D', 'backbone64': '^', 'ASR 5': '*'}
-HOW = ('How the noise is made and added. Clean windows x are the dataset\'s own windows (one scale each). One noise shape n is drawn per window: eye = a blink (Hann bump, 0.16 s wide at half height) on the measured blink map plus a horizontal saccade (tanh step, 0.25 of the blink, random side) on the measured saccade map, both high-passed at 0.5 Hz like the cached data (maps, width and size measured on SPIS eyes-open EEG without ICA, card 2026-11-20-eye-injection), in 20% of the windows only, blink and saccade also scored apart (before 2026-11-20: 0.4 s Fpz bump plus an unfiltered half-size step, in every window); '
-       'muscle = measured on TUAR muscle annotations without ICA (card 2026-11-22-muscle-injection): per window one of 76 recordings\' excess-power maps, flat 20-90 Hz noise with the measured shared part (channel correlation 0.37), over a measured event duration (median 4.2 s; before 2026-11-22: white 30-90 Hz noise on one temporal side under a 1 s bump); electrode = a pop on one random channel that decays over 0.3 s, random sign (the textbook electrode pop; a TUAR-measured shape was dropped 2026-11-22: its excess is mostly on every channel); '
-       'line = a measured line noise (since 2026-11-20): per window a template recording\'s per-channel amplitude and phase at its 50 or 60 Hz, with its measured slow amplitude drift (card 2026-11-20-line-noise-map; before: a 60 Hz sine with random per-channel gain and phase). n is then scaled per window so that the quantity the noise is scored on (frontal 1-10 Hz power, 20-90 Hz power, squared peak of the popped channel against its nearest neighbour, '
-       '59-61 Hz power) is the stated dB over the same quantity of the clean window (line, since 2026-11-20: the power of the line noise is the stated dB minus 13 relative to the total power of the clean window, a share of the noisy window of about 0.06 / 0.09 / 0.14 / 0.24 / 0.44 at 1 / 3 / 5 / 8 / 12 dB); the noisy window is x + n. Every method runs on x + n only. Since x and n are known, the output c is regressed on them (c ~ s x + a n): s = signal kept, a = noise left. '
-       'SNR change = 20 log10(s / a): 0 = no change, higher = cleaner. Caveat: x carries whatever real noise the dataset has, and counts as signal.')
+MARK = {'ICLabel': 'D', 'ASR 5': '*'}
+HOW = ('How the noise is made and added. Clean windows x are the dataset\'s own windows (one scale each). eye = a blink (Hann bump, 0.16 s wide at half height) on the measured blink map plus a horizontal saccade (tanh step, 0.25 of the blink, random side) on the measured saccade map, both high-passed at 0.5 Hz like the cached data (measured on SPIS eyes-open EEG without ICA, card 2026-11-20-eye-injection), in 20% of the windows, blink and saccade also scored apart; '
+       'muscle = measured on TUAR muscle annotations without ICA (card 2026-11-22-muscle-injection): one of 76 recordings\' excess-power maps per recording, flat 20-90 Hz noise with the measured shared part (channel correlation 0.37), over a measured event duration (median 4.2 s); electrode = the textbook pop on one random channel, decaying over 0.3 s, random sign; '
+       'line = one measured strong-line recording\'s per-channel amplitude and phase at its 50 or 60 Hz per recording, without its common mode (average referencing cancels it), with its measured slow drift. n is scaled per window so that the scored quantity (frontal 1-10 Hz power, 20-90 Hz power, squared peak of the popped channel against its nearest neighbour) is the stated dB over the clean window\'s; '
+       'line: its power is the stated dB minus 18 relative to the clean window\'s total power (about 0.02 / 0.03 / 0.05 / 0.09 / 0.20 of the noisy window at 1 / 3 / 5 / 8 / 12 dB). Every method runs on x + n only; since x and n are known, the output c is regressed on them (c ~ s x + a n): s = signal kept, a = noise left. '
+       'SNR change = 20 log10(s / a): 0 = no change, higher = cleaner. notch 50/60 = the line-noise reference (this panel only). Caveat: x carries the dataset\'s own noise, which counts as signal.')
 
 
 def compute(ctx):
@@ -32,7 +32,7 @@ def snr(s, a):
     return 20 * np.log10(np.maximum(s, 1e-2) / np.maximum(a, 1e-2))
 
 
-def save(fig, ctx, ds, name, shown, right=1.0):
+def save(fig, ctx, ds, shown, right=1.0):
     fig.tight_layout(rect=describe(fig, shown, top=0.2)[:2] + (right, 0.9)); out = ctx.figure('denoise', 'injected', f'inject_denoise_{ds}.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
 
 
@@ -75,6 +75,6 @@ def draw(ctx):
                 ax[2, c].set_ylabel(f'noise left at {mid:g} dB (1 = raw)')
         fig.suptitle(textwrap.fill(f'{ds}, injected noise. Top: SNR change, 20 log10(signal kept / noise left), higher is better, 0 = the input; bottom: trade-off, signal kept against noise removed (ideal = top right, raw = top left, dashed = removing at random; '
                      f'a path over the strengths {", ".join(f"{d:g}" for d in levels)} dB, bigger dot = stronger noise); third row: noise left at the middle strength (lower is better; the dotted line is the input)', 230) + '\n' + textwrap.fill(HOW, 230), fontsize=8)
-        h0, l0 = ax[0, 0].get_legend_handles_labels(); h1, l1 = ax[1, 0].get_legend_handles_labels(); fig.legend(h0 + h1, l0 + l1, fontsize=8, loc='center right'); save(fig, ctx, ds, 'all', shown, 0.88)
+        h0, l0 = ax[0, 0].get_legend_handles_labels(); h1, l1 = ax[1, 0].get_legend_handles_labels(); fig.legend(h0 + h1, l0 + l1, fontsize=8, loc='center right'); save(fig, ctx, ds, shown, 0.88)
     if L:
         open(ctx.numbers('denoise', 'denoiser_ica_inject.md'), 'w').write('\n'.join(L) + '\n')

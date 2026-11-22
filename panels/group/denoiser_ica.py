@@ -1,8 +1,10 @@
-"""denoiser_ica: what each denoising method does to the noise, defined by ICA + ICLabel (main read: a fresh ICA + ICLabel on each method's output, hard classes above the threshold; soft columns weight component power by ICLabel's probabilities; only the fresh read is shown (the fixed read through the raw windows' ICA is computed, not drawn, since 2026-11-22, user); windows are ranked by the soft score for targeting), per recipe (mean over its seeds, SE over the seeds;
-with one seed, over the recordings) -> denoiser_ica.md (tables) and denoise/ica/ica_denoise_<dataset>.png. Needs the pretrain panels denoiser_ica (and denoiser_ica_task for the task table) on each backbone; their docstrings have the definition.
-Per dataset: table and a figure of three panels: (1) trade-off: noise removed (x) against non-noise power kept (y), fresh read; (2) double ICLabel: the soft artifact power a fresh ICA finds in each method's output
-(raw = before, the others after, as a share of raw's total power); (3) targeting: the share of the artifact power a method removes in each fifth of the windows ranked by raw artifact share. Task table: balanced accuracy
-change of each method against raw. Grounding: raw = 0 removed, 1 kept; ICLabel = 1 removed by definition."""
+"""denoiser_ica (group): what each denoiser does to the noise defined by ICA + ICLabel -> denoise/ica/ica_denoise_<dataset>.png, denoise/task.png
+and denoise/denoiser_ica.md, from the pretrain panels denoiser_ica (and denoiser_ica_task) on each backbone; mean over a recipe's seeds, SE over
+them (one seed: over its recordings). Every output gets its own ICA + ICLabel (the fresh read; the fixed read through the raw windows' ICA is
+computed by the pretrain panel as its grounding check, not shown). Per dataset one figure, two rows of four panels: top on power (trade-off
+of noise removed against non-noise kept, noise left, targeting over fifths of the windows ranked by raw artifact share, power left per
+ICLabel class), bottom the same on ICLabel probabilities (each component counted by its class probability, power not weighed). task.png:
+the balanced accuracy change of each method against raw on the labelled datasets. Grounding: raw = 0 removed, 1 kept; ICLabel about 1, 1."""
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -11,35 +13,32 @@ import numpy as np
 from panels.core.numbers import load_npz
 from panels.shared.ica_def import CLASS_COLS
 from panels.shared.methods import current
-from panels.shared.groups import color_of, describe, load_all, mean_se
+from panels.shared.groups import describe, load_all, mean_se
 from panels.shared.noise import COLORS
 
 PRESETS = {'standard'}
-HATCH = ('', '//', '..', 'xx')
 
 
 def seed_stats(z, ds):
-    """One seed's numbers on a dataset -> {name: array over the after methods [M]} (mean over recordings). Main scores: a fresh ICA fitted on each method's output (ICA + ICLabel, the same number of components),
-    its power scaled to the output's real power as a share of raw's total power: noise power before and after (the hard artifact classes) -> noise removed = 1 - after / before; non-noise kept = (total
-    power - noise power) after / before (everything the noise classes do not hold, so brain / other / uncertain relabelling inside the refit does not matter). 'sleft' / 'skept' = the fixed-unmixing read of the
-    same outputs (the raw windows' ICA; sensitivity), 'bkept' = brain-labelled power kept (the refit relabels, so it can pass 1), 'bins' [M, 5] = noise removed in each fifth of the windows (fresh read), 'fbins' the same through the raw windows' ICA (fixed read), 'after' {field: [M]}."""
-    ha, hb = z[f'{ds}__hart'], z[f'{ds}__hbrain']
-    methods = [str(m) for m in z['methods']]; am = [str(m) for m in z['after_methods']]; fields = [str(f) for f in z['after_fields']]; fi = [methods.index(m) for m in am]
+    """One seed's numbers on a dataset -> {name: array over the after methods [M]} (mean over recordings), all on the fresh ICA of each output,
+    its power scaled to the output's real power as a share of raw's: removed / left = the hard artifact power after / before, kept = the rest
+    (total - artifact) after / before, sremoved = soft (probability-weighted) artifact power, bkept = brain-labelled power (can pass 1: the refit
+    relabels), bins [M, 5] = artifact power removed per fifth of the windows; cls_left / prob_left [M, 7] = per ICLabel class, soft power and
+    summed probability after / raw; premoved / pleft / pkept / pbins = the probability versions; 'after' {field: [M]}."""
+    fields = [str(f) for f in z['after_fields']]
     after = z[f'{ds}__after']; f = lambda name: after[:, :, fields.index(name)]                      # [recordings, M]
     art, tot, brain = f('art_abs'), f('total_abs'), f('brain_abs')
     soft = f('art_share') * tot                                                                          # soft noise power: every component weighted by ICLabel's artifact probability, no cut-off
     left = art / art[:, :1]; kept = (tot - art) / (tot - art)[:, :1]; bkept = brain / brain[:, :1]
     out = {'removed': np.nanmean(1 - left, 0), 'sremoved': np.nanmean(1 - soft / soft[:, :1], 0), 'left': np.nanmean(left, 0), 'kept': np.nanmean(kept, 0), 'bkept': np.nanmean(bkept, 0),
-           'sleft': np.nanmean((ha / ha[:, :1])[:, fi], 0), 'skept': np.nanmean((hb / hb[:, :1])[:, fi], 0), 'bins': 1 - np.nanmean(np.stack([f(f'bin{b}') for b in range(5)], -1), 0), 'fbins': np.nanmean(z[f'{ds}__bins'], 0)[fi]}
+           'bins': 1 - np.nanmean(np.stack([f(f'bin{b}') for b in range(5)], -1), 0)}
     a = np.nanmean(after, 0)
     out['after'] = {name: a[:, i] for i, name in enumerate(fields)}
-    if 'soft_eye' in fields:                                                                            # per ICLabel class: the class's soft power left (after / raw), [M, 7]
-        cp = np.stack([f(f'soft_{c}') for c in CLASS_COLS], -1); out['cls_left'] = np.nanmean(cp / cp[:, :1], 0)
-    if 'prob_eye' in fields:                                                                            # per class: summed ICLabel probability (expected component count) left, after / raw
-        cq = np.stack([f(f'prob_{c}') for c in CLASS_COLS], -1); out['prob_left'] = np.nanmean(cq / np.maximum(cq[:, :1], 1e-6), 0)
-        pa = cq[..., 1:6].sum(-1); pb = cq[..., 0]                                                      # summed artifact / brain probability (expected component counts)
-        pq = np.stack([f(f'pbin{b}') for b in range(5)], -1); out['pbins'] = np.nanmean(1 - pq / pq[:, :1], 0)      # [M, 5]
-        out['premoved'] = np.nanmean(1 - pa / pa[:, :1], 0); out['pleft'] = np.nanmean(pa / pa[:, :1], 0); out['pkept'] = np.nanmean(pb / pb[:, :1], 0)
+    cp = np.stack([f(f'soft_{c}') for c in CLASS_COLS], -1); out['cls_left'] = np.nanmean(cp / cp[:, :1], 0)                   # per class: soft power left
+    cq = np.stack([f(f'prob_{c}') for c in CLASS_COLS], -1); out['prob_left'] = np.nanmean(cq / np.maximum(cq[:, :1], 1e-6), 0)  # per class: summed probability left
+    pa = cq[..., 1:6].sum(-1); pb = cq[..., 0]                                                          # summed artifact / brain probability (expected component counts)
+    pq = np.stack([f(f'pbin{b}') for b in range(5)], -1); out['pbins'] = np.nanmean(1 - pq / pq[:, :1], 0)
+    out['premoved'] = np.nanmean(1 - pa / pa[:, :1], 0); out['pleft'] = np.nanmean(pa / pa[:, :1], 0); out['pkept'] = np.nanmean(pb / pb[:, :1], 0)
     return out
 
 
@@ -48,7 +47,7 @@ def compute(ctx):
     task = load_all(ctx.groups, load_npz, 'denoiser_ica_task.npz')
     if not data:
         print('  no denoiser_ica numbers: run the pretrain panel denoiser_ica on each backbone'); return
-    first = next(iter(data.values()))[0]; methods = [str(m) for m in first['methods']]; datasets = [str(d) for d in first['datasets']]; am = [str(m) for m in first['after_methods']]
+    first = next(iter(data.values()))[0]; datasets = [str(d) for d in first['datasets']]; am = [str(m) for m in first['after_methods']]
     out, L = {'methods': np.array(am), 'datasets': np.array(datasets), 'after_methods': np.array(am)}, []
     for ds in datasets:
         for r, v in data.items():
@@ -59,22 +58,17 @@ def compute(ctx):
             L += ['', f'### {ds}, {r} ({len(st)} seeds, {n} recordings in the first; mean over recordings, SE over seeds)', '',
                   'A fresh ICA + ICLabel is fitted on each method\'s output (the same component count), and its power is scaled to the output\'s real power, as a share of raw\'s total power. noise removed = 1 - noise power after / before (noise = the hard artifact classes, class above the threshold); non-noise kept = (total - noise power) after / before; soft noise removed = the same with each component power weighted by its ICLabel artifact probability (no cut-off; ICLabel itself stays below 1 because it removes only the hard-flagged components); brain-labelled kept = the brain class alone (the refit relabels, so it can pass 1); comps after = components of the fresh ICA by hard class.', '',
                   '| method | noise removed | soft noise removed | noise left | non-noise kept | brain-labelled kept | brain comps after | artifact comps after |', '|---|---|---|---|---|---|---|---|']
-            ms = {k: mean_se([s[k] for s in st]) for k in ('removed', 'sremoved', 'left', 'kept', 'bkept', 'sleft', 'skept', 'bins', 'fbins', 'cls_left', 'prob_left', 'premoved', 'pleft', 'pkept', 'pbins') if all(k in s for s in st)}
+            ms = {k: mean_se([s[k] for s in st]) for k in ('removed', 'sremoved', 'left', 'kept', 'bkept', 'bins', 'cls_left', 'prob_left', 'premoved', 'pleft', 'pkept', 'pbins')}
             for k, (mu, se) in ms.items():
                 out[f'{ds}__{r}__{k}'] = mu; out[f'{ds}__{r}__{k}_se'] = se
-            if 'cls_left' in ms:
-                mu_c = ms['cls_left'][0]
-                L_cls = ['', f'Soft power left by ICLabel class (fresh ICA on each output; after / raw), {ds}:', '', '| method | ' + ' | '.join(CLASS_COLS) + ' |', '|---|' + '---|' * len(CLASS_COLS)]
-                L_cls += [f'| {m} | ' + ' | '.join(f'{v:.2f}' for v in mu_c[j]) + ' |' for j, m in enumerate(am) if m in current([m])]
-                if 'prob_left' in ms:
-                    L_cls += ['', f'Summed ICLabel probability left by class (expected component count, power not weighed; after / raw), {ds}:', '', '| method | ' + ' | '.join(CLASS_COLS) + ' |', '|---|' + '---|' * len(CLASS_COLS)]
-                    L_cls += [f'| {m} | ' + ' | '.join(f'{v:.2f}' for v in ms['prob_left'][0][j]) + ' |' for j, m in enumerate(am) if m in current([m])]
-            else:
-                L_cls = []
+            L_cls = []
+            for key, what in (('cls_left', 'Soft power left by ICLabel class (fresh ICA on each output; after / raw)'),
+                              ('prob_left', 'Summed ICLabel probability left by class (expected component count, power not weighed; after / raw)')):
+                L_cls += ['', f'{what}, {ds}:', '', '| method | ' + ' | '.join(CLASS_COLS) + ' |', '|---|' + '---|' * len(CLASS_COLS)]
+                L_cls += [f'| {m} | ' + ' | '.join(f'{v:.2f}' for v in ms[key][0][j]) + ' |' for j, m in enumerate(am) if m in current([m])]
             af = {}
-            if all('after' in s for s in st):
-                for f in st[0]['after']:
-                    mu, se = mean_se([s['after'][f] for s in st]); af[f] = (mu, se); out[f'{ds}__{r}__after_{f}'] = mu; out[f'{ds}__{r}__after_{f}_se'] = se
+            for f in st[0]['after']:
+                mu, se = mean_se([s['after'][f] for s in st]); af[f] = (mu, se); out[f'{ds}__{r}__after_{f}'] = mu; out[f'{ds}__{r}__after_{f}_se'] = se
             cell = lambda k, j, d=2: f'{ms[k][0][j]:.{d}f} ({ms[k][1][j]:.2f})'
             for j, m in enumerate(am):
                 if m not in current([m]):
@@ -106,33 +100,37 @@ def compute(ctx):
 
 
 def draw_task(ctx, z, recs):
-    """Task information after each method (one figure): change of the balanced accuracy against raw, per labelled dataset."""
+    """Task information after each method: change of the balanced accuracy against raw, a row per labelled dataset, a column per probe
+    (within-subject 5-fold CV, leave-one-subject-out); the shuffled-label score is the chance level."""
     if 'task_datasets' not in z.files:
         return
     tm = [str(m) for m in z['task_methods']]; tds = [str(d) for d in z['task_datasets']]; r = recs[0]
     tags = [(t, n) for t, n in (('task', 'within-subject 5-fold CV'), ('tasklo', 'leave-one-subject-out')) if any(f'{t}__{ds}__{r}__draw_raw' in z.files for ds in tds)]
-    fig, axes = plt.subplots(len(tags), len(tds), figsize=(6.5 * len(tds), 4.2 * len(tags) + 2.2), sharey=True, squeeze=False)
-    for row, (tag, tname) in enumerate(tags):
-        for a, ds in zip(axes[row], tds):
-            shown = [m for m in current(tm) if m not in ('raw', 'shuffled labels', 'random-removed')]; y = np.arange(len(shown))[::-1]
-            mu = [z[f'{tag}__{ds}__{r}__draw_{m}'] for m in shown]; se = [z[f'{tag}__{ds}__{r}__draw_{m}_se'] for m in shown]
+    shown = [m for m in current(tm) if m not in ('raw', 'shuffled labels', 'random-removed')]; y = np.arange(len(shown))[::-1]
+    fig, axes = plt.subplots(len(tds), len(tags), figsize=(6.5 * len(tags) + 1, 2.6 * len(tds) + 3), sharex='col', squeeze=False)
+    for row, ds in enumerate(tds):
+        for c, (tag, tname) in enumerate(tags):
+            a = axes[row, c]; key = f'{tag}__{ds}__{r}'
+            if f'{key}__draw_raw' not in z.files:
+                a.axis('off'); a.text(0.5, 0.5, f'{ds}: no {tname} score', ha='center', va='center', fontsize=8); continue
+            mu = [z[f'{key}__draw_{m}'] if f'{key}__draw_{m}' in z.files else np.nan for m in shown]; se = [z[f'{key}__draw_{m}_se'] if f'{key}__draw_{m}_se' in z.files else 0 for m in shown]
             a.barh(y, mu, 0.7, xerr=se, color=[COLORS.get(m, '#888888') for m in shown]); a.axvline(0, color='k', lw=.8)
-            a.set_yticks(y); a.set_yticklabels(shown, fontsize=9)
-            if row == len(tags) - 1:
-                a.set_xlabel('change in balanced accuracy against raw\n(mean over subjects; line = SE over seeds)', fontsize=9)
-            a.set_title(f'{ds}, {tname}:\nraw {float(z[f"{tag}__{ds}__{r}__acc_raw"]):.3f} (shuffled labels {float(z[f"{tag}__{ds}__{r}__acc_shuffled labels"]):.3f}, nominal chance {1 / (4 if ds == "BNCI2014001" else 2):.2f})', fontsize=9)
-    fig.suptitle('Does the removal hurt the downstream task? Shrinkage LDA on each method\'s output, within subject (5-fold CV) and leave-one-subject-out\n(MI: BNCI2014001 band power; P300: BNCI2014009 epoch). Left of 0 = lost task information.', fontsize=9)
-    fig.text(0.01, 0.285, 'Balanced accuracy: per subject, every method is applied to the subject trials, then a shrinkage LDA (lsqr, automatic shrinkage) is trained and tested with 5-fold stratified cross-validation (shuffled, seed 0); each trial gets one out-of-fold prediction and the score is the mean recall per class. '
-             'Leave-one-subject-out: the LDA is trained on the other subjects\' outputs of the same method and tested on the held-out subject; every subject\'s features are standardised over its own trials (no labels). Features: motor imagery = log variance of the 8-30 Hz band, samples 300-700, per channel; P300 = the signal averaged in blocks of 8 samples, per channel.', fontsize=7.5, va='top', wrap=True)
-    fig.tight_layout(rect=describe(fig, [m for m in current(tm) if m not in ('raw', 'random-removed')], top=0.32)); out = ctx.figure('denoise', 'task_denoise.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
+            a.set_yticks(y); a.set_yticklabels(shown, fontsize=8)
+            ch = f' (shuffled labels {float(z[f"{key}__acc_shuffled labels"]):.3f})' if f'{key}__acc_shuffled labels' in z.files else ''
+            a.set_title(f'{ds}, {tname}: raw {float(z[f"{key}__acc_raw"]):.3f}{ch}', fontsize=8)
+    for c in range(len(tags)):
+        axes[-1, c].set_xlabel('change in balanced accuracy against raw\n(mean over subjects; line = SE over seeds)', fontsize=9)
+    fig.suptitle('Does the removal hurt the downstream task? Shrinkage LDA on each method\'s output; left of 0 = lost task information. Features: MI log variance '
+                 '8-30 Hz; P300 8-sample block means; SSVEP log power 5-45 Hz; sleep and clinical log band power (per channel). Within subject: 5-fold stratified '
+                 'CV; leave-one-subject-out: trained on the other subjects (TUAB, one label per recording: between-subject standardisation). Up to 12 subjects '
+                 'and 300 trials each; no ICA rows below 3 channels (Sleep_EDFx).', fontsize=9, wrap=True)
+    fig.tight_layout(rect=describe(fig, [m for m in current(tm) if m not in ('raw', 'random-removed')], top=0.12)); out = ctx.figure('denoise', 'task.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
 
 
 def class_panel(a, z, ds, r, key='cls_left'):
     """On axis a: which kinds of noise each method takes out, by a fresh ICA + ICLabel on its output: each ICLabel class's soft power
     (component power x the class probability) left, after / raw (1 = untouched), mean over seeds; brain and other shown as what should stay."""
     am = [str(m) for m in z['after_methods']]; shown = [m for m in current(am) if m != 'raw']
-    if f'{ds}__{r}__{key}' not in z.files:
-        a.axis('off'); a.text(0.5, 0.5, 'no per-class numbers\n(rerun the pretrain panel denoiser_ica)', ha='center', va='center', fontsize=9); return
     mu, se = z[f'{ds}__{r}__{key}'], z[f'{ds}__{r}__{key}_se']
     order = [CLASS_COLS.index(c) for c in ('eye', 'muscle', 'heart', 'line noise', 'channel noise', 'brain', 'other')]
     w = 0.8 / len(shown); x = np.arange(len(order))
@@ -146,13 +144,10 @@ def class_panel(a, z, ds, r, key='cls_left'):
     a.set_title('by ICLabel class, power: fresh ICA on each output\n(power x class probability; artifacts left of the line, lower is better)' if key == 'cls_left' else
                 'by ICLabel class, probability: fresh ICA on each output\n(class probability summed over components, power not weighed)', fontsize=9)
 
+
 def prob_row(ax, z, ds, r, methods, shown):
     """Second row: the first row's panels read on ICLabel probabilities instead of power (each component counts by its class probability,
-    whatever its power, so the strongest class does not dominate). No per-window form: targeting is power only."""
-    if f'{ds}__{r}__premoved' not in z.files:
-        for a in ax:
-            a.axis('off')
-        ax[0].text(0.5, 0.5, 'no probability numbers\n(rerun the pretrain panel denoiser_ica)', ha='center', va='center', fontsize=9); return
+    whatever its power, so the strongest class does not dominate); targeting on the per-window soft artifact share (each window counts once)."""
     g = lambda k, j: (z[f'{ds}__{r}__{k}'][j], z[f'{ds}__{r}__{k}_se'][j])
     a = ax[0]
     for m in current(methods):
@@ -166,18 +161,15 @@ def prob_row(ax, z, ds, r, methods, shown):
     a.set_yticks(y); a.set_yticklabels(shown, fontsize=8); a.axvline(1, color='k', lw=.6, ls=':'); a.set_xlabel('artifact probability left (summed, share of before)')
     a.set_title('noise left, probability: fresh ICA on each output', fontsize=9)
     a = ax[2]
-    if f'{ds}__{r}__pbins' in z.files:
-        for m in shown:
-            a.plot(np.arange(1, 6), z[f'{ds}__{r}__pbins'][methods.index(m)], 'o-', color=COLORS.get(m, '#888888'), lw=1.2, ms=4)
-        a.axhline(0, color='k', lw=.6); a.set_xlabel('windows ranked by raw artifact share (1 = lowest, 5 = highest)'); a.set_ylabel("share of the bin's artifact share removed")
-        a.set_title("targeting, probability: fresh ICA on each output\n(per window: artifact probability x the component's share of that window; each window counts once)", fontsize=9)
-    else:
-        a.axis('off')
+    for m in shown:
+        a.plot(np.arange(1, 6), z[f'{ds}__{r}__pbins'][methods.index(m)], 'o-', color=COLORS.get(m, '#888888'), lw=1.2, ms=4)
+    a.axhline(0, color='k', lw=.6); a.set_xlabel('windows ranked by raw artifact share (1 = lowest, 5 = highest)'); a.set_ylabel("share of the bin's artifact share removed")
+    a.set_title("targeting, probability: fresh ICA on each output\n(per window: artifact probability x the component's share of that window; each window counts once)", fontsize=9)
     class_panel(ax[3], z, ds, r, 'prob_left')
 
 
 def draw(ctx):
-    z = np.load(ctx.numbers('denoise', 'denoiser_ica.npz')); methods = [str(m) for m in z['methods']]; am = [str(m) for m in z['after_methods']]; recs = [str(r) for r in z['recipes']]; col = color_of(recs)
+    z = np.load(ctx.numbers('denoise', 'denoiser_ica.npz')); methods = [str(m) for m in z['methods']]; recs = [str(r) for r in z['recipes']]
     for ds in map(str, z['datasets']):
         rd = [r for r in recs if f'{ds}__{r}__removed' in z.files]
         if not rd:

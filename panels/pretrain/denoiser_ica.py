@@ -7,8 +7,10 @@ version weights a component's power by its summed artifact probability, no cut-o
 Main read (fresh): a new ICA with the same number of components (channels - 1, the same rule for every method) and ICLabel is fitted on each method's output, and its component power is scaled to the output's real power
 (a share of raw's total power). Saved per method ('after' fields): artifact / brain power (hard and soft), the hard artifact power per fifth of the windows ranked by raw soft artifact share (targeting), absolute powers, and
 the counts of brain and artifact components. The group panel turns them into noise removed = 1 - noise power after / before and non-noise lost. The refit relabels what is left, so non-noise kept can pass 1.
-Fixed read (check): every output is also read through fit A's unmixing (hart / hbrain, soft sart / sbrain), per ICLabel class, as a share of raw's power; it cannot relabel.
-Methods: panels/shared/denoise_methods.py; the atom removals use each qlet's class read on the recording's own windows. Grounding: raw reads noise left 1 and brain kept 1; ICLabel's hard artifact power is 0 by construction
+Fixed read (check): every output is also read through fit A's unmixing (hart / hbrain, soft sart / sbrain) as a share of raw's power; it cannot relabel. Used for the
+grounding check only (the group panel shows the fresh read). Also per output: per-class soft power and summed probability (soft_<class>, prob_<class>) and the
+per-window soft artifact share per fifth (pbin<b>), for the group's probability row.
+Methods: panels/shared/denoise_methods.py. Grounding: raw reads noise left 1 and brain kept 1; ICLabel's hard artifact power is 0 by construction
 (printed GROUNDING ok / FAIL). ICLabel is the reference, so it cannot be beaten; the question is how near each other method gets without ICA."""
 
 import os

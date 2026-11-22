@@ -1,14 +1,14 @@
-"""denoiser_ica_events: where does a denoiser act, judged by the experts' annotations (TUAR, TUEV)? -> pretrain/analysis/denoiser_ica_events.npz (numbers only; the group panel denoiser_ica_events draws).
-Per recording up to --ev-windows windows of each annotation group (TUAR: background, eye movement, muscle, electrode, chewing, mixed; TUEV: background, eyem, artf, spsw, gped, pled), one scale per recording. Every method is applied
-to the recording's windows (panels/shared/denoise_methods.py). Two readings that need no retraining and no ICLabel label:
-  removed: per group and band (1-4, 4-8, 8-13, 13-30, 30-45 Hz, and 1-45 Hz) the share of the raw power the method took away, 1 - power after / power before. A denoiser that targets the artifact removes more in the artifact groups
-    than in background, and the type's own band (muscle: 30-45 Hz) the most; one that keeps the clinical events (TUEV spsw / gped / pled) removes no more there than in background.
-  auc_loro: [recordings, methods], the AUC of the artifact probability of score_loro on the labelled windows (artifact groups against background; the TUEV events are not in it), read on the raw windows (method 'raw': the quality of the detector itself) and on each method's output.
-  shift: [recordings, methods], how far each method's windows lie from the raw windows in the detector's feature space (squared Mahalanobis distance / dimension, median over windows; raw on held-out folds = the baseline, about 1). A method far above it
-    hands the detector windows it never saw, so its score and AUC are not trustworthy there. No labels needed.
-  bin_removed: targeting, the windows of a recording ranked by their raw 1-45 Hz power (no label) in five bins, the power removed in each bin (1 = highest raw power); bin_art: the share of each bin annotated artifact.
-  score_loro: the same read with one shared detector: trained on the RAW windows of every other recording (leave-one-recording-out; each recording's features standardised with the raw windows' own mean and spread, and the method's
-    output with those same numbers, so a shift of the output is kept), read on the held-out recording's raw windows and each method's output."""
+"""denoiser_ica_events: where does a denoiser act, judged by the experts' annotations (TUAR, TUEV)? -> pretrain/analysis/denoiser_ica_events.npz
+(numbers only; the group panel denoiser_ica_events draws). Every method denoises 5 s windows (the model's input); every reading is on clean 1 s
+segments of the outputs (since 2026-11-22): TUEV the annotated middle second (each annotation is 1 s); TUAR the segments one annotation type
+covers entirely, background = segments no annotation touches (`segment_types`; windows sampled as background have none at all). --ev-recs
+recordings per dataset get every method, picked so each artifact group (TUEV: and clinical event) is in >= COVER of them (`pick_recordings`).
+  removed: per group and band (1-4, 4-8, 8-13, 13-30, 30-45 Hz, and 1-45 Hz) the share of the raw power the method took away, 1 - after / before.
+  score_loro / det_loro / auc_loro: one detector per dataset, trained on the raw segments of every other qualifying recording (leave-one-
+    recording-out; pooled per-channel features, logistic regression; TUAR every artifact type, TUEV eye only), read on the held-out recording's
+    raw and denoised segments: mean artifact probability per group, share of segments above 0.5, AUC (artifact groups against background).
+  shift: how far a method's segments lie from the raw ones in the detector's feature space (squared Mahalanobis distance / dimension, median).
+  bin_removed / bin_art: targeting, segments ranked by raw 1-45 Hz power in five bins, power removed per bin and the bin's annotated share."""
 import numpy as np
 
 from panels.core.numbers import save_npz

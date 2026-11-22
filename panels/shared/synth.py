@@ -11,7 +11,7 @@ from panels.shared.task_filter.cells import FS, MONT
 from panels.shared.task_filter.tests import hann_at
 
 NOISE = ('eye', 'muscle', 'electrode', 'line')
-TITLE = {'eye': 'eye (blink + saccade)\nfrontal 1-10 Hz power', 'muscle': 'muscle (measured TUAR maps)\n20-90 Hz power', 'electrode': 'electrode pop\npair peak amplitude, squared', 'line': 'line 50/60 Hz (measured)\npower vs clean total, dB - 13 (power'}
+TITLE = {'eye': 'eye (blink + saccade)\nfrontal 1-10 Hz power', 'muscle': 'muscle (measured TUAR maps)\n20-90 Hz power', 'electrode': 'electrode pop\npair peak amplitude, squared', 'line': 'line 50/60 Hz (measured)\npower vs clean total, dB - 18'}
 EMGMAP = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'emg_maps.json')))   # 76 TUAR recordings' muscle maps, event durations, channel correlation (card 2026-11-22-muscle-injection)
 EOG = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'eog_maps.json')))   # measured blink / saccade maps, width, size (card 2026-11-20-eye-injection)
 HP = butter(4, 0.5, btype='highpass', fs=FS, output='sos')                     # the cache's band-pass low edge (configs/compile.json), so a saccade step decays like in the data

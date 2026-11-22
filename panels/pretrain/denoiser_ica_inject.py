@@ -1,5 +1,5 @@
 """denoiser_ica_inject: third definition of noise, noise we add ourselves -> pretrain/analysis/denoiser_ica_inject_<dataset>.npz (numbers only; the group panel denoiser_ica_inject draws). Windows of a mostly clean dataset
-(--inj-dataset) get one artificial noise added (panels/shared/synth.py: eye blink + step, muscle burst, electrode pop, 60 Hz line) at --inj-levels dB over the window's own clean value of the quantity that noise is scored on.
+(--inj-dataset) get one artificial noise added (panels/shared/synth.py: measured eye, measured muscle, electrode pop, measured line) at --inj-levels dB over the window's own clean value of the quantity that noise is scored on.
 Both the clean windows x and the noise n are known, so every method's output c (panels/shared/denoise_methods.py, applied to x + n) is regressed on them, c ~ s*x + a*n over the recording: s = signal kept (1 = all),
 a = noise left (1 = untouched, 0 = gone). Raw reads s = a = 1. SNR change = 20 log10(s / a) (0 = no change, > 0 cleaner); rrmse = ||c - x|| / ||x|| (raw = the noise's own size). Saved per kind and level, [recordings, methods]:
 <kind>__<db>__{signal,left,rrmse}; eye also {blink_left,step_left} (c ~ s*x + a_b*blink + a_s*step: the two parts scored apart, since the step carries most of the eye's
