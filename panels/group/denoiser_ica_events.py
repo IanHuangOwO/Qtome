@@ -46,10 +46,10 @@ def draw(ctx):
         print('  no denoiser_ica_events numbers: run the pretrain panel denoiser_ica_events on each backbone'); return
     v = next(iter(data.values())); methods = [str(m) for m in v[0]['methods']]; dsets = [str(d) for d in v[0]['datasets']]; bands = [str(b) for b in v[0]['bands']]
     shown = [m for m in current(methods) if m != 'raw']; ix = [methods.index(m) for m in shown]; L = []
-    fig = plt.figure(figsize=(13 * len(dsets), 11)); gs = fig.add_gridspec(2, 2 * len(dsets), width_ratios=[4, 1] * len(dsets))
-    A = np.empty((2, len(dsets)), object); AU = []                        # A[0, r]: power removed; A[1, r]: detector change; AU[r]: the detector's AUC (its reliability)
-    for r in range(len(dsets)):
-        A[0, r] = fig.add_subplot(gs[0, 2 * r:2 * r + 2]); A[1, r] = fig.add_subplot(gs[1, 2 * r]); AU.append(fig.add_subplot(gs[1, 2 * r + 1]))      # top: power removed per annotation group; bottom: the detector's artifact probability (since 2026-11-22: one figure)
+    A = np.empty((2, len(dsets)), object); AU = []; FIGS = {}            # per dataset one figure (since 2026-11-22): A[0, r] power removed, A[1, r] detector, AU[r] its AUC
+    for r, ds_ in enumerate(dsets):
+        fig = plt.figure(figsize=(14, 11)); gs = fig.add_gridspec(2, 2, width_ratios=[4, 1]); FIGS[ds_] = fig
+        A[0, r] = fig.add_subplot(gs[0, :]); A[1, r] = fig.add_subplot(gs[1, 0]); AU.append(fig.add_subplot(gs[1, 1]))
     for r, ds in enumerate(dsets):
         groups = [str(g) for g in v[0][f'{ds}__groups']]; rem = per_seed(v, 'removed', ds); n = per_seed(v, 'n', ds)
         if n is not None:
@@ -108,10 +108,13 @@ def draw(ctx):
         if au is not None:                                                # the detector's own quality, on raw
             A[1, r].set_title(f'{ds}: mean artifact probability of the raw-trained detector (dashed: raw; dotted: 0.5; detector AUC on raw {np.nanmean(au[:, 0]):.2f})'
                               + (' WEAK DETECTOR' if ds in NOSCORE else ''), fontsize=9, color='#a61c1c' if ds in NOSCORE else 'k')
-    fig.suptitle('Expert annotations (TUAR artifacts, TUEV artifacts and clinical events). Top: share of raw power removed per annotation group (green = clinical events, '
+    for r, ds in enumerate(dsets):                                        # one figure per dataset: annotation_denoise_<ds>.png
+        import textwrap
+        cap = f'{ds}: ' + ('Expert annotations (TUAR artifacts, TUEV artifacts and clinical events). Top: share of raw power removed per annotation group (green = clinical events, '
                  'to be kept).\nBottom: a detector trained on the raw windows (artifact vs background, other recordings), read on each output: the mean artifact probability of each group\'s '
                  'windows (dashed: raw; dotted: the 0.5 decision line). Good = lower than raw on the artifact groups, unchanged on background and clinical events.\n* fewer than %d windows per recording in that group. Right of each detector panel: the detector\'s AUC on '
-                 'each output (its reliability; raw dashed). Trade-off, targeting and output shift: in the table (denoiser_ica_events.md).' % LOW, fontsize=9)
-    h, l = A[0, 0].get_legend_handles_labels(); fig.legend(h, l, fontsize=8, loc='center right')
-    fig.tight_layout(rect=describe(fig, shown, top=0.12)[:2] + (0.88, 0.95)); out = ctx.figure('denoise', 'annotations', 'annotation_denoise.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
+                 'each output (its reliability; raw dashed). Trade-off, targeting and output shift: in the table (denoiser_ica_events.md).' % LOW)
+        fig = FIGS[ds]; fig.suptitle('\n'.join(textwrap.fill(t, 175) for t in cap.split('\n')), fontsize=9)
+        h, l = A[0, r].get_legend_handles_labels(); fig.legend(h, l, fontsize=8, loc='center right')
+        fig.tight_layout(rect=describe(fig, shown, top=0.14)[:2] + (0.82, 0.93)); out = ctx.figure('denoise', 'annotations', f'annotation_denoise_{ds}.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
     open(ctx.numbers('denoise', 'denoiser_ica_events.md'), 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
