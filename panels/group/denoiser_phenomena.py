@@ -17,6 +17,7 @@ from panels.shared.noise import COLORS
 PRESETS = set()
 FRONT = ('ICLabel', 'ASR 5')                            # the methods without the backbone first, then the backbone, then what is built on it
 NO_DECODE = ('TUAB',)
+HIDE = ('refill + ICLabel no eye',)                     # not drawn here (user 2026-11-23): keeping eye is irrelevant to the task signal
 
 
 def compute(ctx):
@@ -47,7 +48,7 @@ def draw(ctx):
         print('  no denoiser_phenomena numbers: run the pretrain panel denoiser_phenomena on each backbone'); return
     seeds = next(v for v in data.values() if v); first = seeds[0]
     dsets = [str(d) for d in first['datasets'] if all(str(d) in [str(x) for x in s['datasets']] for s in seeds)]
-    methods = current([str(m) for m in first[f'{dsets[0]}__methods']])
+    methods = [m for m in current([str(m) for m in first[f'{dsets[0]}__methods']]) if m not in HIDE]
     methods.sort(key=lambda m: FRONT.index(m) if m in FRONT else len(FRONT))         # stable: the backbone-based methods keep their run order
     x = np.arange(len(dsets)); n = len(methods) + 1; w = 0.85 / n
     fig, axes = plt.subplots(4, 1, figsize=(max(12, 1.1 * len(dsets) * n * 0.35), 14.5), sharex=True)
