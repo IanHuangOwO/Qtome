@@ -15,7 +15,15 @@ with the raw one over its entries, ratio = <raw, recon> / <raw, raw> (the share 
 then averaged; between subjects: over the recording means; ssvep: the own-over-other value over its standard deviation across trials). The
 summary SNR is the mean d over the entries where the raw effect is strongest (top 10% of |raw effect|, the expected phenomenon), signed by the
 raw effect: snr_raw against snr_rec (the same entries). The windows (seeded per recording) are the same for every backbone.
-Datasets whose ICA cannot run (too few channels: Sleep_EDFx) keep no recording."""
+Decoding (since 2026-11-23, replaces the denoiser_ica_task panel): on the same trials (every class of the recording, up to --ph-trials each;
+between-subject datasets: the contrast classes), the balanced accuracy of raw and every method's output, with one standard pipeline per
+paradigm (DECODE): mi = 8-30 Hz covariance (OAS) -> tangent space -> logistic regression; erp = 1-20 Hz xDAWN covariances -> tangent space
+-> logistic regression; band = log band power -> shrinkage LDA; all within subject, stratified 5-fold CV with fixed folds (paired across
+methods); ssvep = CCA against sine / cosine references at each class's stimulus frequency and 2 harmonics (no training, no folds);
+between-subject datasets (TUAB, ADFTD): band features, leave-one-recording-out over the recordings, trial predictions pooled. Chance =
+the same score on raw with shuffled labels (between: recording labels shuffled). Saved: <ds>__acc [recordings, raw + methods],
+<ds>__acc_methods, <ds>__acc_chance [recordings] (between-subject: one row).
+No ICA rows below 3 channels (Sleep_EDFx)."""
 import os
 
 import numpy as np
@@ -45,12 +53,14 @@ EFFECTS = {
     'Kalunga2016': ('ssvep', {0: 13.0, 1: 17.0, 2: 21.0}, False),
     'Wang2016_dev': ('ssvep', {i: f for i, f in enumerate([10 + 0.2 * k for k in range(30)] + [8 + 0.2 * k for k in range(10)])}, False),
 }
+DECODE = {'BNCI2014001': 'mi', 'BNCI2014004': 'mi', 'PhysionetMI': 'mi', 'BNCI2015001': 'mi', 'BNCI2014008': 'erp', 'BNCI2014009': 'erp',
+          'Nakanishi2015': 'ssvep', 'Kalunga2016': 'ssvep', 'Wang2016_dev': 'ssvep'}               # the rest: band
 
 
 def add_args(flags):
     flags.add('--ph-datasets', nargs='+', default=list(EFFECTS), help='denoiser_phenomena: the finetune datasets')
     flags.add('--ph-recs', type=int, default=10, help='denoiser_phenomena: recordings per dataset (between-subject effects: per class)')
-    flags.add('--ph-trials', type=int, default=30, help='denoiser_phenomena: trials per class and recording')
+    flags.add('--ph-trials', type=int, default=40, help='denoiser_phenomena: trials per class and recording (30 before 2026-11-23)')
     flags.add('--filter-source', default='multi', help="'multi' or a dataset name")
     flags.add('--filter-sources', nargs='+', help='the datasets whose heads build the multi filter (default: task_filter/fit.py SOURCES)')
     flags.add('--nr-thr', type=float, default=0.5, help='denoiser_ica: ICLabel probability for the ICLabel method')
@@ -83,10 +93,65 @@ def ssvep_feat(x, y, freqs):
 def pick(ds, f, classes, n, rng):
     """One recording -> (x [N, C, T], y [N]) with up to n trials of each class, or None."""
     z = np.load(f); y = z['labels']; T = int(z['valid_end'][0]); sel = []
-    for c in classes:
+    for c in (np.unique(y) if classes is None else classes):
         k = np.flatnonzero(y == c)
         sel += list(rng.permutation(k)[:n])
     return (z['data'][np.sort(sel)][..., :T].astype(np.float64), y[np.sort(sel)]) if sel else None
+
+
+def _bp(x, lo, hi):
+    from scipy.signal import butter, sosfiltfilt
+    return sosfiltfilt(butter(4, [lo, hi], 'bandpass', fs=FS, output='sos'), x, axis=-1)
+
+
+def cca_pred(x, freqs):
+    """SSVEP, no training: per trial the class whose sine / cosine references (stimulus frequency, 3 harmonics) have the largest canonical
+    correlation with the channels."""
+    t = np.arange(x.shape[-1]) / FS; cls = sorted(freqs)
+    Q = [np.linalg.qr(np.stack([fn(2 * np.pi * h * freqs[c] * t) for h in (1, 2, 3) for fn in (np.sin, np.cos)], 1))[0] for c in cls]
+    out = []
+    for w in x:
+        qx = np.linalg.qr(w.T - w.T.mean(0))[0]
+        out.append(cls[int(np.argmax([np.linalg.svd(qx.T @ q, compute_uv=False)[0] for q in Q]))])
+    return np.array(out)
+
+
+def decode(kind, x, y, freqs=None):
+    """Within-subject balanced accuracy of one recording's trials x [N, C, T] with labels y; nan when a class has < 2 trials."""
+    from sklearn.metrics import balanced_accuracy_score as bacc
+    if kind == 'ssvep':
+        return bacc(y, cca_pred(x, freqs))
+    u, c = np.unique(y, return_counts=True)
+    if len(u) < 2 or c.min() < 2:
+        return np.nan
+    from sklearn.discriminant_analysis import LinearDiscriminantAnalysis as LDA
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import StratifiedKFold, cross_val_predict
+    from sklearn.pipeline import make_pipeline
+    from pyriemann.estimation import Covariances, XdawnCovariances
+    from pyriemann.tangentspace import TangentSpace
+    if kind == 'mi':
+        X, clf = _bp(x, 8, 30), make_pipeline(Covariances('oas'), TangentSpace(), LogisticRegression(max_iter=1000))
+    elif kind == 'erp':
+        X, clf = _bp(x, 1, 20), make_pipeline(XdawnCovariances(4, estimator='oas', xdawn_estimator='oas'), TangentSpace(), LogisticRegression(max_iter=1000))
+    else:
+        X, clf = band_feat(x).reshape(len(x), -1), LDA(solver='lsqr', shrinkage='auto')
+    return bacc(y, cross_val_predict(clf, X, y, cv=StratifiedKFold(min(5, c.min()), shuffle=True, random_state=0)))
+
+
+def decode_between(F, Y, rng):
+    """Leave-one-recording-out over recordings with one label each: F [recordings][N, F] band features, Y [recordings] labels ->
+    balanced accuracy of the pooled trial predictions (training-set standardisation, shrinkage LDA)."""
+    from sklearn.discriminant_analysis import LinearDiscriminantAnalysis as LDA
+    from sklearn.metrics import balanced_accuracy_score as bacc
+    yt, yp = [], []
+    for k in range(len(F)):
+        tr = [j for j in range(len(F)) if j != k]; Xtr = np.concatenate([F[j] for j in tr]); ytr = np.concatenate([np.full(len(F[j]), Y[j]) for j in tr])
+        if len(np.unique(ytr)) < 2:
+            continue
+        mu, sd = Xtr.mean(0), Xtr.std(0) + 1e-9; m = LDA(solver='lsqr', shrinkage='auto').fit((Xtr - mu) / sd, ytr)
+        yp += list(m.predict((F[k] - mu) / sd)); yt += [Y[k]] * len(F[k])
+    return bacc(yt, yp) if yt else np.nan
 
 
 def _stats(v, y, kind):
@@ -127,7 +192,8 @@ def compute(ctx):
             chans, idx = D.channels(ds); mchans, apply = build(tf, ds, ctx.args.nr_thr); assert list(mchans) == list(chans), (mchans, chans)
         except Exception as e:
             print(f'  {ds}: skipped ({type(e).__name__}: {e})'); continue
-        classes = sorted(spec) if kind == 'ssvep' else sorted({c for _, a, b in spec for c in (a, b)})
+        classes = sorted({c for _, a, b in spec for c in (a, b)}) if between else (sorted(spec) if kind == 'ssvep' else None)   # within: every class (ssvep: the stimulus ones)
+        dk = DECODE.get(ds, 'band'); acc, chance, BF, BY = {}, {}, {}, {}                                 # decoding; between: features and label per recording
         raw, var, ny = {}, {}, {}                                         # per recording: {class: (mean, var)} of raw and of each variant
         for f in D.recordings(ds):
             if (not between and len(raw) >= ctx.args.ph_recs) or (between and all(sum(1 for v in ny.values() if c in v) >= ctx.args.ph_recs for c in classes)):
@@ -146,6 +212,12 @@ def compute(ctx):
             raw[name] = _stats(feat(xr), y, kind); ny[name] = {int(c): int((y == c).sum()) for c in np.unique(y)}
             for m, v in outs.items():
                 var.setdefault(m, {})[name] = _stats(feat(v[..., :xr.shape[-1]]), y, kind)
+            sig = {'raw': xr, **{m: v[..., :xr.shape[-1]] for m, v in outs.items()}}
+            if between:
+                BY[name] = int(y[0]); BF[name] = {m: band_feat(v).reshape(len(v), -1) for m, v in sig.items()}
+            else:
+                acc[name] = {m: decode(dk, v, y, spec) for m, v in sig.items()}
+                chance[name] = decode(dk, xr, np.random.default_rng(int(name)).permutation(y), spec)
         if not raw:
             print(f'  {ds}: no recording'); continue
         contrasts = [('own - other stimulus frequency', 0, None)] if kind == 'ssvep' else spec
@@ -158,6 +230,15 @@ def compute(ctx):
             p = f'{ds}__{m}__'
             arrays.update({f'{p}rec': M, f'{p}d_rec': DM, f'{p}r': np.array(r), f'{p}ratio': np.array(ratio), f'{p}snr_rec': np.array(snr)})
             arrays[f'{ds}__snr_raw'] = np.array(snr_raw); line.append(f'{m}: r {r:.2f} ratio {ratio:.2f} SNR {snr:.2f}')
+        if between and len(BY) > 2:
+            names = list(BY); Y = [BY[k] for k in names]; rg = np.random.default_rng(0)
+            acc = {'all': {m: decode_between([BF[k][m] for k in names], Y, rg) for m in BF[names[0]]}}
+            chance = {'all': np.mean([decode_between([BF[k]['raw'] for k in names], list(rg.permutation(Y)), rg) for _ in range(3)])}
+        if acc:
+            am = ['raw'] + list(var)
+            arrays.update({f'{ds}__acc': np.array([[a.get(m, np.nan) for m in am] for a in acc.values()], float), f'{ds}__acc_methods': np.array(am),
+                           f'{ds}__acc_chance': np.array([chance[k] for k in acc], float)})
+            line.append('decoding ' + ' '.join(f'{m} {v:.2f}' for m, v in zip(am, np.nanmean(arrays[f'{ds}__acc'], 0))) + f' (chance {np.nanmean(arrays[f"{ds}__acc_chance"]):.2f})')
         done.append(ds)
         print(f'  {ds} ({kind}, {len(raw)} recordings), raw SNR {float(arrays[f"{ds}__snr_raw"]):.2f}; ' + '; '.join(line), flush=True)
     save_npz(ctx.numbers('denoiser_phenomena.npz'), datasets=np.array(done), bands=np.array([b[0] for b in BANDS]), **arrays)

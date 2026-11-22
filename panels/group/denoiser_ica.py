@@ -1,10 +1,10 @@
 """denoiser_ica (group): what each denoiser does to the noise defined by ICA + ICLabel -> denoise/ica/ica_denoise_<dataset>.png and
-denoise/denoiser_ica.md, from the pretrain panels denoiser_ica (and denoiser_ica_task) on each backbone; mean over a recipe's seeds, SE over
+denoise/denoiser_ica.md, from the pretrain panel denoiser_ica on each backbone; mean over a recipe's seeds, SE over
 them (one seed: over its recordings). Every output gets its own ICA + ICLabel (the fresh read; the fixed read through the raw windows' ICA is
 computed by the pretrain panel as its grounding check, not shown). Per dataset one figure, two rows of four panels: top on power (trade-off
 of noise removed against non-noise kept, noise left, targeting over fifths of the windows ranked by raw artifact share, power left per
-ICLabel class), bottom the same on ICLabel probabilities (each component counted by its class probability, power not weighed). Task tables
-(balanced accuracy change against raw) in the .md; the figure row is in phenomena.png. Grounding: raw = 0 removed, 1 kept; ICLabel about 1, 1."""
+ICLabel class), bottom the same on ICLabel probabilities (each component counted by its class probability, power not weighed).
+Task information: the decoding row of phenomena.png. Grounding: raw = 0 removed, 1 kept; ICLabel about 1, 1."""
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -44,7 +44,6 @@ def seed_stats(z, ds):
 
 def compute(ctx):
     data = load_all(ctx.groups, load_npz, 'denoiser_ica.npz')
-    task = load_all(ctx.groups, load_npz, 'denoiser_ica_task.npz')
     if not data:
         print('  no denoiser_ica numbers: run the pretrain panel denoiser_ica on each backbone'); return
     first = next(iter(data.values()))[0]; datasets = [str(d) for d in first['datasets']]; am = [str(m) for m in first['after_methods']]
@@ -76,25 +75,6 @@ def compute(ctx):
                 a = lambda f, d=2: f'{af[f][0][j]:.{d}f} ({af[f][1][j]:.2f})'
                 L.append(f'| {m} | {cell("removed", j)} | {cell("sremoved", j)} | {cell("left", j)} | {cell("kept", j)} | {cell("bkept", j)} | {a("brain_n", 1)} | {a("art_n", 1)} |')
             L += L_cls
-    if task:
-        for tag, suffix, what in (('task', '', 'shrinkage LDA, 5-fold CV per subject'), ('tasklo', '__loso', 'shrinkage LDA, leave-one-subject-out')):
-            L += ['', f'### Task information (balanced accuracy, {what}; change = method minus reference, mean over subjects, SE over seeds)', '']
-            for r, v in task.items():
-                tm = [str(m) for m in v[0]['methods']]
-                for ds in map(str, v[0]['datasets']):
-                    a = [s[ds + suffix] for s in v if ds + suffix in s and len(s[ds + suffix])]
-                    if not a:
-                        continue
-                    bal = [x[:, :, 0] for x in a]; ri = tm.index('raw')
-                    L += ['', f'#### {ds}, {r}, {tag} ({len(a)} seeds, {len(a[0])} subjects)', '', '| method | balanced accuracy | change vs raw |', '|---|---|---|']
-                    for j, m in enumerate(tm):
-                        if m == 'random-removed' or m not in current([m]):
-                            continue
-                        acc = mean_se([np.nanmean(b[:, j]) for b in bal]); d1 = mean_se([np.nanmean(b[:, j] - b[:, ri]) for b in bal])
-                        L.append(f'| {m} | {acc[0]:.3f} ({acc[1]:.3f}) | {d1[0]:+.3f} ({d1[1]:.3f}) |')
-                        for kk, vv in (('acc', acc), ('draw', d1)):
-                            out[f'{tag}__{ds}__{r}__{kk}_{m}'] = vv[0]; out[f'{tag}__{ds}__{r}__{kk}_{m}_se'] = vv[1]
-                    out[f'{tag}__{ds}__{r}__n'] = np.array(len(a[0])); out.setdefault('task_methods', np.array(tm)); out['task_datasets'] = np.array(sorted({*map(str, out.get('task_datasets', [])), ds}))
     np.savez(ctx.numbers('denoise', 'denoiser_ica.npz'), recipes=np.array(list(data)), **out)
     open(ctx.numbers('denoise', 'denoiser_ica.md'), 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
 

@@ -14,8 +14,8 @@ from panels.shared.task_filter.tests import iclabel_clean
 PRESETS = set()
 NEEDS_CHECKPOINT = False
 TASKS = {'BNCI2014001': 'mi', 'BNCI2015001': 'mi', 'BNCI2014009': 'p300',
-         'PhysionetMI': 'mi', 'BNCI2014004': 'mi', 'BNCI2014008': 'p300', 'Nakanishi2015': 'ssvep', 'Kalunga2016': 'ssvep',      # the rest: denoiser_ica_task's
-         'Sleep_EDFx': 'band', 'TUAB': 'band'}                         # wider set (2026-11-22, user)
+         'PhysionetMI': 'mi', 'BNCI2014004': 'mi', 'BNCI2014008': 'p300', 'Nakanishi2015': 'ssvep', 'Kalunga2016': 'ssvep',
+         'Sleep_EDFx': 'band', 'TUAB': 'band'}
 SIGNALS = ('raw', 'clean', 'random-removed', 'artifact-only', 'random-only')
 
 

@@ -31,7 +31,7 @@ def add_args(flags):
     flags.add('--filter-sources', nargs='+', help='the datasets whose heads build the multi filter (default: task_filter/fit.py SOURCES)')
     flags.add('--nr-thr', type=float, default=0.5, help='denoiser_ica: ICLabel probability for the ICLabel method')
     flags.add('--nr-patients', type=int, default=8, help='denoiser_ica: recordings per dataset (spread out)')
-    flags.add('--task-draws', type=int, default=3, help='denoiser_ica_task / _events: random component draws for the control rows')
+    flags.add('--task-draws', type=int, default=3, help='denoiser_ica_events: random component draws for the control rows')
     flags.add('--det-datasets', nargs='+', default=['TUAR', 'TUEV'], help='denoiser_ica_events: the datasets with annotated artifacts')
     flags.add('--ev-windows', type=int, default=20, help='denoiser_ica_events: windows per annotation group and recording')
     flags.add('--ev-recs', type=int, default=16, help='denoiser_ica_events: recordings per dataset that get every method (the detector trains on all qualifying ones; 16 since 2026-11-22, 8 left the detector AUC on a hard few)')
