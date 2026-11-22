@@ -1,6 +1,8 @@
-"""denoiser_phenomena (group): does each denoising method keep each finetune dataset's textbook effect? -> denoise/phenomena.png: r, ratio and
-SNR of every denoising method per dataset (first recipe, mean +- SE over its seeds; grey = raw SNR). Needs the pretrain panel denoiser_phenomena
-on each backbone (definitions there)."""
+"""denoiser_phenomena (group): does each denoising method keep each finetune dataset's task signal? -> denoise/phenomena.png: r, ratio and
+SNR of the textbook effect (no classifier), and a fourth row with the decoding change (within-subject shrinkage LDA, balanced accuracy minus
+raw's, mean over subjects) of every method per dataset (first recipe, mean +- SE over its seeds; grey = raw SNR). Needs the pretrain panels
+denoiser_phenomena and denoiser_ica_task on each backbone (definitions there); TUAB is left out of the decoding row (one label per recording:
+no within-subject score, and its leave-one-subject-out score is at chance with 12 recordings). Leave-one-subject-out: denoiser_ica.md."""
 import matplotlib
 
 matplotlib.use('Agg')
@@ -10,13 +12,31 @@ import numpy as np
 from panels.core.numbers import load_npz
 from panels.shared.methods import current
 from panels.shared.groups import load_all, mean_se
+from panels.shared.noise import COLORS
 
 PRESETS = set()
 FRONT = ('ICLabel', 'ASR 5')                            # the methods without the backbone first, then the backbone, then what is built on it
+NO_DECODE = ('TUAB',)
 
 
 def compute(ctx):
     pass
+
+
+def decode(ax, ctx, dsets, methods, x, w):
+    """Row 4: within-subject balanced accuracy of each method minus raw's (mean over subjects), mean +- SE over seeds; empty where not scored."""
+    task = load_all(ctx.groups, load_npz, 'denoiser_ica_task.npz'); seeds = next((v for v in task.values() if v), [])
+    ax.axhline(0, color='0.5', lw=0.5); ax.set_title('decoding: change in balanced accuracy against raw (within-subject 5-fold CV, shrinkage LDA; 0 = task information kept)', fontsize=9, fontweight='bold')
+    if not seeds:
+        return
+    tm = [str(m) for m in seeds[0]['methods']]; ri = tm.index('raw')
+    for i, m in enumerate(methods):
+        mu, se = [], []
+        for d in dsets:
+            a = [s[d][:, :, 0] for s in seeds if d in s and len(s[d])] if m in tm and d not in NO_DECODE else []
+            v = mean_se([np.nanmean(b[:, tm.index(m)] - b[:, ri]) for b in a]) if a else (np.nan, 0.0)
+            mu.append(v[0]); se.append(v[1])
+        ax.bar(x - 0.425 + (i + 1.5) * w, mu, w * 0.95, yerr=se, color=COLORS.get(m, '#888888'), capsize=1)
 
 
 def draw(ctx):
@@ -27,18 +47,19 @@ def draw(ctx):
     dsets = [str(d) for d in first['datasets'] if all(str(d) in [str(x) for x in s['datasets']] for s in seeds)]
     methods = current([str(m) for m in first[f'{dsets[0]}__methods']])
     methods.sort(key=lambda m: FRONT.index(m) if m in FRONT else len(FRONT))         # stable: the backbone-based methods keep their run order
-    cmap = plt.get_cmap('tab10'); x = np.arange(len(dsets)); n = len(methods) + 1; w = 0.85 / n
-    fig, axes = plt.subplots(3, 1, figsize=(max(12, 1.1 * len(dsets) * n * 0.35), 11), sharex=True)
+    x = np.arange(len(dsets)); n = len(methods) + 1; w = 0.85 / n
+    fig, axes = plt.subplots(4, 1, figsize=(max(12, 1.1 * len(dsets) * n * 0.35), 14.5), sharex=True)
     for ax, key, title in zip(axes, ('r', 'ratio', 'snr_rec'), ('r: effect map against the raw one', 'ratio: share of the raw effect kept (1 = all)',
                                                                  "SNR: Cohen's d of the effect on its strongest raw entries (grey = raw)")):
         if key == 'snr_rec':
             ax.bar(x - 0.425 + w / 2, [np.mean([float(s[f'{d}__snr_raw']) for s in seeds]) for d in dsets], w * 0.95, color='0.6', label='raw')
         for i, m in enumerate(methods):
             vals = [mean_se([[float(s[f'{d}__{m}__{key}'])] for s in seeds]) if f'{d}__{m}__{key}' in first else (np.array([np.nan]), np.array([0.0])) for d in dsets]
-            ax.bar(x - 0.425 + (i + 1.5) * w, [v[0][0] for v in vals], w * 0.95, yerr=[v[1][0] for v in vals], color=cmap(i % 10), capsize=1, label=m)
+            ax.bar(x - 0.425 + (i + 1.5) * w, [v[0][0] for v in vals], w * 0.95, yerr=[v[1][0] for v in vals], color=COLORS.get(m, '#888888'), capsize=1, label=m)
         if key != 'snr_rec':
             ax.axhline(1.0, color='0.5', ls=':', lw=0.8)
         ax.axhline(0, color='0.5', lw=0.5); ax.set_title(title, fontsize=9, fontweight='bold')
+    decode(axes[3], ctx, dsets, methods, x, w)
     axes[0].legend(fontsize=7, ncol=4); axes[-1].set_xticks(x); axes[-1].set_xticklabels(dsets, rotation=45, ha='right', fontsize=8)
-    fig.suptitle(f'Does each denoiser keep the datasets\' textbook effects, and raise their SNR? ({len(seeds)} seed(s); first 5 s of every trial)', fontsize=10)
+    fig.suptitle(f'Does each denoiser keep the datasets\' task signal? Textbook effect (rows 1-3, no classifier; first 5 s of every trial) and decoding (row 4); {len(seeds)} seed(s)', fontsize=10)
     fig.tight_layout(); out = ctx.figure('denoise', 'phenomena.png'); fig.savefig(out, dpi=130); plt.close(fig); print(f'  -> {out}')

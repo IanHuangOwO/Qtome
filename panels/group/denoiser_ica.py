@@ -1,10 +1,10 @@
-"""denoiser_ica (group): what each denoiser does to the noise defined by ICA + ICLabel -> denoise/ica/ica_denoise_<dataset>.png, denoise/task.png
-and denoise/denoiser_ica.md, from the pretrain panels denoiser_ica (and denoiser_ica_task) on each backbone; mean over a recipe's seeds, SE over
+"""denoiser_ica (group): what each denoiser does to the noise defined by ICA + ICLabel -> denoise/ica/ica_denoise_<dataset>.png and
+denoise/denoiser_ica.md, from the pretrain panels denoiser_ica (and denoiser_ica_task) on each backbone; mean over a recipe's seeds, SE over
 them (one seed: over its recordings). Every output gets its own ICA + ICLabel (the fresh read; the fixed read through the raw windows' ICA is
 computed by the pretrain panel as its grounding check, not shown). Per dataset one figure, two rows of four panels: top on power (trade-off
 of noise removed against non-noise kept, noise left, targeting over fifths of the windows ranked by raw artifact share, power left per
-ICLabel class), bottom the same on ICLabel probabilities (each component counted by its class probability, power not weighed). task.png:
-the balanced accuracy change of each method against raw on the labelled datasets. Grounding: raw = 0 removed, 1 kept; ICLabel about 1, 1."""
+ICLabel class), bottom the same on ICLabel probabilities (each component counted by its class probability, power not weighed). Task tables
+(balanced accuracy change against raw) in the .md; the figure row is in phenomena.png. Grounding: raw = 0 removed, 1 kept; ICLabel about 1, 1."""
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -99,34 +99,6 @@ def compute(ctx):
     open(ctx.numbers('denoise', 'denoiser_ica.md'), 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
 
 
-def draw_task(ctx, z, recs):
-    """Task information after each method: change of the balanced accuracy against raw, a row per labelled dataset, a column per probe
-    (within-subject 5-fold CV, leave-one-subject-out); the shuffled-label score is the chance level."""
-    if 'task_datasets' not in z.files:
-        return
-    tm = [str(m) for m in z['task_methods']]; tds = [str(d) for d in z['task_datasets']]; r = recs[0]
-    tags = [(t, n) for t, n in (('task', 'within-subject 5-fold CV'), ('tasklo', 'leave-one-subject-out')) if any(f'{t}__{ds}__{r}__draw_raw' in z.files for ds in tds)]
-    shown = [m for m in current(tm) if m not in ('raw', 'shuffled labels', 'random-removed')]; y = np.arange(len(shown))[::-1]
-    fig, axes = plt.subplots(len(tds), len(tags), figsize=(6.5 * len(tags) + 1, 2.6 * len(tds) + 3), sharex='col', squeeze=False)
-    for row, ds in enumerate(tds):
-        for c, (tag, tname) in enumerate(tags):
-            a = axes[row, c]; key = f'{tag}__{ds}__{r}'
-            if f'{key}__draw_raw' not in z.files:
-                a.axis('off'); a.text(0.5, 0.5, f'{ds}: no {tname} score', ha='center', va='center', fontsize=8); continue
-            mu = [z[f'{key}__draw_{m}'] if f'{key}__draw_{m}' in z.files else np.nan for m in shown]; se = [z[f'{key}__draw_{m}_se'] if f'{key}__draw_{m}_se' in z.files else 0 for m in shown]
-            a.barh(y, mu, 0.7, xerr=se, color=[COLORS.get(m, '#888888') for m in shown]); a.axvline(0, color='k', lw=.8)
-            a.set_yticks(y); a.set_yticklabels(shown, fontsize=8)
-            ch = f' (shuffled labels {float(z[f"{key}__acc_shuffled labels"]):.3f})' if f'{key}__acc_shuffled labels' in z.files else ''
-            a.set_title(f'{ds}, {tname}: raw {float(z[f"{key}__acc_raw"]):.3f}{ch}', fontsize=8)
-    for c in range(len(tags)):
-        axes[-1, c].set_xlabel('change in balanced accuracy against raw\n(mean over subjects; line = SE over seeds)', fontsize=9)
-    fig.suptitle('Does the removal hurt the downstream task? Shrinkage LDA on each method\'s output; left of 0 = lost task information. Features: MI log variance '
-                 '8-30 Hz; P300 8-sample block means; SSVEP log power 5-45 Hz; sleep and clinical log band power (per channel). Within subject: 5-fold stratified '
-                 'CV; leave-one-subject-out: trained on the other subjects (TUAB, one label per recording: between-subject standardisation). Up to 12 subjects '
-                 'and 300 trials each; no ICA rows below 3 channels (Sleep_EDFx).', fontsize=9, wrap=True)
-    fig.tight_layout(rect=describe(fig, [m for m in current(tm) if m not in ('raw', 'random-removed')], top=0.12)); out = ctx.figure('denoise', 'task.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
-
-
 def class_panel(a, z, ds, r, key='cls_left'):
     """On axis a: which kinds of noise each method takes out, by a fresh ICA + ICLabel on its output: each ICLabel class's soft power
     (component power x the class probability) left, after / raw (1 = untouched), mean over seeds; brain and other shown as what should stay."""
@@ -196,4 +168,3 @@ def draw(ctx):
         ax[0].legend(fontsize=6, ncol=2, loc='lower left')
         fig.suptitle(f'{ds}: noise = ICA components ICLabel calls artifact; every output gets its own ICA (fresh fit on that output), power scaled to the output\'s real power; mean over seeds. Grounding: raw = 0 removed, 1 kept; ICLabel = about 1 removed, 1 kept.', fontsize=9)
         fig.tight_layout(rect=describe(fig, current(methods), 0.18)); out = ctx.figure('denoise', 'ica', f'ica_denoise_{ds}.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
-    draw_task(ctx, z, recs)

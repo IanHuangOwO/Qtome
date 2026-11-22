@@ -1,5 +1,5 @@
 """denoiser_ica_task: does a denoiser keep the task information? -> pretrain/analysis/denoiser_ica_task.npz (numbers only; the group panel
-denoiser_ica draws task.png). Labelled datasets (--nrt-datasets): MI (BNCI2014001, PhysionetMI, BNCI2014004), P300 (BNCI2014009, BNCI2014008),
+denoiser_phenomena draws its decoding row; denoiser_ica its tables). Labelled datasets (--nrt-datasets): MI (BNCI2014001, PhysionetMI, BNCI2014004), P300 (BNCI2014009, BNCI2014008),
 SSVEP (Nakanishi2015, Kalunga2016), sleep stages (Sleep_EDFx), clinical (TUAB); --nrt-recs subjects each (spread; TUAB half normal, half
 abnormal), at most --nrt-trials trials per subject (stratified). Per subject every method is applied to its trials (panels/shared/denoise_methods.py),
 then the cross-validated shrinkage LDA of panels/pretrain/ica_def_task.py (balanced accuracy; features per task kind there).
