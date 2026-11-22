@@ -1,5 +1,5 @@
 """Add methods to saved panel numbers without rerunning the old ones (2026-11-23, user: the two outside deep-learning denoisers).
-A panel is run with QTOME_ONLY_METHODS=<new,...> (panels/shared/methods.py: raw, ICLabel, random-removed and the new methods only) after its
+A panel is run with QTOME_ONLY_METHODS=<new,...> (panels/shared/methods.py: raw, ICLabel, random-removed, ASR 5 and the new methods only) after its
 numbers file was copied aside; merge(old, new) then writes old + the new methods' columns:
   - method lists (keys 'methods', 'after_methods', '<...>__methods', '<...>__acc_methods') get the new names appended;
   - an array whose shape differs from the old one along exactly one axis, where the old / new lengths are those of one method list, gets the
@@ -37,6 +37,8 @@ def merge(old, new, tol=1e-6):
             continue
         ax = [i for i in range(a.ndim) if a.shape[i] != b.shape[i]] if a.ndim == b.ndim else []
         cand = [(lk, o, n) for lk, (o, n) in lists.items() if len(ax) == 1 and len(o) == a.shape[ax[0]] and len(n) == b.shape[ax[0]]]
+        if len({(tuple(o), tuple(n)) for _, o, n in cand}) == 1:
+            cand = cand[:1]                                              # e.g. 'methods' and 'after_methods' with the same names: one axis
         pref = [c for c in cand if c[0] != 'methods' and k.startswith(c[0].rsplit('__', 1)[0])] if len(cand) > 1 else cand
         if len(pref) != 1:
             raise ValueError(f'{k}: old {a.shape} new {b.shape}, no single method axis ({[c[0] for c in cand]})')

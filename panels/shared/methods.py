@@ -23,7 +23,7 @@ import numpy as np  # noqa: F401  (the example above)
 ORDER = ('raw', 'ICLabel', 'random-removed', 'ASR 5')        # backbone64 and the atom removals dropped 2026-11-20 (user): the evaluated denoisers are the three refill methods
 EXTRA = {}                                                                                    # name -> function(x, env), the added methods in the order they were added
 NO_BACKBONE = set()                                                                           # registered methods that do not read the backbone (no encoding needed)
-ONLY = tuple(m for m in os.environ.get('QTOME_ONLY_METHODS', '').split(',') if m)              # run only these (+ raw, ICLabel, random-removed: the grounding); merge: panels/shared/merge_methods.py
+ONLY = tuple(m for m in os.environ.get('QTOME_ONLY_METHODS', '').split(',') if m)              # run only these (+ raw, ICLabel, random-removed, ASR 5: the grounding; ASR also so a recording ASR fails on is skipped as in the full run); merge: panels/shared/merge_methods.py
 COLORS = {'raw': '#222222', 'ICLabel': '#eda100', 'ASR 5': '#0f7a52', 'random-removed': '#b08d57', 'notch 50/60': '#8a8a8a'}
 
 TEXT = {
@@ -53,7 +53,7 @@ def current(ms):
 
 def names(without=()):
     """The methods the panels run, in figure order: ORDER then the added ones, minus `without`."""
-    return tuple(m for m in (*ORDER, *EXTRA) if m not in without and (not ONLY or m in ('raw', 'ICLabel', 'random-removed', *ONLY)))
+    return tuple(m for m in (*ORDER, *EXTRA) if m not in without and (not ONLY or m in ('raw', 'ICLabel', 'random-removed', 'ASR 5', *ONLY)))
 
 
 _GPU = {}                                            # id(CPU backbone) -> its GPU copy for the surprise passes
