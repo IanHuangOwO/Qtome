@@ -1,6 +1,6 @@
 """denoiser_phenomena (group): does each denoising method keep each finetune dataset's task signal? -> denoise/phenomena.png: r, ratio and
-SNR of the textbook effect (no classifier), and a fourth row with the decoding change (within-subject shrinkage LDA, balanced accuracy minus
-raw's, mean over subjects) of every method per dataset (first recipe, mean +- SE over its seeds; grey = raw SNR). Needs the pretrain panels
+SNR of the textbook effect (no classifier), and a fourth row with the decoding score (within-subject shrinkage LDA, balanced accuracy of raw
+and each method, mean over subjects; dashed = shuffled labels) of every method per dataset (first recipe, mean +- SE over its seeds; grey = raw SNR). Needs the pretrain panels
 denoiser_phenomena and denoiser_ica_task on each backbone (definitions there); TUAB is left out of the decoding row (one label per recording:
 no within-subject score, and its leave-one-subject-out score is at chance with 12 recordings). Leave-one-subject-out: denoiser_ica.md."""
 import matplotlib
@@ -24,20 +24,22 @@ def compute(ctx):
 
 
 def decode(ax, ctx, dsets, methods, x, w):
-    """Row 4: within-subject balanced accuracy of each method minus raw's (mean over subjects), mean +- SE over seeds; empty where not scored."""
+    """Row 4: within-subject balanced accuracy (mean over subjects) of raw (grey) and each method, mean +- SE over seeds; dashed = shuffled labels
+    (chance); empty where not scored."""
     task = load_all(ctx.groups, load_npz, 'denoiser_ica_task.npz'); seeds = next((v for v in task.values() if v), [])
-    ax.axhline(0, color='0.5', lw=0.5); ax.set_title('decoding: change in balanced accuracy against raw (within-subject 5-fold CV, shrinkage LDA; 0 = task information kept)', fontsize=9, fontweight='bold')
+    ax.set_title('decoding: balanced accuracy (within-subject 5-fold CV, shrinkage LDA; grey = raw, dashed = shuffled labels)', fontsize=9, fontweight='bold')
     if not seeds:
         return
-    tm = [str(m) for m in seeds[0]['methods']]; ri = tm.index('raw')
-    for i, m in enumerate(methods):
-        mu, se = [], []
-        for d in dsets:
-            a = [s[d][:, :, 0] for s in seeds if d in s and len(s[d])] if m in tm and d not in NO_DECODE else []
-            v = mean_se([np.nanmean(b[:, tm.index(m)] - b[:, ri]) for b in a]) if a else (np.nan, 0.0)
-            mu.append(v[0]); se.append(v[1])
-        ax.bar(x - 0.425 + (i + 1.5) * w, mu, w * 0.95, yerr=se, color=COLORS.get(m, '#888888'), capsize=1)
-
+    tm = [str(m) for m in seeds[0]['methods']]
+    def acc(m, d):
+        a = [s[d][:, :, 0] for s in seeds if d in s and len(s[d])] if m in tm and d not in NO_DECODE else []
+        return mean_se([np.nanmean(b[:, tm.index(m)]) for b in a]) if a else (np.nan, 0.0)
+    for i, (m, c) in enumerate([('raw', '0.6')] + [(m, COLORS.get(m, '#888888')) for m in methods]):
+        v = [acc(m, d) for d in dsets]
+        ax.bar(x - 0.425 + (i + 0.5) * w, [a[0] for a in v], w * 0.95, yerr=[a[1] for a in v], color=c, capsize=1)
+    ch = [acc('shuffled labels', d)[0] for d in dsets]
+    ax.hlines(ch, x - 0.425, x + 0.425, color='k', lw=1, ls='--')
+    ax.set_ylim(0, 1)
 
 def draw(ctx):
     data = load_all(ctx.groups, load_npz, 'denoiser_phenomena.npz')
