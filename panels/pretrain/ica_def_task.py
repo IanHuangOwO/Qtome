@@ -46,7 +46,7 @@ def score(w, y, kind):
     from sklearn.model_selection import StratifiedKFold
     f = features(w, kind); pred = np.zeros(len(y), int); prob = np.zeros((len(y), len(np.unique(y))))
     for tr, te in StratifiedKFold(5, shuffle=True, random_state=0).split(f, y):
-        m = LDA(solver='lsqr', shrinkage='auto').fit(f[tr], y[tr]); pred[te] = m.predict(f[te]); prob[te] = m.predict_proba(f[te])
+        m = LDA(solver='lsqr', shrinkage='auto').fit(f[tr], y[tr]); pred[te] = m.predict(f[te]); prob[np.ix_(te, m.classes_)] = m.predict_proba(f[te])   # a rare class can miss a training fold
     return balanced_accuracy_score(y, pred), (roc_auc_score(y, prob[:, 1]) if prob.shape[1] == 2 else np.nan)
 
 
