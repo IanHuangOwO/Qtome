@@ -40,18 +40,20 @@ def build(tf, ds, thr):
         sig = {'raw': x}
         if len(dst_c) >= 3:                                                                   # ICA needs >= 3 channels (average reference leaves C - 1 components; MNE refuses 1): below, no ICA rows (Sleep_EDFx, 2 channels; 2026-11-22)
             clean, _ = iclabel_clean(x32, dst_c, thr, keep, None, cache); sig['ICLabel'] = clean.astype(np.float64) * 1e5
-        sig['ASR 5'] = asr_clean(x32, x32, dst_c, 5).astype(np.float64) * 1e5
-        if registry.EXTRA:
+        if 'ASR 5' in registry.names():
+            sig['ASR 5'] = asr_clean(x32, x32, dst_c, 5).astype(np.float64) * 1e5
+        run = [n for n in registry.EXTRA if n in registry.names()]
+        if run:
             f = np.ones((len(x), 1, 1)) if scale is None else (np.asarray(scale, float) / np.sqrt(np.mean(np.square(scale))))[:, None, None]
             xb = x * f                                                                        # the registered methods' input: one scale per recording
             enc = []
-            for i in range(0, len(xb), 96):
+            for i in range(0, len(xb) if any(n not in registry.NO_BACKBONE for n in run) else 0, 96):      # no encoding when only backbone-free methods run
                 xc = xb[i:i + 96]; sd = xc.std((1, 2), keepdims=True); enc.append((xc, sd, encode(xc / sd, True)))
             bsig = {'raw': xb}                                                                # outputs on xb's scale (a later method reads an earlier one's, e.g. the refill)
             env = types.SimpleNamespace(chans=dst_c, x32=xb.astype(np.float32) * 1e-5, enc=enc, sel=sel, dec=dec, keep=keep, sig=bsig, encode=encode, model=tf.backbone.model, bb=tf.bb,
                                         thr=thr, cache=cache, tf=tf)
-            for name, fn in registry.EXTRA.items():                                           # the methods added in panels/shared/methods.py
-                out = fn(xb, env)
+            for name in run:                                                                  # the methods added in panels/shared/methods.py
+                out = registry.EXTRA[name](xb, env)
                 if out is None:                                                               # the method does not apply here (an ICA row below 3 channels)
                     continue
                 bsig[name] = np.asarray(out, dtype=np.float64); sig[name] = bsig[name] / f

@@ -3,7 +3,8 @@
 
 Built in (order = the order of the figures): raw (nothing), ICLabel (ICA artifact components removed), random-removed (as many random components: the control, not a method), ASR 5.
 Registered (the model methods, user): refill surprise, blink map (blink removal +pole removed 2026-11-22, user); comparison rows with ICA after the refill
-(not the model's removal): refill + ICLabel, refill + ICLabel no eye. backbone64 and the atom removals by ICLabel class were dropped 2026-11-20.
+(not the model's removal): refill + ICLabel, refill + ICLabel no eye; outside deep-learning denoisers (DeepSeparator,
+1D-ResCNN; panels/shared/dl_denoisers.py). backbone64 and the atom removals by ICLabel class were dropped 2026-11-20.
 
 Add a method: write a function and decorate it, nothing else (colour and text show in every figure's legend, every panel's numbers get a column on the next run):
 
@@ -15,11 +16,14 @@ env (panels/shared/denoise_methods.py): chans (channel names), x32 (x in volts, 
 keep (the ICLabel fit and slot classes of this recording), sig (the outputs of the methods before this one), encode (encode(w, impute, mask=None): the backbone on unit-scaled windows, mask [B, 64, N] = tokens fed
 as the mask token; encode.inputs(w) = the model input it builds), top (each qlet's ICLabel class on this recording), model (the backbone), bb (its output folder), thr (the ICLabel threshold), cache (the dataset's ICA cache folder), tf (the filter context: backbone, coordinates; for building from other datasets). Methods run on a single recording's windows; one function = one new column everywhere. The methods you add
 are always run by the panels (they raise the cost of each panel by about one method); `names(without=...)` drops the ones a panel does not need (random-removed in the injected-noise panels)."""
-import numpy as np  # noqa: F401  (the example above)
 import os
+
+import numpy as np  # noqa: F401  (the example above)
 
 ORDER = ('raw', 'ICLabel', 'random-removed', 'ASR 5')        # backbone64 and the atom removals dropped 2026-11-20 (user): the evaluated denoisers are the three refill methods
 EXTRA = {}                                                                                    # name -> function(x, env), the added methods in the order they were added
+NO_BACKBONE = set()                                                                           # registered methods that do not read the backbone (no encoding needed)
+ONLY = tuple(m for m in os.environ.get('QTOME_ONLY_METHODS', '').split(',') if m)              # run only these (+ raw, ICLabel, random-removed: the grounding); merge: panels/shared/merge_methods.py
 COLORS = {'raw': '#222222', 'ICLabel': '#eda100', 'ASR 5': '#0f7a52', 'random-removed': '#b08d57', 'notch 50/60': '#8a8a8a'}
 
 TEXT = {
@@ -32,10 +36,12 @@ TEXT = {
 }
 
 
-def method(name, color='#777777', text=''):
+def method(name, color='#777777', text='', backbone=True):
     """Decorator: register `fn(x, env)` as the denoising method `name` (see the module docstring)."""
     def add(fn):
         EXTRA[name] = fn; COLORS[name] = color; TEXT[name] = text or name
+        if not backbone:
+            NO_BACKBONE.add(name)
         return fn
     return add
 
@@ -47,7 +53,7 @@ def current(ms):
 
 def names(without=()):
     """The methods the panels run, in figure order: ORDER then the added ones, minus `without`."""
-    return tuple(m for m in (*ORDER, *EXTRA) if m not in without)
+    return tuple(m for m in (*ORDER, *EXTRA) if m not in without and (not ONLY or m in ('raw', 'ICLabel', 'random-removed', *ONLY)))
 
 
 _GPU = {}                                            # id(CPU backbone) -> its GPU copy for the surprise passes
@@ -221,3 +227,18 @@ def saccade_map_removal(x, env, K=5):
 # characterised on s1 (card 2026-11-21-saccade-map: safe, removes only large saccades), not registered: method('blink map + saccade', color='#01665e', text='blink map, then the recording\'s own saccade map (left-right antisymmetric slow pattern, learned from its clear saccades) removed from matching large patches (size gate mean + 5 SD)')(saccade_map_removal)
 # safe but removes only large saccades (card 2026-11-21-saccade-map), not registered: method('blink map + saccade K3', color='#5ab4ac', text='as blink map + saccade, size gate mean + 3 SD')(lambda x, env: saccade_map_removal(x, env, 3))
 # safe but removes only large saccades (card 2026-11-21-saccade-map), not registered: method('blink map + saccade K2', color='#003c30', text='as blink map + saccade, size gate mean + 2 SD')(lambda x, env: saccade_map_removal(x, env, 2))
+
+
+# Outside deep-learning denoisers (2026-11-23, user; not IC-U-Net / ART: the same laboratory). Trained here on EEGdenoiseNet (eye + muscle), single-channel,
+# applied channel by channel: panels/shared/dl_denoisers.py.
+def _dl(name):
+    def run(x, env):
+        from panels.shared.dl_denoisers import WEIGHTS, denoise
+        from panels.shared.ref_cache import memo_array                  # backbone-free: the seeds share each recording's output
+        w = os.path.join(WEIGHTS, f'{name}.pt')
+        return memo_array('dl_denoisers', (x,), dict(net=name, weights=os.path.getmtime(w), size=os.path.getsize(w)), lambda: denoise(name, x))
+    return run
+
+
+method('DeepSeparator', color='#1f78b4', text='DeepSeparator (Yu et al. 2022), trained on EEGdenoiseNet eye + muscle, per channel', backbone=False)(_dl('DeepSeparator'))
+method('1D-ResCNN', color='#e7298a', text='1D-ResCNN (Sun et al. 2020, EEGdenoiseNet benchmark), trained on EEGdenoiseNet eye + muscle, per channel', backbone=False)(_dl('1D-ResCNN'))
