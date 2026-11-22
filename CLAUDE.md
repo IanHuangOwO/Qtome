@@ -277,7 +277,7 @@ logs, numbers and checkpoints only: **every figure lives in the vault, `docs/fig
 pretrain panels, incl. `training_dashboard.png`, `snapshot/`; `filter/` = the task-filter panels; `finetune/<head>/<cell>/<fold>_training_dashboard.png`),
 drawn afterwards from the stored numbers by the analysis panels (`--panel training_dashboard`, `--panel snapshot`);
 training draws nothing. `output/Qlet/<name>_analysis/` (name = what the backbones' names share, e.g. `qlet_small_v4flat_onephase_analysis`) holds the numbers and tables of the multi-backbone analysis (regenerable); its figures are in `docs/figures/runs/<name>_analysis/`,
-`output/queue/` queue state, `output/Qlet/archive/<date>_<topic>/` superseded experiments. Once a result is final, write it up
+`output/queue/` queue state; superseded experiments are archived on the Expansion drive, `/run/media/mamechin/Expansion/iansaididontcare/CNElab/cnelab_model_trainer/qtome/output/Qtome/archive/<date>_<topic>/` (the local `output/Qlet/archive/` was moved there 2026-11-23). Once a result is final, write it up
 in `docs/notes/` as a report (template `docs/_templates/report.md`, index `docs/notes/guides/reports-index.md`; copy the tables and
 pipeline scripts it cites to `docs/files/<report>/`) and delete the generated `*_analysis/` and queue folders.
 
