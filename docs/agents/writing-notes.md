@@ -46,7 +46,7 @@ to outlive its run copies it into `docs/files/<report>/`.
 ## Vault backup
 
 `docs/` is its own git repository (separate from the main repo, which tracks only `docs/agents/`). It tracks the notes, templates, scripts and small
-tables; `figures/`, PDFs, `*.pt`, `*.npz` and `agents/` are ignored. Commit it at each topic change with the report; push only to a remote the user names. There is no remote: the off-disk copy is a `git bundle` on the Expansion drive (`.../cnelab_model_trainer/qtome/docs_vault_2026-10-30.bundle`; restore with `git clone <bundle> docs`), written 2026-10-30 when the pre-restructure copy `docs_backup_2026-10-28` was deleted. Write a fresh bundle after big changes (`git bundle create <path> --all`, then `git bundle verify`).
+tables; `figures/`, PDFs, `*.pt`, `*.npz` and `agents/` are ignored. Commit it at each topic change with the report; push only to a remote the user names. There is no remote: the off-disk copy is a `git bundle` on the Expansion drive (`/run/media/mamechin/Expansion/iansaididontcare/CNElab/cnelab_model_trainer/qtome/docs_vault_<date>.bundle`, newest 2026-11-22; restore with `git clone <bundle> docs`), first written 2026-10-30 when the pre-restructure copy `docs_backup_2026-10-28` was deleted. Write a fresh bundle after big changes (`git bundle create <path> --all`, then `git bundle verify`).
 
 ## The paper as markdown
 
