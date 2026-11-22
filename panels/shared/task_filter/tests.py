@@ -140,12 +140,17 @@ def asr_clean(noisy, calib, chans, cutoff=20):
 def _asr_clean(noisy, calib, chans, cutoff):
     import asrpy
     cal = _raw(calib, chans)
-    for bs in (100, 99, 101, 98):                                         # asrpy's block covariance fails when the cleaned calibration length is 2 mod the block size
-        asr = asrpy.ASR(sfreq=FS, cutoff=cutoff, blocksize=bs)
-        try:
-            asr.fit(cal); break
-        except ValueError:
-            if bs == 98: raise
+    for mbc in (0.1, 0.5, 1.0):                                           # asrpy's default; looser when its clean-window step keeps too little calibration
+        try:                                                              # data (IndexError in fit_eeg_distribution, e.g. strong injected line noise in every window)
+            for bs in (100, 99, 101, 98):                                 # asrpy's block covariance fails when the cleaned calibration length is 2 mod the block size
+                asr = asrpy.ASR(sfreq=FS, cutoff=cutoff, blocksize=bs, max_bad_chans=mbc)
+                try:
+                    asr.fit(cal); break
+                except ValueError:
+                    if bs == 98: raise
+            break
+        except IndexError:
+            if mbc == 1.0: raise
     return np.stack(np.split(asr.transform(_raw(noisy, chans)).get_data(), len(noisy), -1)).astype(np.float32)
 
 

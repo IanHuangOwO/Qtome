@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from panels.core.numbers import load_npz
+from panels.shared.methods import current
 from panels.shared.groups import load_all, mean_se
 
 PRESETS = set()
@@ -24,7 +25,7 @@ def draw(ctx):
         print('  no denoiser_phenomena numbers: run the pretrain panel denoiser_phenomena on each backbone'); return
     seeds = next(v for v in data.values() if v); first = seeds[0]
     dsets = [str(d) for d in first['datasets'] if all(str(d) in [str(x) for x in s['datasets']] for s in seeds)]
-    methods = [str(m) for m in first[f'{dsets[0]}__methods']]
+    methods = current([str(m) for m in first[f'{dsets[0]}__methods']])
     methods.sort(key=lambda m: FRONT.index(m) if m in FRONT else len(FRONT))         # stable: the backbone-based methods keep their run order
     cmap = plt.get_cmap('tab10'); x = np.arange(len(dsets)); n = len(methods) + 1; w = 0.85 / n
     fig, axes = plt.subplots(3, 1, figsize=(max(12, 1.1 * len(dsets) * n * 0.35), 11), sharex=True)

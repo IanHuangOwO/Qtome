@@ -5,17 +5,18 @@ import os
 
 import numpy as np
 from scipy.signal import butter, sosfiltfilt
+from scipy.signal.windows import tukey
 
 from panels.shared.task_filter.cells import FS, MONT
 from panels.shared.task_filter.tests import hann_at
 
 NOISE = ('eye', 'muscle', 'electrode', 'line')
-TITLE = {'eye': 'eye (blink + saccade)\nfrontal 1-10 Hz power', 'muscle': 'muscle burst\n30-90 Hz power', 'electrode': 'electrode pop\npair peak amplitude, squared', 'line': 'line 50/60 Hz (measured)\npower vs clean total, dB - 13 (power'}
-T7, T8 = (-0.08416, -0.01602, -0.00935), (0.08508, -0.01502, -0.00949)
+TITLE = {'eye': 'eye (blink + saccade)\nfrontal 1-10 Hz power', 'muscle': 'muscle (measured TUAR maps)\n20-90 Hz power', 'electrode': 'electrode pop\npair peak amplitude, squared', 'line': 'line 50/60 Hz (measured)\npower vs clean total, dB - 13 (power'}
+EMGMAP = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'emg_maps.json')))   # 76 TUAR recordings' muscle maps, event durations, channel correlation (card 2026-11-22-muscle-injection)
 EOG = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'eog_maps.json')))   # measured blink / saccade maps, width, size (card 2026-11-20-eye-injection)
 HP = butter(4, 0.5, btype='highpass', fs=FS, output='sos')                     # the cache's band-pass low edge (configs/compile.json), so a saccade step decays like in the data
-LINE_DB = 13                                                                    # line level offset: see scale()
-SLOW, HIGH, LINE, LINE50, EMG = (butter(4, b, btype='band', fs=FS, output='sos') for b in ([1, 10], [30, 90], [59, 61], [49, 51], [30, 90]))
+LINE_DB = 18                                                                    # line level offset: see scale(); 13 + 5 dB since 2026-11-22: the injected line lost its common mode (templates keep a median 0.33 of their power, -4.9 dB)
+SLOW, HIGH, LINE, LINE50, EMG = (butter(4, b, btype='band', fs=FS, output='sos') for b in ([1, 10], [20, 90], [59, 61], [49, 51], [20, 90]))      # muscle 20-90 Hz since 2026-11-22 (measured excess spectrum flat over 20-100 Hz)
 
 
 LINEMAP = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'line_maps.json')))   # measured line patterns (card 2026-11-20-line-noise-map)
@@ -37,7 +38,6 @@ def eog_map(which, xyz):
 
 def shapes(kind, B, C, T, xyz, rng, parts=False):
     """Noise shapes [B, C, T] (scaled later). xyz [C, 3]: the channels' positions. parts (eye only): (blink part, step part) instead of their sum, same draws."""
-    near = lambda p, tau: np.exp(-np.linalg.norm(xyz - np.array(p), axis=1) / tau)
     t = np.arange(T)
     if kind == 'eye':                                                           # maps, blink width and saccade size measured on SPIS (eog_maps.json); then the cache's high-pass
         blink = np.stack([hann_at(T, rng.integers(T // 5, 4 * T // 5), 2 * EOG['blink_fwhm_s'] * FS) for _ in range(B)])    # a Hann's half-height width is half its length
@@ -48,20 +48,27 @@ def shapes(kind, B, C, T, xyz, rng, parts=False):
         b, s = sosfiltfilt(HP, b, axis=-1), sosfiltfilt(HP, s, axis=-1)
         return (b, s) if parts else b + s
     if kind == 'muscle':
-        emg = sosfiltfilt(EMG, rng.standard_normal((B, C, T)), axis=-1)
-        side = np.where(rng.random(B)[:, None] < 0.5, near(T7, 0.04)[None], near(T8, 0.04)[None]) + 0.15       # one temporal side, a diffuse part everywhere
-        env = np.stack([hann_at(T, rng.integers(T // 4, 3 * T // 4), FS) for _ in range(B)])[:, None]
-        return side[:, :, None] * emg * env
+        rho = EMGMAP['corr_mean']; out = np.zeros((B, C, T))                  # measured on TUAR muscle annotations, no ICA (card 2026-11-22-muscle-injection)
+        m = np.clip(on_sites(EMGMAP['maps'][rng.integers(len(EMGMAP['maps']))], xyz), 0, None)            # one measured recording's map for this call (one recording's windows: its muscles stay the same)
+        for b in range(B):
+            e = sosfiltfilt(EMG, np.sqrt(1 - rho) * rng.standard_normal((C, T)) + np.sqrt(rho) * rng.standard_normal(T), axis=-1)   # shared part: the measured mean channel correlation
+            L = int(np.clip(EMGMAP['durations_s'][rng.integers(len(EMGMAP['durations_s']))] * FS, 0.1 * FS, T)); s0 = rng.integers(0, T - L + 1)   # a measured event duration (most fill the window)
+            env = np.zeros(T); env[s0:s0 + L] = tukey(L, 0.2)
+            out[b] = np.sqrt(m)[:, None] * e * env
+        return out
     if kind == 'electrode':
+        # the textbook electrode pop: a sudden jump on one channel that decays (0.3 s). A measured TUAR 'elec' shape was built and dropped
+        # 2026-11-22: the annotated excess is mostly on every channel (state / reference), not an electrode artifact (card 2026-11-22-muscle-injection)
         out = np.zeros((B, C, T)); ch = rng.integers(0, C, B); t0 = rng.integers(T // 5, 4 * T // 5, B)
         for b in range(B):
             u = np.maximum(t - t0[b], 0) / (0.3 * FS)
             out[b, ch[b]] = rng.choice([-1, 1]) * np.where(t >= t0[b], np.exp(-u), 0.0)
         return out
-    out = np.zeros((B, C, T)); lp = butter(2, 1, btype='lowpass', fs=FS, output='sos')       # line: a measured template recording per window (pattern, frequency, drift)
+    out = np.zeros((B, C, T)); lp = butter(2, 1, btype='lowpass', fs=FS, output='sos')       # line: one measured template recording per call (pattern, frequency, drift), as real line noise per recording
+    r = LINEMAP['recordings'][rng.integers(len(LINEMAP['recordings']))]
+    c = on_sites({n: a * np.exp(1j * p) for n, (a, p) in r['pattern'].items()}, xyz)                    # complex amplitude per channel
+    c = c - c.mean()                                                                                  # without its common mode: average referencing cancels it (about 70% of the templates' power) before ICA ever sees it (2026-11-22)
     for b in range(B):
-        r = LINEMAP['recordings'][rng.integers(len(LINEMAP['recordings']))]
-        c = on_sites({n: a * np.exp(1j * p) for n, (a, p) in r['pattern'].items()}, xyz)                # complex amplitude per channel
         e = sosfiltfilt(lp, rng.standard_normal(T)); e = 1 + r['drift'] * e / max(e.std(), 1e-12)     # slow amplitude drift, its measured depth
         out[b] = np.real(c[:, None] * np.exp(1j * (2 * np.pi * r['line_hz'] * t / FS + rng.uniform(0, 2 * np.pi)))) * e
     return out
@@ -81,7 +88,7 @@ def quantity(kind, v, fp, ch=None, nbr=None):
 
 def scale(kind, x, n, db, fp, ch=None, nbr=None):
     """n * a per window so that the scored quantity of x + a*n is `db` over x's own. Line (since 2026-11-20): relative to the clean window's total
-    power instead, the line noise's power at db - LINE_DB dB (shares of the noisy window about 0.06 / 0.09 / 0.14 / 0.24 / 0.44 at 1 / 3 / 5 / 8 /
+    power instead, the line noise's power at db - LINE_DB dB (since 2026-11-22 without its common mode, LINE_DB 18: shares of the noisy window about 0.02 / 0.03 / 0.05 / 0.09 / 0.20 at 1 / 3 / 5 / 8 /
     12 dB): a clean window has almost no 50/60 Hz power, so `db` over its own line band was far weaker than real line noise (template median
     share 0.35), card 2026-11-20-line-noise-map."""
     if kind == 'line':

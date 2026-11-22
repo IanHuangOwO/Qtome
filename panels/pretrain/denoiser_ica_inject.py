@@ -13,13 +13,20 @@ from panels.core.numbers import save_npz
 from panels.shared import ica_def as D
 from panels.shared.methods import names
 from panels.shared.denoise_methods import build
-from panels.shared.synth import NOISE, frontal, scale, shapes
+from panels.shared.synth import FS, NOISE, frontal, scale, shapes
 from panels.shared.task_filter.cells import MONT
 from panels.shared.task_filter.context import filter_context
 from panels.shared.task_filter.tests import kept
 
 PRESETS = set()
-METHODS = names(without=('random-removed',))
+METHODS = names(without=('random-removed',)) + ('notch 50/60',)      # notch: injection panel only, the line-noise reference (since 2026-11-22)
+
+
+def notch(y):
+    from scipy.signal import filtfilt, iirnotch
+    for hz in (50, 60):
+        b, a = iirnotch(hz, 30, FS); y = filtfilt(b, a, y, axis=-1)
+    return y
 
 
 def add_args(flags):
@@ -30,6 +37,7 @@ def add_args(flags):
     flags.add('--inj-recs', type=int, default=4, help='denoiser_ica_inject: recordings (spread out)')
     flags.add('--inj-windows', type=int, default=60, help='denoiser_ica_inject: windows per recording')
     flags.add('--inj-eye-share', type=float, default=0.2, help='denoiser_ica_inject: share of windows that get the eye event (the rest stay clean)')
+    flags.add('--inj-kinds', nargs='+', help='denoiser_ica_inject: run only these noise kinds (the others are still drawn, so every draw stays the same) and merge them into the saved numbers')
     flags.add('--inj-levels', type=float, nargs='+', default=[1, 3, 5, 8, 12], help='denoiser_ica_inject: dB the scored quantity rises over the clean window')
 
 
@@ -59,9 +67,11 @@ def compute(ctx):
                     nb, ns = nb * on[:, None, None], ns * on[:, None, None]; n0 = nb + ns
                 else:
                     n0 = shapes(kind, len(x), len(chans), T, xyz, rng)
+                if ctx.args.inj_kinds and kind not in ctx.args.inj_kinds:
+                    continue                                              # drawn above (the random sequence stays the same), not run
                 ch = np.abs(n0).max(-1).argmax(-1) if kind == 'electrode' else None
                 for db in ctx.args.inj_levels:
-                    n = scale(kind, x, n0, db, fp, ch, nbr); sig = apply(x + n)
+                    n = scale(kind, x, n0, db, fp, ch, nbr); sig = apply(x + n); sig['notch 50/60'] = notch(x + n)
                     if kind == 'eye':
                         w = np.sqrt((n ** 2).sum((1, 2)) / np.maximum((n0 ** 2).sum((1, 2)), 1e-30))[:, None, None]      # the per-window scale, applied to each part
                     for m in METHODS:
@@ -74,10 +84,14 @@ def compute(ctx):
         for k, v in row.items():
             res.setdefault(k, []).append(v[0])
         done += 1
-    arrays = {}
-    for kind in NOISE:
+    arrays, path = {}, ctx.numbers(f'denoiser_ica_inject_{ds}.npz')
+    if ctx.args.inj_kinds:                                                # keep the other kinds' saved numbers (same methods and levels only)
+        old = np.load(path)
+        assert [str(m) for m in old['methods']] == list(METHODS) and list(old['levels']) == list(ctx.args.inj_levels), 'saved numbers have other methods / levels: run all kinds'
+        arrays = {k: old[k] for k in old.files if k.split('__')[0] in NOISE and k.split('__')[0] not in ctx.args.inj_kinds}
+    for kind in (ctx.args.inj_kinds or NOISE):
         for db in ctx.args.inj_levels:
             a = np.array([res[(kind, db, m)] for m in METHODS], float).transpose(1, 0, 2)               # [recordings, methods, 5]
             for j, k in enumerate(('signal', 'left', 'rrmse') + (('blink_left', 'step_left') if kind == 'eye' else ())):
                 arrays[f'{kind}__{db:g}__{k}'] = a[..., j]
-    save_npz(ctx.numbers(f'denoiser_ica_inject_{ds}.npz'), methods=np.array(METHODS), levels=np.array(ctx.args.inj_levels), dataset=np.array(ds), **arrays)
+    save_npz(path, methods=np.array(METHODS), levels=np.array(ctx.args.inj_levels), dataset=np.array(ds), **arrays)

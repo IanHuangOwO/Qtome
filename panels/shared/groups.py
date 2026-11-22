@@ -31,6 +31,19 @@ def numbers_path(bb, *parts):
     return os.path.join(QLET_OUTPUT, bb, 'pretrain', 'analysis', *parts)
 
 
+def align_methods(seeds, keys):
+    """Seeds' saved numbers -> the same seeds holding only the methods all of them have, in the first seed's order, so seeds run with different
+    method sets (a method added or removed between runs) stack without a misaligned column: arrays whose last key part is in `keys` carry the
+    methods on axis 1 and are taken on it; every other array is kept as is."""
+    common = [m for m in map(str, seeds[0]['methods']) if all(m in [str(x) for x in s['methods']] for s in seeds)]
+    out = []
+    for s in seeds:
+        ms = [str(m) for m in s['methods']]; ix = [ms.index(m) for m in common]
+        d = {k: (np.take(s[k], ix, axis=1) if k.split('__')[-1] in keys else s[k]) for k in s.keys()}
+        d['methods'] = np.array(common); out.append(d)
+    return out
+
+
 def load_all(groups, loader, *parts):
     """{recipe: [loader(path) of every seed whose numbers exist]}; a seed without them is reported and left out."""
     out = {}

@@ -23,7 +23,8 @@ from panels.shared.task_filter.context import filter_context
 
 PRESETS = set()
 AFTER = names(without=('raw', 'random-removed'))      # methods that get the double-ICLabel row (a fresh ICA each)
-AFTER_FIELDS = ('art_soft', 'brain_soft', 'art_share', 'brain_share', 'art_n', 'brain_n', 'art_hard', 'brain_hard', *(f'bin{b}' for b in range(5)), 'art_abs', 'brain_abs', 'total_abs')      # bin<b>: the hard artifact power a fresh ICA finds in the b-th fifth of the windows (ranked by raw's soft artifact share), as a share of raw's in that fifth
+AFTER_FIELDS = ('art_soft', 'brain_soft', 'art_share', 'brain_share', 'art_n', 'brain_n', 'art_hard', 'brain_hard', *(f'bin{b}' for b in range(5)), 'art_abs', 'brain_abs', 'total_abs',
+                *(f'soft_{c}' for c in D.CLASS_COLS), *(f'prob_{c}' for c in D.CLASS_COLS), *(f'pbin{b}' for b in range(5)))      # soft_<class>: the fresh ICA's power weighted by ICLabel's probability of that class, as a share of raw's total power (since 2026-11-22)      # bin<b>: the hard artifact power a fresh ICA finds in the b-th fifth of the windows (ranked by raw's soft artifact share), as a share of raw's in that fifth
 NB = 5
 
 
@@ -50,7 +51,9 @@ def _after(y, x, chans, ds, thr, total, scale, bin_of, ha0, keep=None, proba=Non
     f = 1.0 if y is x else _rel_power(y, x)                                               # the fit's component power is in its own whitened units (a share): scale it to the output's real power, as a share of raw's
     pr = p * (f / p.sum()); pa = pr[a].sum(0)                                             # absolute power (share of raw's total power), hard artifact power per window
     return ([art.sum() / total, brain.sum() / total, art.sum() / p.sum(), brain.sum() / p.sum(), a.sum(), (cl == 'brain').sum(), p[a].sum() / total, p[cl == 'brain'].sum() / total]
-            + [pa[bin_of == b].sum() / (ha0[bin_of == b].sum() / total) for b in range(NB)] + [pr[a].sum(), pr[cl == 'brain'].sum(), f])
+            + [pa[bin_of == b].sum() / (ha0[bin_of == b].sum() / total) for b in range(NB)] + [pr[a].sum(), pr[cl == 'brain'].sum(), f]
+            + list(proba.T @ pr.sum(1)) + list(proba.sum(0))
+            + [share[bin_of == b].mean() for b in range(NB)])      # pbin<b>: mean per-window soft artifact share (each window counts once) in the b-th fifth      # prob_<class>: ICLabel probability summed over components (expected component count, power not weighed)
 
 
 def compute(ctx):

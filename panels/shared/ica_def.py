@@ -79,6 +79,9 @@ def remove(w, chans, ica, idx):
     return np.stack(np.split(removed, len(w), -1))
 
 
+CLASS_COLS = ('brain', 'muscle', 'eye', 'heart', 'line noise', 'channel noise', 'other')                    # soft_proba's columns, in order
+
+
 def soft_proba(x, chans, keep, ds):
     """windows x (scaled as in fit) and the keep of fit(x) -> [n components, 7] ICLabel probabilities (brain, muscle, eye, heart, line noise, channel noise, other), cached next to the ICA fits.
     No cut-off: the score of a window can weight each component's power by its probability of being an artifact (columns 1-5) or brain (column 0)."""

@@ -2,7 +2,7 @@
 (`names()`), the figures read colours (`COLORS`) and the legend text (`TEXT`), and panels/shared/denoise_methods.py runs the registered methods.
 
 Built in (order = the order of the figures): raw (nothing), ICLabel (ICA artifact components removed), random-removed (as many random components: the control, not a method), ASR 5.
-Registered (since 2026-11-20 the only model methods, user): refill surprise, blink removal +pole, blink map. backbone64 and the atom removals by ICLabel class were dropped then.
+Registered (the model methods, user): refill surprise, blink map (blink removal +pole removed 2026-11-22, user). backbone64 and the atom removals by ICLabel class were dropped then.
 
 Add a method: write a function and decorate it, nothing else (colour and text show in every figure's legend, every panel's numbers get a column on the next run):
 
@@ -19,7 +19,7 @@ import os
 
 ORDER = ('raw', 'ICLabel', 'random-removed', 'ASR 5')        # backbone64 and the atom removals dropped 2026-11-20 (user): the evaluated denoisers are the three refill methods
 EXTRA = {}                                                                                    # name -> function(x, env), the added methods in the order they were added
-COLORS = {'raw': '#222222', 'ICLabel': '#eda100', 'ASR 5': '#0f7a52', 'random-removed': '#b08d57'}
+COLORS = {'raw': '#222222', 'ICLabel': '#eda100', 'ASR 5': '#0f7a52', 'random-removed': '#b08d57', 'notch 50/60': '#8a8a8a'}
 
 TEXT = {
     'raw': 'the windows untouched (grounding: noise left 1, brain kept 1)',
@@ -27,6 +27,7 @@ TEXT = {
     'ICLabel': 'ICA, then components labelled as artifact by ICLabel are removed (the reference: noise left 0, brain kept 1 by construction)',
     'random-removed': 'as many randomly chosen ICA components removed as ICLabel removed (mean of draws): the control for removing any components (dimension), not for chance',
     'shuffled labels': 'raw trials with the labels permuted (mean of draws): the chance level of the probe',
+    'notch 50/60': 'IIR notch at 50 and 60 Hz (Q 30), injection panel only: the reference that line noise is removed by the right tool (card 2026-11-22-muscle-injection)',
 }
 
 
@@ -36,6 +37,11 @@ def method(name, color='#777777', text=''):
         EXTRA[name] = fn; COLORS[name] = color; TEXT[name] = text or name
         return fn
     return add
+
+
+def current(ms):
+    """The methods of saved numbers that are still built in or registered (a removed method's old column is not drawn)."""
+    return [m for m in ms if m in (*ORDER, *EXTRA, 'shuffled labels', 'notch 50/60')]
 
 
 def names(without=()):
@@ -111,14 +117,6 @@ def pole_share(A, sel):
     return e[:, :, pole].sum(-1) / np.maximum(e[:, :, fr].sum(-1), 1e-12)
 
 
-def blink_flags(A, r, fs, thr, K=5, ps=None, pthr=None):
-    """Large AND frontal: slow-qlet energy over mu + K sd of the recording's quieter half of windows, and frontal share >= thr (and, when given,
-    pole share ps >= pthr) -> [B, N] bool."""
-    E = (A ** 2).sum((2, 3)); cal = E[r <= np.median(r)].ravel()
-    hit = (E > cal.mean() + K * cal.std()) & (fs >= thr)
-    return hit if ps is None else hit & (ps >= pthr)
-
-
 def recording_blink_map(A, r, fs, ps, th, K=5, n_min=5):
     """Card docs/notes/cards/2026-11-20-recording-blink-map.md. A [B, N, 64, Kq] slow-qlet gains on the 64 slots (recording-relative), fs / ps
     their frontal / pole shares, th the template thresholds (`blink_map.json`). Pass 1: confident blinks (size K 5 AND frontal AND pole);
@@ -153,35 +151,21 @@ def blink_map_removal(x, env, K=5):
     return y - np.concatenate(out) * s
 
 
-def frontal_blink_removal(x, env, K=5, pole=False):
-    """Card docs/notes/cards/2026-11-19-frontal-blink-removal.md: on the surprise refill's output, on patches that are large AND frontal
-    (`blink_flags`, threshold from `blink_frontal.json`), the patch's own slow map (top left singular vector u of the slow qlets' gains on the
-    real slots) is removed: u u^T A; only the removed part is decoded and subtracted."""
-    import json
-    import torch
-    t = _eye(env); ch = t['chosen'].tolist()
-    th = json.load(open(os.path.join(env.bb, 'pretrain', 'analysis', 'blink_frontal.json')))
-    y = env.sig['refill surprise'] if 'refill surprise' in env.sig else refill(x, env)
-    G, A, r, fs = slow_patches(y, env.encode, env.sel, ch)
-    hit = blink_flags(A, r, fs, th['threshold'], K, *((pole_share(A, env.sel), th['pole_threshold']) if pole else ()))
-    if not hit.any():
-        return y
-    R = np.zeros_like(A); b, n = np.nonzero(hit)
-    U = np.linalg.svd(A[b, n], full_matrices=False)[0][..., :1]                                  # [m, C, 1] each patch's own slow map
-    R[b, n] = U @ (U.transpose(0, 2, 1) @ A[b, n])
-    R = R / r[:, None, None, None]                                                               # back to the z units the decoder reads
-    out, T, i, s = [], y.shape[-1], 0, y.std((1, 2), keepdims=True)
-    for g in G:
-        d = g[:, :, env.sel] * 0; dd = d.as_subclass(torch.Tensor)
-        dd[..., ch] = torch.as_tensor(R[i:i + len(g)], dtype=dd.dtype)
-        out.append(np.asarray(env.dec(d), dtype=np.float64)[..., :T]); i += len(g)
-    return y - np.concatenate(out) * s
-
-
-method('blink removal +pole', color='#35978f', text='as refill + frontal blink removal, and the slow energy must peak at the frontal pole (Fp / AF over all frontal, card 2026-11-19-frontal-blink-fixes)')(lambda x, env: frontal_blink_removal(x, env, 5, pole=True))
 method('blink map', color='#8c510a', text='the surprise refill, then patches matching the recording\'s own blink map (learned from its clear frontal blinks on the 64-slot slow qlets) lose that map')(blink_map_removal)
 
 
+def refill_iclabel(x, env, remove=None):
+    """The surprise refill, then ICA + ICLabel fitted on its output (as the ICLabel row: same threshold, reference, component count); remove = the
+    classes taken out (None = every artifact class). ICA at denoising time: a comparison row, not the model's removal (cards 2026-11-18-refill-then-iclabel,
+    re-added 2026-11-22 by the user for the per-class ICA view)."""
+    from panels.shared.task_filter.tests import iclabel_clean
+    y = env.sig['refill surprise'] if 'refill surprise' in env.sig else refill(x, env)
+    clean, _ = iclabel_clean(y.astype(np.float32) * 1e-5, env.chans, env.thr, None, None, env.cache, remove=remove)
+    return clean.astype(np.float64) * 1e5
+
+
+method('refill + ICLabel', color='#542788', text='the surprise refill, then ICA + ICLabel on its output: eye, muscle, heart, line and channel-noise components removed')(refill_iclabel)
+method('refill + ICLabel no eye', color='#b2abd2', text='the surprise refill, then ICA + ICLabel on its output: muscle, heart, line and channel-noise components removed, eye kept')(lambda x, env: refill_iclabel(x, env, remove=('muscle', 'heart', 'line noise', 'channel noise')))
 
 
 def _saccade_geometry():
