@@ -40,7 +40,9 @@ def build(tf, ds, thr):
 
     def apply(x, keep=None, scale=None):
         T = x.shape[-1]; x32 = x.astype(np.float32) * 1e-5                                    # volts, what the mne tools expect (x is unit-spread)
-        clean, _ = iclabel_clean(x32, dst_c, thr, keep, None, cache); sig = {'raw': x, 'ICLabel': clean.astype(np.float64) * 1e5}
+        sig = {'raw': x}
+        if len(dst_c) >= 3:                                                                   # ICA needs >= 3 channels (average reference leaves C - 1 components; MNE refuses 1): below, no ICA rows (Sleep_EDFx, 2 channels; 2026-11-22)
+            clean, _ = iclabel_clean(x32, dst_c, thr, keep, None, cache); sig['ICLabel'] = clean.astype(np.float64) * 1e5
         sig['ASR 5'] = asr_clean(x32, x32, dst_c, 5).astype(np.float64) * 1e5
         if registry.EXTRA:
             f = np.ones((len(x), 1, 1)) if scale is None else (np.asarray(scale, float) / np.sqrt(np.mean(np.square(scale))))[:, None, None]
@@ -52,6 +54,9 @@ def build(tf, ds, thr):
             env = types.SimpleNamespace(chans=dst_c, x32=xb.astype(np.float32) * 1e-5, enc=enc, sel=sel, dec=dec, keep=keep, sig=bsig, encode=encode, model=tf.backbone.model, bb=tf.bb,
                                         thr=thr, cache=cache, tf=tf)
             for name, fn in registry.EXTRA.items():                                           # the methods added in panels/shared/methods.py
-                bsig[name] = np.asarray(fn(xb, env), dtype=np.float64); sig[name] = bsig[name] / f
+                out = fn(xb, env)
+                if out is None:                                                               # the method does not apply here (an ICA row below 3 channels)
+                    continue
+                bsig[name] = np.asarray(out, dtype=np.float64); sig[name] = bsig[name] / f
         return sig
     return dst_c, apply

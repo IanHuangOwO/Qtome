@@ -159,6 +159,8 @@ def refill_iclabel(x, env, remove=None):
     classes taken out (None = every artifact class). ICA at denoising time: a comparison row, not the model's removal (cards 2026-11-18-refill-then-iclabel,
     re-added 2026-11-22 by the user for the per-class ICA view)."""
     from panels.shared.task_filter.tests import iclabel_clean
+    if len(env.chans) < 3:                                                # no ICA below 3 channels: not applicable (apply() leaves the row out)
+        return None
     y = env.sig['refill surprise'] if 'refill surprise' in env.sig else refill(x, env)
     clean, _ = iclabel_clean(y.astype(np.float32) * 1e-5, env.chans, env.thr, None, None, env.cache, remove=remove)
     return clean.astype(np.float64) * 1e5

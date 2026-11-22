@@ -13,13 +13,15 @@ from panels.shared.task_filter.tests import iclabel_clean
 
 PRESETS = set()
 NEEDS_CHECKPOINT = False
-TASKS = {'BNCI2014001': 'mi', 'BNCI2015001': 'mi', 'BNCI2014009': 'p300'}
+TASKS = {'BNCI2014001': 'mi', 'BNCI2015001': 'mi', 'BNCI2014009': 'p300',
+         'PhysionetMI': 'mi', 'BNCI2014004': 'mi', 'BNCI2014008': 'p300', 'Nakanishi2015': 'ssvep', 'Kalunga2016': 'ssvep',      # the rest: denoiser_ica_task's
+         'Sleep_EDFx': 'band', 'TUAB': 'band'}                         # wider set (2026-11-22, user)
 SIGNALS = ('raw', 'clean', 'random-removed', 'artifact-only', 'random-only')
 
 
 def add_args(flags):
     flags.add('--def-thr', type=float, default=0.5, help='ica_def panels: ICLabel probability a component needs to take its class')
-    flags.add('--task-datasets', nargs='+', default=list(TASKS), help='ica_def_task: the labelled datasets')
+    flags.add('--task-datasets', nargs='+', default=['BNCI2014001', 'BNCI2015001', 'BNCI2014009'], help='ica_def_task: the labelled datasets')
     flags.add('--task-draws', type=int, default=3, help='ica_def_task: random component draws for the control rows')
 
 
@@ -28,6 +30,12 @@ def features(w, kind):                                                  # w [N, 
     if kind == 'mi':
         v = sosfiltfilt(butter(4, [8, 30], 'bandpass', fs=200, output='sos'), w, axis=-1)[..., 300:700]
         return np.log(v.var(-1) + 1e-12)
+    if kind in ('ssvep', 'band'):                                         # ssvep: log power 5-45 Hz at the trial's own resolution (no stimulus list); band: 5 log band powers
+        from scipy.signal import periodogram
+        f, P = periodogram(w, fs=200, axis=-1)
+        if kind == 'ssvep':
+            return np.log(P[..., (f >= 5) & (f <= 45)] + 1e-12).reshape(len(w), -1)
+        return np.log(np.stack([P[..., (f >= a) & (f < b)].mean(-1) for a, b in ((1, 4), (4, 8), (8, 13), (13, 30), (30, 45))], -1) + 1e-12).reshape(len(w), -1)
     n = w.shape[-1] // 8 * 8
     return w[..., :n].reshape(len(w), w.shape[1], -1, 8).mean(-1).reshape(len(w), -1)       # split time into (25 x 8), average the 8; channels stay in front
 
