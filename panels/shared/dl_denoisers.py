@@ -10,6 +10,11 @@ standard deviation. No pretrained weights are published for either.
     conv and a dense layer back to 512 samples; trained as in EEGdenoiseNet: RMSprop 5e-5, batch 40, MSE, 50 epochs, best test loss kept.
 Applied per channel (both are single-channel): each window is resampled 200 -> 256 Hz, cut into 2 s segments at half overlap, each segment
 divided by its own standard deviation, denoised, scaled back, overlap-added with a Hann weight and resampled to 200 Hz.
+Check against the papers (2026-11-23; EEGdenoiseNet test segments, mean over the 10 SNRs -7..2 dB, RRMSE_t / RRMSE_s / CC): DeepSeparator
+EOG 0.554 / 0.411 / 0.853, EMG 0.598 / 0.470 / 0.804 (paper 0.705 / 0.747 / 0.769 and 0.712 / 0.717 / 0.734); 1D-ResCNN EOG 0.612 / 0.457 / 0.790,
+EMG 0.684 / 0.504 / 0.740 (EEGdenoiseNet 0.336 / 0.343 / 0.923 and 0.632 / 0.604 / 0.786). The EOG gap is the split: EEGdenoiseNet shuffles the
+segments before splitting, so its test EEG shares subjects with training; on that split an EOG-only 1D-ResCNN here reaches 0.364 / 0.315 / 0.917
+after 10 of its 30 epochs. The held-out split above (last segments) is kept, since the networks are applied to unseen recordings.
 Weights: output/reference/dl_denoisers/<name>.pt (train: python -m panels.shared.dl_denoisers --data <EEGdenoiseNet data folder>)."""
 import argparse
 import os
