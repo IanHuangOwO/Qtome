@@ -10,8 +10,11 @@ from scipy.signal.windows import tukey
 from panels.shared.task_filter.cells import FS, MONT
 from panels.shared.task_filter.tests import hann_at
 
-NOISE = ('eye', 'muscle', 'electrode', 'line')
-TITLE = {'eye': 'eye (blink + saccade)\nfrontal 1-10 Hz power', 'muscle': 'muscle (measured TUAR maps)\n20-90 Hz power', 'electrode': 'electrode pop\npair peak amplitude, squared', 'line': 'line 50/60 Hz (measured)\npower vs clean total, dB - 18'}
+NOISE = ('eye', 'muscle', 'electrode', 'line', 'eye_edn', 'muscle_edn')    # draw order: the EEGdenoiseNet kinds last, with their own random draws, so the first four stay as before
+SHOW = ('eye', 'eye_edn', 'muscle', 'muscle_edn', 'electrode', 'line')         # figure order: each EEGdenoiseNet kind beside its measured counterpart
+BASE = {'eye_edn': 'eye', 'muscle_edn': 'muscle'}                              # scored on the same quantity as the measured kind
+EDN = 'output/reference/dl_denoisers/EEGdenoiseNet'                            # EEGdenoiseNet's EOG / EMG segments (Zhang et al. 2021, MIT): the noise DeepSeparator and 1D-ResCNN were trained on
+TITLE = {'eye_edn': 'eye (EEGdenoiseNet EOG)\nfrontal 1-10 Hz power', 'muscle_edn': 'muscle (EEGdenoiseNet EMG)\n20-90 Hz power', 'eye': 'eye (blink + saccade)\nfrontal 1-10 Hz power', 'muscle': 'muscle (measured TUAR maps)\n20-90 Hz power', 'electrode': 'electrode pop\npair peak amplitude, squared', 'line': 'line 50/60 Hz (measured)\npower vs clean total, dB - 18'}
 EMGMAP = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'emg_maps.json')))   # 76 TUAR recordings' muscle maps, event durations, channel correlation (card 2026-11-22-muscle-injection)
 EOG = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'eog_maps.json')))   # measured blink / saccade maps, width, size (card 2026-11-20-eye-injection)
 HP = butter(4, 0.5, btype='highpass', fs=FS, output='sos')                     # the cache's band-pass low edge (configs/compile.json), so a saccade step decays like in the data
@@ -36,9 +39,33 @@ def eog_map(which, xyz):
     return on_sites(EOG[which], xyz)
 
 
+_EDN = {}
+
+
+def edn_traces(which, n, T, rng):
+    """n traces [n, T] at FS from EEGdenoiseNet's held-out 'EOG' / 'EMG' segments (3000-3399, not seen in the networks' training): 2 s segments at 256 Hz,
+    each scaled to unit std, resampled to FS and overlap-added at half overlap with a periodic Hann (sums to 1), one random segment per slot."""
+    from scipy.signal import resample_poly
+    from scipy.signal.windows import hann
+    if which not in _EDN:
+        z = np.load(os.path.join(EDN, f'{which}_all_epochs.npy'))[3000:3400].astype(np.float64); z = (z - z.mean(1, keepdims=True)) / z.std(1, keepdims=True)   # stored unscaled: each segment to unit std, as its mixing does
+        _EDN[which] = resample_poly(z, FS, 256, axis=-1)
+    seg = _EDN[which]; L = seg.shape[-1]; w = hann(L, sym=False); out = np.zeros((n, T + 2 * L))
+    for k in range(n):
+        for s0 in range(0, T + L, L // 2):
+            out[k, s0:s0 + L] += w * seg[rng.integers(len(seg))]
+    return out[:, L:L + T]
+
+
 def shapes(kind, B, C, T, xyz, rng, parts=False):
     """Noise shapes [B, C, T] (scaled later). xyz [C, 3]: the channels' positions. parts (eye only): (blink part, step part) instead of their sum, same draws."""
     t = np.arange(T)
+    if kind == 'eye_edn':                                                       # one EOG trace per window on the measured blink map (EEGdenoiseNet mixes VEOG and HEOG unlabelled); the cache's high-pass
+        return sosfiltfilt(HP, eog_map('blink', xyz)[None, :, None] * edn_traces('EOG', B, T, rng)[:, None], axis=-1)
+    if kind == 'muscle_edn':                                                    # EMG traces on one measured TUAR muscle map, the measured channel correlation as a shared trace + one trace per channel
+        rho = EMGMAP['corr_mean']; m = np.clip(on_sites(EMGMAP['maps'][rng.integers(len(EMGMAP['maps']))], xyz), 0, None)
+        e = np.sqrt(1 - rho) * edn_traces('EMG', B * C, T, rng).reshape(B, C, T) + np.sqrt(rho) * edn_traces('EMG', B, T, rng)[:, None]
+        return np.sqrt(m)[None, :, None] * e
     if kind == 'eye':                                                           # maps, blink width and saccade size measured on SPIS (eog_maps.json); then the cache's high-pass
         blink = np.stack([hann_at(T, rng.integers(T // 5, 4 * T // 5), 2 * EOG['blink_fwhm_s'] * FS) for _ in range(B)])    # a Hann's half-height width is half its length
         step = np.stack([np.tanh((t - rng.integers(T // 5, 4 * T // 5)) / (0.05 * FS)) for _ in range(B)])
@@ -76,7 +103,7 @@ def shapes(kind, B, C, T, xyz, rng, parts=False):
 
 def quantity(kind, v, fp, ch=None, nbr=None):
     """The scored quantity of every window of v [N, C, T] -> [N]. electrode: with ch (the popped channel of each window) and nbr (its nearest channel), the squared peak of that bipolar pair."""
-    f = lambda s, a: sosfiltfilt(s, a, axis=-1)
+    f = lambda s, a: sosfiltfilt(s, a, axis=-1); kind = BASE.get(kind, kind)
     if kind == 'eye':
         return (f(SLOW, v[:, fp].mean(1)) ** 2).mean(-1)
     if kind == 'muscle':
@@ -95,7 +122,7 @@ def scale(kind, x, n, db, fp, ch=None, nbr=None):
         return n * np.sqrt((x ** 2).mean((1, 2)) * 10 ** ((db - LINE_DB) / 10) / np.maximum((n ** 2).mean((1, 2)), 1e-30))[:, None, None]
     qx = quantity(kind, x, fp, ch, nbr)
     if kind != 'electrode':
-        return n * np.sqrt(qx * (10 ** (db / 10) - 1) / np.maximum(quantity(kind, n, fp), 1e-30))[:, None, None]
+        return n * np.sqrt(qx * (10 ** (db / 10) - 1) / np.maximum(quantity(kind, n, fp), 1e-30))[:, None, None]   # a window without the event (eye share) stays 0
     lo, hi = np.zeros(len(x)), np.full(len(x), 100 * np.sqrt(qx.max()))
     for _ in range(25):                                                       # bisection: the percentile is not additive
         a = (lo + hi) / 2

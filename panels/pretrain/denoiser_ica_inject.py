@@ -1,5 +1,6 @@
 """denoiser_ica_inject: third definition of noise, noise we add ourselves -> pretrain/analysis/denoiser_ica_inject_<dataset>.npz (numbers only; the group panel denoiser_ica_inject draws). Windows of a mostly clean dataset
-(--inj-dataset) get one artificial noise added (panels/shared/synth.py: measured eye, measured muscle, electrode pop, measured line) at --inj-levels dB over the window's own clean value of the quantity that noise is scored on.
+(--inj-dataset) get one artificial noise added (panels/shared/synth.py: measured eye, measured muscle, electrode pop, measured line; since 2026-11-23 also eye_edn / muscle_edn, EEGdenoiseNet's own EOG / EMG segments,
+the noise the two outside networks were trained on, scored like eye / muscle) at --inj-levels dB over the window's own clean value of the quantity that noise is scored on.
 Both the clean windows x and the noise n are known, so every method's output c (panels/shared/denoise_methods.py, applied to x + n) is regressed on them, c ~ s*x + a*n over the recording: s = signal kept (1 = all),
 a = noise left (1 = untouched, 0 = gone). Raw reads s = a = 1. SNR change = 20 log10(s / a) (0 = no change, > 0 cleaner); rrmse = ||c - x|| / ||x|| (raw = the noise's own size). Saved per kind and level, [recordings, methods]:
 <kind>__<db>__{signal,left,rrmse}; eye also {blink_left,step_left} (c ~ s*x + a_b*blink + a_s*step: the two parts scored apart, since the step carries most of the eye's
@@ -13,7 +14,7 @@ from panels.core.numbers import save_npz
 from panels.shared import ica_def as D
 from panels.shared.methods import names
 from panels.shared.denoise_methods import build
-from panels.shared.synth import FS, NOISE, frontal, scale, shapes
+from panels.shared.synth import BASE, FS, NOISE, frontal, scale, shapes
 from panels.shared.task_filter.cells import MONT
 from panels.shared.task_filter.context import filter_context
 from panels.shared.task_filter.tests import kept
@@ -51,7 +52,8 @@ def compute(ctx):
     ds = ctx.args.inj_dataset; _, tf = filter_context(ctx, ctx.args.filter_source); chans, apply = build(tf, ds, ctx.args.nr_thr); _, idx = D.channels(ds)
     lab = {m['label']: [m['cartesian'][k] for k in 'xyz'] for m in MONT}; xyz = np.array([lab[n] for n in chans])
     dist = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1); np.fill_diagonal(dist, np.inf); nbr = dist.argmin(1); fp = frontal(chans)
-    rng = np.random.default_rng(0); erng = np.random.default_rng(1); res = {}; done = 0
+    rng = np.random.default_rng(0); erng = np.random.default_rng(1); nrng = np.random.default_rng(2);   # nrng: the EEGdenoiseNet kinds (added after the others, own draws)
+    res = {}; done = 0
     for f in D.recordings(ds):
         if done >= ctx.args.inj_recs:
             break
@@ -65,8 +67,11 @@ def compute(ctx):
                     nb, ns = shapes(kind, len(x), len(chans), T, xyz, rng, parts=True)
                     on = np.zeros(len(x), bool); on[erng.choice(len(x), max(1, round(ctx.args.inj_eye_share * len(x))), replace=False)] = True
                     nb, ns = nb * on[:, None, None], ns * on[:, None, None]; n0 = nb + ns
+                elif kind == 'eye_edn':                                  # the same eye share as the measured eye
+                    on = np.zeros(len(x), bool); on[nrng.choice(len(x), max(1, round(ctx.args.inj_eye_share * len(x))), replace=False)] = True
+                    n0 = shapes(kind, len(x), len(chans), T, xyz, nrng) * on[:, None, None]
                 else:
-                    n0 = shapes(kind, len(x), len(chans), T, xyz, rng)
+                    n0 = shapes(kind, len(x), len(chans), T, xyz, nrng if kind in BASE else rng)
                 if ctx.args.inj_kinds and kind not in ctx.args.inj_kinds:
                     continue                                              # drawn above (the random sequence stays the same), not run
                 ch = np.abs(n0).max(-1).argmax(-1) if kind == 'electrode' else None
