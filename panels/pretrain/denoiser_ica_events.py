@@ -31,7 +31,6 @@ def add_args(flags):
     flags.add('--filter-sources', nargs='+', help='the datasets whose heads build the multi filter (default: task_filter/fit.py SOURCES)')
     flags.add('--nr-thr', type=float, default=0.5, help='denoiser_ica: ICLabel probability for the ICLabel method')
     flags.add('--nr-patients', type=int, default=8, help='denoiser_ica: recordings per dataset (spread out)')
-    flags.add('--task-draws', type=int, default=3, help='denoiser_ica_events: random component draws for the control rows')
     flags.add('--det-datasets', nargs='+', default=['TUAR', 'TUEV'], help='denoiser_ica_events: the datasets with annotated artifacts')
     flags.add('--ev-windows', type=int, default=20, help='denoiser_ica_events: windows per annotation group and recording')
     flags.add('--ev-recs', type=int, default=16, help='denoiser_ica_events: recordings per dataset that get every method (the detector trains on all qualifying ones; 16 since 2026-11-22, 8 left the detector AUC on a hard few)')
@@ -104,7 +103,7 @@ def cut(w, sl):
     return np.stack([w[a, :, b * SEG:(b + 1) * SEG] for a, b in zip(wi, si)]), sl[wi, si]
 
 
-DETECT = {'TUAR': ARTIFACT_GROUPS['TUAR'], 'TUEV': ('eyem',)}           # read on clean 1 s segments since 2026-11-22. TUAR: every type (bench AUC 0.85). TUEV: eye only: artf barely separates (bench 0.67; 0.58 on the panel's recordings) and a detector trained on it calls the clinical events artifact (raw probability spsw 0.75, pled 0.60 vs background 0.36), user 2026-11-22
+DETECT = {'TUAR': ARTIFACT_GROUPS['TUAR'], 'TUEV': ARTIFACT_GROUPS['TUEV']}   # read on clean 1 s segments since 2026-11-22. TUAR: every type (bench AUC 0.85). TUEV: eye + artf since 2026-11-24 (user: artf is noise; the weak detector is stated, not hidden). 2026-11-22 to 11-24 eye only: artf barely separates (bench 0.67; 0.58 on the panel's recordings) and a detector trained on it calls the clinical events artifact (raw probability spsw 0.75, pled 0.60 vs background 0.36), user 2026-11-22
 SEG = 200                                                                # the detector's unit: 1 s at 200 Hz (every TUEV annotation is 1 s; TUAR segments inside one annotation)
 
 
@@ -188,7 +187,7 @@ def scores_loro(rec, names, pool, ng, ds=None):
 
 
 def compute(ctx):
-    _, tf = filter_context(ctx, ctx.args.filter_source); thr, rng = ctx.args.nr_thr, np.random.default_rng(0)
+    _, tf = filter_context(ctx, ctx.args.filter_source); thr = ctx.args.nr_thr
     arrays = {}
     for ds in ctx.args.det_datasets:
         groups = GROUPS[ds]; det_k = [groups.index(a) for a in DETECT[ds]]; ng = len(groups); chans, apply = build(tf, ds, thr); _, idx = D.channels(ds); R, N, REC, TB, TF, DS, FN = [], [], [], [], [], [], []; pool = {}
@@ -204,9 +203,8 @@ def compute(ctx):
                 continue
             x, _, sl = s
             try:
-                keep = {}; sig = apply(x, keep); art = np.flatnonzero(D.artifact_mask(keep)); n = keep['ica'].n_components_
-                rsig = [x - D.remove(x.astype(np.float32) * 1e-5, chans, keep['ica'], rng.choice(n, len(art), replace=False)).astype(np.float64) * 1e5 for _ in range(ctx.args.task_draws)] if len(art) else [x]
-                outs = {m: [sig[m]] for m in METHODS if m in sig}; outs['random-removed'] = rsig
+                keep = {}; sig = apply(x, keep); art = np.flatnonzero(D.artifact_mask(keep))
+                outs = {m: [sig[m]] for m in METHODS if m in sig}                     # random-removed control dropped 2026-11-24 (user)
                 xs, grp = cut(x, sl); outs = {m: [cut(w, sl)[0] for w in ws] for m, ws in outs.items()}           # read on the labelled 1 s segments of the denoised windows
                 raw_p = band_power(xs); Fr = features(xs, ds); target = np.where(np.isin(grp, det_k), 1, np.where(grp == 0, 0, -1))
                 row_r, row_d = [], []; Fm = {m: [features(w, ds) for w in outs[m]] for m in METHODS if m != 'raw'}

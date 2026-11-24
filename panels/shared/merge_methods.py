@@ -6,7 +6,9 @@ numbers file was copied aside; merge(old, new) then writes old + the new methods
     new methods' entries appended along that axis; the entries of the methods in both runs (raw, ICLabel, ...) are compared (the check that
     the run saw the same windows) and the old ones kept;
   - an array of the same shape is compared and the old one kept; a key only in the new run (a per-method key) is added.
-python -m panels.shared.merge_methods <old.npz> <new.npz> <out.npz>"""
+python -m panels.shared.merge_methods <old.npz> <new.npz> <out.npz> [--replace <name,...>]
+--replace (2026-11-24, a method redefined under the same name): drop(old, names) first, so the new run's columns of those methods are added
+instead of the old ones being kept."""
 import sys
 
 import numpy as np
@@ -52,8 +54,43 @@ def merge(old, new, tol=1e-6):
     return out, report
 
 
+def drop(old, names):
+    """old without the methods `names`: their entries in every method list, their per-method keys ('<ds>__<name>__<...>'), their column of
+    '<ds>__acc' [folds, methods] (by '<ds>__acc_methods'), and, for the unprefixed lists ('methods', 'after_methods'), their entries along the
+    one axis of every other array whose length is the list's (each array once; the lists of one length must name the same methods)."""
+    names = set(names); out = {k: v for k, v in old.items() if not any(f'__{m}__' in k for m in names)}
+    lists = {k: [str(m) for m in v] for k, v in old.items() if _is_list(k)}
+    keep = {k: [i for i, m in enumerate(o) if m not in names] for k, o in lists.items()}
+    for k, o in lists.items():
+        out[k] = np.array([o[i] for i in keep[k]])
+    for k, o in lists.items():                                           # phenomena: '<ds>__acc' along its last axis
+        if k.endswith('__acc_methods') and f'{k[:-len("_methods")]}' in out:
+            ak = k[:-len('_methods')]; out[ak] = np.take(np.asarray(old[ak]), keep[k], -1)
+    plain = {}
+    for k in ('methods', 'after_methods'):
+        if k in lists:
+            plain.setdefault(len(lists[k]), []).append(k)
+    for n, ks in plain.items():
+        if len({tuple(lists[k]) for k in ks}) > 1:
+            raise ValueError(f'{ks}: same length, different methods: cannot tell the axis')
+    prefixed = tuple(k.rsplit('__', 1)[0] + '__' for k in lists if '__' in k)
+    for k, v in old.items():
+        if k in lists or k not in out or (prefixed and k.startswith(prefixed)) or not plain:
+            continue
+        a = np.asarray(v); ax = [i for i in range(a.ndim) if a.shape[i] in plain]
+        if not ax:
+            continue
+        if len(ax) != 1:
+            raise ValueError(f'{k}: shape {a.shape}, more than one axis of a method-list length {sorted(plain)}')
+        out[k] = np.take(a, keep[plain[a.shape[ax[0]]][0]], ax[0])
+    return out
+
+
 if __name__ == '__main__':
     o, n, path = sys.argv[1:4]
-    merged, rep = merge(dict(load_npz(o)), dict(load_npz(n)))
+    old = dict(load_npz(o))
+    if '--replace' in sys.argv:
+        old = drop(old, sys.argv[sys.argv.index('--replace') + 1].split(','))
+    merged, rep = merge(old, dict(load_npz(n)))
     save_npz(path, **merged)
     print(f'merged -> {path}; ' + (f'{len(rep)} differences:\n  ' + '\n  '.join(rep[:20]) if rep else 'shared methods identical'))

@@ -2,7 +2,7 @@
 -> denoise/annotations/annotation_denoise_<dataset>.png and denoise/denoiser_ica_events.md, from the pretrain panel denoiser_ica_events on
 each backbone (clean 1 s segments of the denoised windows). Per dataset one figure: top, the share of raw power a method removes per
 annotation group (1-45 Hz; per band in the table); bottom, the mean artifact probability of a detector trained on raw segments of the other
-recordings, read on each output (dashed: raw; dotted: 0.5), with the detector's AUC on each output beside it. Trade-off, targeting, the share
+recordings, read on each output (dashed: raw), with the detector's AUC on each output beside it. Trade-off, targeting, the share
 of segments called artifact and the output shift are in the table. Mean over the recordings that have the group, SE over seeds."""
 import textwrap
 
@@ -95,7 +95,7 @@ def draw(ctx):
                 i = methods.index(m); a3.bar(np.arange(len(groups)) + (j - len(shown) / 2 + .5) * w, [np.nanmean(sco[:, i, k]) for k in range(len(groups))], w, color=COLORS.get(m, '#888888'), label=m,
                                              yerr=[np.nanstd(sco[:, i, k]) / np.sqrt(len(sco)) for k in range(len(groups))], error_kw=dict(lw=.7))
             a3.hlines([np.nanmean(sco[:, 0, k]) for k in range(len(groups))], np.arange(len(groups)) - 0.42, np.arange(len(groups)) + 0.42, color='k', lw=1.6, ls='--', label='raw')
-            a3.axhline(0.5, color='#a61c1c', lw=.8, ls=':'); a3.set_ylim(0, 1.02)
+            a3.set_ylim(0, 1.02)                                  # no 0.5 line (2026-11-24, user): read against raw's dashed line
             a3.set_ylabel('mean artifact probability'); a3.set_title(f'{ds}, {what}', fontsize=9)
             if au is not None:
                 b3 = AU[r]; b3.bar(range(len(shown)), [np.nanmean(au[:, methods.index(m)]) for m in shown], color=[COLORS.get(m, '#888888') for m in shown], yerr=[np.nanstd(au[:, methods.index(m)]) / np.sqrt(len(au)) for m in shown], error_kw=dict(lw=.7))
@@ -108,11 +108,11 @@ def draw(ctx):
     for r, ds in enumerate(dsets):
         au = per_seed(v, 'auc_loro', ds)
         if au is not None:                                                # the detector's own quality, on raw
-            A[1, r].set_title(f'{ds}: mean artifact probability of the raw-trained detector (dashed: raw; dotted: 0.5; detector AUC on raw {np.nanmean(au[:, 0]):.2f})', fontsize=9)
+            A[1, r].set_title(f'{ds}: mean artifact probability of the raw-trained detector (dashed: raw; detector AUC on raw {np.nanmean(au[:, 0]):.2f})', fontsize=9)
     for r, ds in enumerate(dsets):                                        # one figure per dataset: annotation_denoise_<ds>.png
         cap = f'{ds}: ' + ('Expert annotations (TUAR artifacts, TUEV artifacts and clinical events). Top: share of raw power removed per annotation group (green = clinical events, '
                  'to be kept).\nBottom: a detector trained on the raw segments (artifact vs background, other recordings), read on each output: the mean artifact probability of each group\'s '
-                 'segments (dashed: raw; dotted: the 0.5 decision line). Good = lower than raw on the artifact groups, unchanged on background and clinical events.\n* fewer than %d segments per recording in that group. Right of each detector panel: the detector\'s AUC on '
+                 'segments (dashed: raw). Good = lower than raw on the artifact groups, unchanged on background and clinical events.\n* fewer than %d segments per recording in that group. Right of each detector panel: the detector\'s AUC on '
                  'each output (its reliability; raw dashed). Trade-off, targeting and output shift: in the table (denoiser_ica_events.md).' % LOW)
         fig = FIGS[ds]; fig.suptitle('\n'.join(textwrap.fill(t, 175) for t in cap.split('\n')), fontsize=9)
         h, l = A[0, r].get_legend_handles_labels(); fig.legend(h, l, fontsize=8, loc='center right')

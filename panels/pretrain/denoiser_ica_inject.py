@@ -14,20 +14,13 @@ from panels.core.numbers import save_npz
 from panels.shared import ica_def as D
 from panels.shared.methods import names
 from panels.shared.denoise_methods import build
-from panels.shared.synth import BASE, FS, NOISE, frontal, scale, shapes
+from panels.shared.synth import BASE, NOISE, frontal, scale, shapes
 from panels.shared.task_filter.cells import MONT
 from panels.shared.task_filter.context import filter_context
 from panels.shared.task_filter.tests import kept
 
 PRESETS = set()
-METHODS = names(without=('random-removed',)) + ('notch 50/60',)      # notch: injection panel only, the line-noise reference (since 2026-11-22)
-
-
-def notch(y):
-    from scipy.signal import filtfilt, iirnotch
-    for hz in (50, 60):
-        b, a = iirnotch(hz, 30, FS); y = filtfilt(b, a, y, axis=-1)
-    return y
+METHODS = names()      # the notch 50/60 reference row (2026-11-22) dropped 2026-11-24 (user: it has done its job)
 
 
 def add_args(flags):
@@ -76,7 +69,7 @@ def compute(ctx):
                     continue                                              # drawn above (the random sequence stays the same), not run
                 ch = np.abs(n0).max(-1).argmax(-1) if kind == 'electrode' else None
                 for db in ctx.args.inj_levels:
-                    n = scale(kind, x, n0, db, fp, ch, nbr); sig = apply(x + n); sig['notch 50/60'] = notch(x + n)
+                    n = scale(kind, x, n0, db, fp, ch, nbr); sig = apply(x + n)
                     if kind == 'eye':
                         w = np.sqrt((n ** 2).sum((1, 2)) / np.maximum((n0 ** 2).sum((1, 2)), 1e-30))[:, None, None]      # the per-window scale, applied to each part
                     for m in METHODS:

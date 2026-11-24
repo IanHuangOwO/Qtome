@@ -1,9 +1,9 @@
 """denoiser_ica (group): what each denoiser does to the noise defined by ICA + ICLabel -> denoise/ica/ica_denoise_<dataset>.png and
 denoise/denoiser_ica.md, from the pretrain panel denoiser_ica on each backbone; mean over a recipe's seeds, SE over
 them (one seed: over its recordings). Every output gets its own ICA + ICLabel (the fresh read; the fixed read through the raw windows' ICA is
-computed by the pretrain panel as its grounding check, not shown). Per dataset one figure, two rows of four panels: top on power (trade-off
-of noise removed against non-noise kept, noise left, targeting over fifths of the windows ranked by raw artifact share, power left per
-ICLabel class), bottom the same on ICLabel probabilities (each component counted by its class probability, power not weighed).
+computed by the pretrain panel as its grounding check, not shown). Per dataset one figure, two rows of three panels: top on power (trade-off
+of noise removed against non-noise kept, targeting over fifths of the windows ranked by raw artifact share, power left per
+ICLabel class; the noise-left bars were dropped 2026-11-24, the trade-off's x axis), bottom the same on ICLabel probabilities (each component counted by its class probability, power not weighed).
 Task information: the decoding row of phenomena.png. Grounding: raw = 0 removed, 1 kept; ICLabel about 1, 1."""
 import matplotlib
 matplotlib.use('Agg')
@@ -107,17 +107,12 @@ def prob_row(ax, z, ds, r, methods, shown):
         a.errorbar(x, y, xerr=xe, yerr=ye, fmt='o', color=COLORS.get(m, '#888888'), ms=7, label=m)
     a.axvline(1, color='k', lw=.6, ls=':'); a.axhline(1, color='k', lw=.6, ls=':'); a.set_xlabel('artifact probability removed (1 - summed artifact probability after / before)')
     a.set_ylabel('brain probability kept (summed brain probability, vs raw)'); a.set_title('trade-off, probability: fresh ICA on each output\n(component count fixed: brain can pass 1 as artifact slots are relabelled)', fontsize=9)
-    a = ax[1]; y = np.arange(len(shown))[::-1]
-    for q, m in enumerate(shown):
-        mu, se = g('pleft', methods.index(m)); a.barh(y[q], mu, 0.6, xerr=se, color=COLORS.get(m, '#888888'))
-    a.set_yticks(y); a.set_yticklabels(shown, fontsize=8); a.axvline(1, color='k', lw=.6, ls=':'); a.set_xlabel('artifact probability left (summed, share of before)')
-    a.set_title('noise left, probability: fresh ICA on each output', fontsize=9)
-    a = ax[2]
+    a = ax[1]                                                            # the noise-left bars were dropped 2026-11-24 (user): the trade-off's x axis shows the same
     for m in shown:
         a.plot(np.arange(1, 6), z[f'{ds}__{r}__pbins'][methods.index(m)], 'o-', color=COLORS.get(m, '#888888'), lw=1.2, ms=4)
     a.axhline(0, color='k', lw=.6); a.set_xlabel('windows ranked by raw artifact share (1 = lowest, 5 = highest)'); a.set_ylabel("share of the bin's artifact share removed")
     a.set_title("targeting, probability: fresh ICA on each output\n(per window: artifact probability x the component's share of that window; each window counts once)", fontsize=9)
-    class_panel(ax[3], z, ds, r, 'prob_left')
+    class_panel(ax[2], z, ds, r, 'prob_left')
 
 
 def draw(ctx):
@@ -126,24 +121,18 @@ def draw(ctx):
         rd = [r for r in recs if f'{ds}__{r}__removed' in z.files]
         if not rd:
             continue
-        fig, axs = plt.subplots(2, 4, figsize=(22, 13)); ax = axs[0]; r = rd[0]; shown = [m for m in current(methods) if m != 'raw']
+        fig, axs = plt.subplots(2, 3, figsize=(17, 13)); ax = axs[0]; r = rd[0]; shown = [m for m in current(methods) if m != 'raw']
         a = ax[0]
         for m in current(methods):
             j = methods.index(m)
             a.errorbar(z[f'{ds}__{r}__removed'][j], z[f'{ds}__{r}__kept'][j], xerr=z[f'{ds}__{r}__removed_se'][j], yerr=z[f'{ds}__{r}__kept_se'][j], fmt='o', color=COLORS.get(m, '#888888'), ms=7, label=m)
         a.axvline(1, color='k', lw=.6, ls=':'); a.axhline(1, color='k', lw=.6, ls=':'); a.plot([0, 1], [1, 0], color='#bbbbbb', lw=1, ls='--', zorder=0); a.set_xlabel('noise removed (1 - noise power after / before)'); a.set_ylabel('non-noise power kept (everything outside the noise components, vs raw)'); a.set_title('trade-off: fresh ICA on each output\n(top right = noise out, non-noise in; grey = proportional removal)', fontsize=9)
-        a = ax[1]
-        y = np.arange(len(shown))[::-1]
-        for q, m in enumerate(shown):
-            jj = methods.index(m); c = COLORS.get(m, '#888888')
-            a.barh(y[q], z[f'{ds}__{r}__left'][jj], 0.6, xerr=z[f'{ds}__{r}__left_se'][jj], color=c)
-        a.set_yticks(y); a.set_yticklabels(shown, fontsize=8); a.axvline(1, color='k', lw=.6, ls=':'); a.set_xlabel('noise left (share of the before noise power)'); a.set_title('noise left: fresh ICA on each output', fontsize=9)
-        a = ax[2]
+        a = ax[1]                                                        # the noise-left bars were dropped 2026-11-24 (user): the trade-off's x axis shows the same
         for m in shown:
             j = methods.index(m); c = COLORS.get(m, '#888888')
             a.plot(np.arange(1, 6), z[f'{ds}__{r}__bins'][j], 'o-', color=c, lw=1.2, ms=4, label=m)
         a.set_xlabel('windows ranked by raw artifact share (1 = lowest, 5 = highest)'); a.set_ylabel('share of the bin\'s artifact power removed'); a.set_title('targeting: fresh ICA on each output', fontsize=9); a.axhline(0, color='k', lw=.6)
-        class_panel(ax[3], z, ds, r)
+        class_panel(ax[2], z, ds, r)
         prob_row(axs[1], z, ds, r, methods, shown)
         ax[0].legend(fontsize=6, ncol=2, loc='lower left')
         fig.suptitle(f'{ds}: noise = ICA components ICLabel calls artifact; every output gets its own ICA (fresh fit on that output), power scaled to the output\'s real power; mean over seeds. Grounding: raw = 0 removed, 1 kept; ICLabel = about 1 removed, 1 kept.', fontsize=9)

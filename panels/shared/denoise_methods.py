@@ -1,5 +1,5 @@
 """The denoising methods the denoiser_ica panels compare, applied to windows of one dataset: raw (nothing), ICLabel (the ICA artifact components removed: the reference by construction), ASR (cutoff 5),
-and the methods registered in panels/shared/methods.py (refill surprise, blink map, and the refill + ICLabel comparison rows). Below 3 channels no ICA row
+and the methods registered in panels/shared/methods.py (refill surprise, the two deep-learning denoisers). Below 3 channels no ICA row
 (ICA needs >= 3). backbone64 and the atom removals by qlet class were dropped 2026-11-20; slot_classes stays for the slot_labels story."""
 import types
 

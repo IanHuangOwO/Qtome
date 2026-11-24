@@ -22,7 +22,7 @@ HOW = ('How the noise is made and added. Clean windows x are the dataset\'s own 
        'line = one measured strong-line recording\'s per-channel amplitude and phase at its 50 or 60 Hz per recording, without its common mode (average referencing cancels it), with its measured slow drift. n is scaled per window so that the scored quantity (frontal 1-10 Hz power, 20-90 Hz power, squared peak of the popped channel against its nearest neighbour) is the stated dB over the clean window\'s; '
        'line: its power is the stated dB minus 18 relative to the clean window\'s total power (about 0.02 / 0.03 / 0.05 / 0.09 / 0.20 of the noisy window at 1 / 3 / 5 / 8 / 12 dB). Every method runs on x + n only; since x and n are known, the output c is regressed on them (c ~ s x + a n): s = signal kept, a = noise left. '
        'eye_edn / muscle_edn = EEGdenoiseNet\'s held-out EOG / EMG segments (3000-3399; the noise DeepSeparator and 1D-ResCNN were trained on), 2 s at 256 Hz resampled and overlap-added to the window: EOG on the measured blink map in the same 20% of windows, EMG on a measured TUAR muscle map with the measured channel correlation, the whole window; scored like eye / muscle. '
-       'SNR change = 20 log10(s / a): 0 = no change, higher = cleaner. notch 50/60 = the line-noise reference (this panel only). Caveat: x carries the dataset\'s own noise, which counts as signal.')
+       'SNR change = 20 log10(s / a): 0 = no change, higher = cleaner. Caveat: x carries the dataset\'s own noise, which counts as signal.')
 
 
 def compute(ctx):
@@ -56,27 +56,22 @@ def draw(ctx):
                 parts = f'{kind}__{db_:g}__blink_left' in v[0]; pb, ps = (get(kind, db_, 'blink_left'), get(kind, db_, 'step_left')) if parts else (None, None)
                 L += [f'#### {kind} at {db_:g} dB over clean', '', '| method | signal kept | noise left | SNR change (dB) | rrmse |' + (' blink left | step left |' if parts else ''), '|---|---|---|---|---|' + ('---|---|' if parts else '')]
                 L += [f'| {m} | {s_[:, methods.index(m)].mean():.2f} | {a_[:, methods.index(m)].mean():.2f} | {m_[methods.index(m)]:+.1f} ({se_[methods.index(m)]:.1f}) | {rm[:, methods.index(m)].mean():.2f} |' + (f' {pb[:, methods.index(m)].mean():.2f} | {ps[:, methods.index(m)].mean():.2f} |' if parts else '') for m in shown] + ['']
-        # one figure per dataset, a column per noise kind: SNR change, and the trade-off over the strengths
-        fig, ax = plt.subplots(3, len(kinds), figsize=(4.2 * len(kinds) + 2, 11.6), squeeze=False)
+        # one figure per dataset, a column per noise kind: the trade-off over the strengths (top), SNR change (bottom); the noise-left bars
+        # at the middle strength were dropped 2026-11-24 (user): they are that strength's point on the trade-off path
+        fig, ax = plt.subplots(2, len(kinds), figsize=(4.2 * len(kinds) + 2, 8.6), squeeze=False); T, S = 0, 1
         for c, kind in enumerate(kinds):
             for m in shown:
                 i = methods.index(m); sg = [get(kind, d, 'signal')[:, i].mean() for d in levels]; lf = [get(kind, d, 'left')[:, i].mean() for d in levels]
-                ax[0, c].plot(levels, [np.mean([snr(get(kind, d, 'signal')[k, i], get(kind, d, 'left')[k, i]) for k in range(len(v))]) for d in levels], marker=MARK.get(m, 'o'), color=col(m), lw=1.4, ms=6, label=m)
-                x_ = [1 - a for a in lf]; ax[1, c].plot(x_, sg, color=col(m), lw=.8, alpha=.6); ax[1, c].scatter(x_, sg, color=col(m), marker=MARK.get(m, 'o'), s=[20 + 12 * k for k in range(len(levels))], zorder=3)
-            ax[1, c].scatter([0], [1], color='k', marker='s', s=50, label='raw (input)'); ax[1, c].scatter([1], [1], color='none', edgecolor='k', marker='*', s=120, label='ideal'); ax[1, c].plot([0, 1], [1, 0], color='#bbbbbb', lw=1, ls='--', zorder=0)
-            ax[1, c].axvline(1, color='k', lw=.4, ls=':'); ax[1, c].axhline(1, color='k', lw=.4, ls=':'); ax[1, c].set_xlabel('noise removed (1 - noise left)')
-            ax[0, c].axhline(0, color='k', lw=.6)
-            ax[0, c].set_title(TITLE[kind], fontsize=8, fontweight='bold'); ax[0, c].set_xlabel('injected noise (dB over the clean window)'); ax[0, c].set_xticks(levels)
+                ax[S, c].plot(levels, [np.mean([snr(get(kind, d, 'signal')[k, i], get(kind, d, 'left')[k, i]) for k in range(len(v))]) for d in levels], marker=MARK.get(m, 'o'), color=col(m), lw=1.4, ms=6, label=m)
+                x_ = [1 - a for a in lf]; ax[T, c].plot(x_, sg, color=col(m), lw=.8, alpha=.6); ax[T, c].scatter(x_, sg, color=col(m), marker=MARK.get(m, 'o'), s=[20 + 12 * k for k in range(len(levels))], zorder=3)
+            ax[T, c].scatter([0], [1], color='k', marker='s', s=50, label='raw (input)'); ax[T, c].scatter([1], [1], color='none', edgecolor='k', marker='*', s=120, label='ideal'); ax[T, c].plot([0, 1], [1, 0], color='#bbbbbb', lw=1, ls='--', zorder=0)
+            ax[T, c].axvline(1, color='k', lw=.4, ls=':'); ax[T, c].axhline(1, color='k', lw=.4, ls=':'); ax[T, c].set_xlabel('noise removed (1 - noise left)')
+            ax[S, c].axhline(0, color='k', lw=.6)
+            ax[T, c].set_title(TITLE[kind], fontsize=8, fontweight='bold'); ax[S, c].set_xlabel('injected noise (dB over the clean window)'); ax[S, c].set_xticks(levels)
             if c == 0:
-                for r, t in enumerate(('SNR change (dB)', 'signal kept (1 = all)')):
-                    ax[r, c].set_ylabel(t)
-        for c, kind in enumerate(kinds):
-            m_, se_ = mean_se(get(kind, mid, 'left')); ax[2, c].bar(range(len(shown)), [m_[methods.index(m)] for m in shown], color=[col(m) for m in shown], yerr=[se_[methods.index(m)] for m in shown], error_kw=dict(lw=.7))
-            ax[2, c].axhline(1, color='k', lw=.6, ls=':'); ax[2, c].axhline(0, color='k', lw=.5); ax[2, c].set_xticks(range(len(shown))); ax[2, c].set_xticklabels(shown, rotation=45, ha='right', fontsize=7)
-            if c == 0:
-                ax[2, c].set_ylabel(f'noise left at {mid:g} dB (1 = raw)')
-        fig.suptitle(textwrap.fill(f'{ds}, injected noise. Top: SNR change, 20 log10(signal kept / noise left), higher is better, 0 = the input; bottom: trade-off, signal kept against noise removed (ideal = top right, raw = top left, dashed = removing at random; '
-                     f'a path over the strengths {", ".join(f"{d:g}" for d in levels)} dB, bigger dot = stronger noise); third row: noise left at the middle strength (lower is better; the dotted line is the input)', 230) + '\n' + textwrap.fill(HOW, 230), fontsize=8)
-        h0, l0 = ax[0, 0].get_legend_handles_labels(); h1, l1 = ax[1, 0].get_legend_handles_labels(); fig.legend(h0 + h1, l0 + l1, fontsize=8, loc='center right'); save(fig, ctx, ds, shown, 0.88)
+                ax[T, c].set_ylabel('signal kept (1 = all)'); ax[S, c].set_ylabel('SNR change (dB)')
+        fig.suptitle(textwrap.fill(f'{ds}, injected noise. Top: trade-off, signal kept against noise removed (ideal = top right, raw = top left, dashed = removing at random; '
+                     f'a path over the strengths {", ".join(f"{d:g}" for d in levels)} dB, bigger dot = stronger noise); bottom: SNR change, 20 log10(signal kept / noise left), higher is better, 0 = the input', 230) + '\n' + textwrap.fill(HOW, 230), fontsize=8)
+        h0, l0 = ax[S, 0].get_legend_handles_labels(); h1, l1 = ax[T, 0].get_legend_handles_labels(); fig.legend(h0 + h1, l0 + l1, fontsize=8, loc='center right'); save(fig, ctx, ds, shown, 0.88)
     if L:
         open(ctx.numbers('denoise', 'denoiser_ica_inject.md'), 'w').write('\n'.join(L) + '\n')

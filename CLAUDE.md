@@ -187,16 +187,15 @@ Key fields (templates show defaults):
 
 ## Denoiser (current state)
 
-Default since 2026-11-20 (user): **refill + blink map** (`blink map` in `panels/shared/methods.py`): tokens the backbone predicts badly are
-masked and refilled (3 surprise passes), then patches matching the recording's own blink map (64-slot slow qlets, learned from its clear
-frontal blinks; size K 5 + match share) lose that map in gain space; only the removed part is subtracted. The denoise panels run raw,
-ICLabel, random-removed (control), ASR 5 and the registered methods (`refill surprise`, `blink map`; `blink removal +pole` removed
-2026-11-22), plus two comparison rows with ICA after the refill (`refill + ICLabel`, `refill + ICLabel no eye`; not the model's removal).
-Injection (2026-11-22): measured eye, measured muscle (TUAR maps), textbook electrode pop, line without its common mode, a `notch 50/60`
-reference row; `--inj-kinds` reruns one kind. Annotation panel: clean 1 s segments of the denoised windows, a pooled-feature logistic
-detector (TUAR all types AUC 0.81, TUEV eye 1.00), 16 recordings chosen for coverage. ICA panel: fresh ICA only, a power row and an
-ICLabel-probability row. Report: docs/notes/reports/2026-11-21-denoiser-refill-blink-map-report.md; cards 2026-11-20-recording-blink-map,
-2026-11-20-eye-injection, 2026-11-22-muscle-injection.
+No model-based denoiser is adopted (2026-11-24, user: blink map, refill + ICLabel and refill + ICLabel no eye removed from the code and
+the saved numbers; none meets the standard on the full evaluation). The one model method left is `refill surprise` (`panels/shared/methods.py`):
+tokens the backbone predicts badly are masked and refilled (3 surprise passes); safe (signal, events, task effects kept) but removes
+little and no eye. The denoise panels run raw, ICLabel, ASR 5, `refill surprise` and the two deep-learning denoisers (DeepSeparator,
+1D-ResCNN). Injection (2026-11-22): measured eye, measured muscle (TUAR maps), textbook electrode pop, line without its common mode, EEGdenoiseNet
+EOG / EMG (random-removed and the `notch 50/60` row dropped 2026-11-24, user); `--inj-kinds` reruns one kind. Annotation panel: clean 1 s segments of the denoised windows, a pooled-feature logistic
+detector (TUAR all types AUC 0.81; TUEV eye + artf since 2026-11-24, AUC 0.61: the artf label is mixed), 16 recordings chosen for coverage. ICA panel: fresh ICA only, a power row and an
+ICLabel-probability row. Report: docs/notes/reports/2026-11-21-denoiser-report.md (summary) and the four 2026-11-24-denoise-*-report notes (tables);
+cards 2026-11-20-eye-injection, 2026-11-22-muscle-injection.
 
 ## Who owns what
 
