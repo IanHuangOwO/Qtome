@@ -27,7 +27,7 @@ def critic(device):
     return _CRITIC[device]
 
 
-def class_terms(model, x, out, epoch=None, **hp):
+def class_terms(model, x, out, loss_epoch=None, **hp):
     """-> (extra loss scalar, logs {name: float}). x [B, C, N, L]; out = QletPretrain.forward's namespace."""
     from model.Qlet.iclabel_critic import CLASSES
     hp = {k: hp.get(k, v) for k, v in DEFAULTS.items()}
@@ -75,7 +75,7 @@ def class_terms(model, x, out, epoch=None, **hp):
             leak = leak + r.pow(2).mean()
         leak = leak / max(len(noise), 1)
         energy = share[:, [widx[j] for j in noise]].sum(1).mean() if noise else zero
-        ramp = 1.0 if epoch is None else min(1.0, epoch / hp['cls_ramp_epochs'])
+        ramp = 1.0 if loss_epoch is None else min(1.0, loss_epoch / hp['cls_ramp_epochs'])
         total = ramp * (hp['cls_critic_weight'] * critic_term + hp['cls_leak_weight'] * leak + hp['cls_energy_weight'] * energy)
         logs.update(cls_critic=critic_term.item(), cls_leak=leak.item(), cls_energy=energy.item(), cls_critic_n=float(n_nll))
         for c in dict.fromkeys(cls_of[k] for k in widx):
