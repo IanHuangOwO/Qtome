@@ -73,7 +73,6 @@ class QletPretrain(nn.Module):
         parallel_attention=False,
         mask_position=False,
         temporal_position='fope',
-        class_slots=None,
     ):
         super().__init__()
         self.patch_len = patch_len
@@ -100,7 +99,7 @@ class QletPretrain(nn.Module):
         self.spatial_bias = RelativeSpatialBias(enc_depth, spatial_heads) if spatial_embedding else None
 
         # K shared waves x per-channel amplitudes (the qlets); the qlet dictionary (AtomBank) was removed 2026-11-04
-        self.atoms = SourceBank(embed_dim, patch_len, n_atoms=n_atoms, hidden_width=atom_hidden_width, class_slots=class_slots)
+        self.atoms = SourceBank(embed_dim, patch_len, n_atoms=n_atoms, hidden_width=atom_hidden_width)
         # convenience alias — viz/checker code reads it off the model directly
         self.n_atoms = self.atoms.n_atoms
         self.atoms_frozen = False
@@ -189,7 +188,7 @@ class QletPretrain(nn.Module):
         z, _ = self.stage_features(x, coords, time_idx=time_idx, valid_channels=valid_channels)
         z_g = z.permute(0, 2, 1, 3).reshape(B * N, C, -1)
         vc_g = None if valid_channels is None else valid_channels.unsqueeze(1).expand(B, N, C).reshape(B * N, C)
-        return self.atoms(z_g, valid_channels=vc_g, n_patches=N)
+        return self.atoms(z_g, valid_channels=vc_g)
 
     def forward(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None):
         """
@@ -223,7 +222,7 @@ class QletPretrain(nn.Module):
             # [B, C] -> broadcast over N -> [G, C]: real channels only in h.
             vc_g = valid_channels.unsqueeze(1).expand(B, N, C).reshape(G, C)
 
-        out = self.atoms(z_g, valid_channels=vc_g, rank=True, n_patches=N)
+        out = self.atoms(z_g, valid_channels=vc_g, rank=True)
 
         recon = out.recon.reshape(B, N, C, L).permute(0, 2, 1, 3)  # back to [B, C, N, L]
 
@@ -238,9 +237,6 @@ class QletPretrain(nn.Module):
             ffn_router_load_std=self.encoder.last_ffn_router_load_std,
             ffn_gate_entropy=self.encoder.last_ffn_gate_entropy,
             valid_channels=valid_channels,
-            coords=coords,
-            # class slots (card 2026-11-24-class-slots-iclabel-critic): window maps [B, C, nw], per-patch scalars [G, nw], waves [G, K, L]
-            maps=getattr(out, 'maps', None), s=getattr(out, 's', None), waves=out.waves,
         )
 
     def _position_weights(self, x, bool_masked_pos, valid_channels, unmasked_weight):

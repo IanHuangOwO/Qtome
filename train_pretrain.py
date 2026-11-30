@@ -189,8 +189,8 @@ def main():
             logger.info(f"  [mask curriculum] epoch {epoch}: {mask_strategy.describe()}")
 
         train_metrics = train_one_epoch(model, trainer, train_loader, optimizer, scaler, device, epoch, masked,
-                                        **{**loss_hparams, 'loss_epoch': epoch})     # loss_epoch: ramps of extra loss terms (Qlet class slots)
-        val_metrics   = validate_one_epoch(model, trainer, val_loader, device, masked, **{**loss_hparams, 'loss_epoch': epoch})
+                                        **loss_hparams)
+        val_metrics   = validate_one_epoch(model, trainer, val_loader, device, masked, **loss_hparams)
         scheduler.step()
 
         loss_keys = {'loss', 'masked', 'unmasked'}

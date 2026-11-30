@@ -48,14 +48,13 @@ def build_model(bp, num_channels):
         parallel_attention=bp.get('parallel_attention', False),
         mask_position=bp.get('mask_position', False),
         temporal_position=bp.get('temporal_position', 'fope'),   # 'fope' | 'fope_alibi' | 'alibi' (TSAEncoder); old checkpoints have no key: FoPE
-        class_slots=sb.get('class_slots'),   # card 2026-11-24-class-slots-iclabel-critic; absent = the plain bank
     )
 
 
 class QletTrainer(BaseTrainer):
     def compute_loss(self, model, x, out, mp, **hparams):
         ffn_lb_weight = hparams.get('ffn_lb_weight', 0.0001)
-        total, l_masked, l_unmasked = model.get_loss(x, out.recon, out.ranked, bool_masked_pos=mp,
+        return model.get_loss(x, out.recon, out.ranked, bool_masked_pos=mp,
                                mse_patch_weight=hparams.get('mse_patch_weight', 1.0),
                                unmasked_weight=hparams.get('unmasked_weight', 1.0),
                                ffn_lb_loss=out.ffn_lb_loss, ffn_lb_weight=ffn_lb_weight,
@@ -63,13 +62,6 @@ class QletTrainer(BaseTrainer):
                                # nested reconstruction loss (docs/notes/decisions/0018-nested-reconstruction-loss.md); unset = QletPretrain.NESTED_* defaults
                                nested_sizes=hparams.get('nested_sizes'), nested_weights=hparams.get('nested_weights'),
                                band_weight=hparams.get('band_weight', False))
-        if model.atoms.slot_class is None:
-            return total, l_masked, l_unmasked
-        # class slots: extra terms on top of the reconstruction loss; val.masked stays pure reconstruction
-        from model.Qlet.class_loss import class_terms
-        extra, logs = class_terms(model, x, out, **hparams)
-        model._last_loss_terms = {**(getattr(model, '_last_loss_terms', None) or {}), **logs}
-        return total + extra, l_masked, l_unmasked
 
     @torch.no_grad()
     def epoch_snapshot(self, model):
