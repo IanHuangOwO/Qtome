@@ -60,7 +60,7 @@ def _after(y, x, chans, ds, thr, total, scale, bin_of, ha0, keep=None, proba=Non
 
 def compute(ctx):
     from panels.shared.task_filter.cells import FS  # noqa: F401  (kept for the filter context import side effects)
-    _, tf = filter_context(ctx, ctx.args.filter_source); thr = ctx.args.nr_thr
+    _, tf = filter_context(ctx, ctx.args.filter_source, coords_only=True); thr = ctx.args.nr_thr
     arrays, methods, after_methods = {}, None, None
     for ds in ctx.args.nr_datasets:
         chans, apply = build(tf, ds, thr); _, idx = D.channels(ds); assert chans == D.channels(ds)[0]

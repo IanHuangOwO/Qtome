@@ -187,7 +187,7 @@ def scores_loro(rec, names, pool, ng, ds=None):
 
 
 def compute(ctx):
-    _, tf = filter_context(ctx, ctx.args.filter_source); thr = ctx.args.nr_thr
+    _, tf = filter_context(ctx, ctx.args.filter_source, coords_only=True); thr = ctx.args.nr_thr
     arrays = {}
     for ds in ctx.args.det_datasets:
         groups = GROUPS[ds]; det_k = [groups.index(a) for a in DETECT[ds]]; ng = len(groups); chans, apply = build(tf, ds, thr); _, idx = D.channels(ds); R, N, REC, TB, TF, DS, FN = [], [], [], [], [], [], []; pool = {}

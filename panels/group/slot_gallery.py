@@ -31,7 +31,8 @@ def draw(ctx):
             path = numbers_path(bb, 'slot_labels.npz' if pool else f'slot_labels_{ds}.npz')
             if not os.path.exists(path):
                 print(f'  {g} ({bb}): no slot_labels numbers for {ds}; left out'); continue
-            zs.append(load_npz(path)); titles.append(f'{g} = {os.path.basename(bb)}')
+            wpath = path.replace('.npz', '_wave.npz')                                                     # the example window's sources (slot_labels since 2026-11-29); older numbers: no wave column
+            zs.append({**load_npz(path), **(load_npz(wpath) if os.path.exists(wpath) else {})}); titles.append(f'{g} = {os.path.basename(bb)}')
             r = by_group.get(g)
             agree.append(None if pool or r is None or ds not in r[0][0][LEVELS[0]] else {key: np.stack([rs[0][l][ds] for l in keep], -1) for key, rs in (('class', r[0]), ('prob', r[1]))})
         if zs:

@@ -9,16 +9,21 @@ from panels.shared.task_filter.backbone import Backbone
 from panels.shared.task_filter.fit import SOURCES, build
 
 
-def filter_context(ctx, source, rebuild=False):
+def filter_context(ctx, source, rebuild=False, coords_only=False):
     """(out dir, test context) of one filter source ('multi' or a dataset) for an analyze.py pretrain run: the saved
     filter <analysis>/filter/<source>/filter.pt, built first if missing (or rebuilt). The backbone is
-    output/Qlet/<backbone>, three levels above the checkpoint (<backbone>/pretrain/checkpoint/last.pth)."""
+    output/Qlet/<backbone>, three levels above the checkpoint (<backbone>/pretrain/checkpoint/last.pth).
+    coords_only (the denoise panels, which read only the 64 coordinates): a missing filter is not built; filt = the coordinates, no filters
+    (a backbone without finetune cells takes its layout from QTOME_LAYOUT_FROM, cells.py)."""
     bb = os.path.dirname(os.path.dirname(os.path.dirname(ctx.checkpoint)))
     if not hasattr(ctx, '_tf_backbone'):
         ctx._tf_backbone = Backbone(bb)
     sources = ctx.args.filter_sources or list(SOURCES)
     out = f'{ctx.numbers_dir}/filter/{source}'; os.makedirs(out, exist_ok=True); path = f'{out}/filter.pt'
-    if rebuild or not os.path.exists(path):
+    if coords_only and not rebuild and not os.path.exists(path):
+        from panels.shared.task_filter.cells import layout64
+        filt = {'source': source, 'sources': sources, 'filters': {}, 'coords64': layout64(bb, sources[0] if source == 'multi' else source)[1]}
+    elif rebuild or not os.path.exists(path):
         filt = build(bb, source, ctx._tf_backbone, sources)
         torch.save(filt, path); print(f'filter saved: {path}')
     else:

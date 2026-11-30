@@ -53,10 +53,19 @@ def load_head(cell, fold):
     return hc, torch.cat([head.spatials[b].weight for b in head.entries]).detach()   # stacked filters [2K, 64]
 
 
+LAYOUT_FROM = os.environ.get('QTOME_LAYOUT_FROM')     # a backbone whose cells give the data layout to a backbone without finetune cells (2026-11-30, the denoise panels on qlet_tiny_cls_*): unset = none
+
+
+def _cells(bb):
+    """bb, or QTOME_LAYOUT_FROM when bb has no finetune cells (the layout is the data's, not the backbone's: same patching and coordinates)."""
+    return LAYOUT_FROM if LAYOUT_FROM and not os.path.isdir(f'{bb}/finetune') else bb
+
+
 def layout(bb, ds):
     """Valid slots, coordinates and preprocessing of a dataset, from the config of its loso cell (or, for a dataset
     without one, a P300 cell's with only the dataset swapped); missing slots at their template position if the cell
     imputes them."""
+    bb = _cells(bb)
     path = f'{bb}/finetune/allatom/{ds}_loso_seed1/artifacts/config.json'
     if os.path.exists(path):
         cfg = json.load(open(path))
@@ -68,7 +77,7 @@ def layout(bb, ds):
 
 
 def layout64(bb, ds):                                                     # the 64 imputed slots of an imputed cell
-    return _layout(json.load(open(f'{cell_dir(bb, ds)}/artifacts/config.json')), ds)
+    return _layout(json.load(open(f'{cell_dir(_cells(bb), ds)}/artifacts/config.json')), ds)
 
 
 def _layout(cfg, ds):

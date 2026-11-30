@@ -42,7 +42,7 @@ def kept_parts(c, x, nb, ns):
 
 
 def compute(ctx):
-    ds = ctx.args.inj_dataset; _, tf = filter_context(ctx, ctx.args.filter_source); chans, apply = build(tf, ds, ctx.args.nr_thr); _, idx = D.channels(ds)
+    ds = ctx.args.inj_dataset; _, tf = filter_context(ctx, ctx.args.filter_source, coords_only=True); chans, apply = build(tf, ds, ctx.args.nr_thr); _, idx = D.channels(ds)
     lab = {m['label']: [m['cartesian'][k] for k in 'xyz'] for m in MONT}; xyz = np.array([lab[n] for n in chans])
     dist = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1); np.fill_diagonal(dist, np.inf); nbr = dist.argmin(1); fp = frontal(chans)
     rng = np.random.default_rng(0); erng = np.random.default_rng(1); nrng = np.random.default_rng(2);   # nrng: the EEGdenoiseNet kinds (added after the others, own draws)

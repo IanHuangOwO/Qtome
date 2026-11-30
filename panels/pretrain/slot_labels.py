@@ -37,6 +37,7 @@ def add_args(flags):
     flags.add('--label-agreement-windows', type=int, default=60, help='slot_labels --label-agreement: windows whose two halves are labelled')
     flags.add('--label-seed-figure', action='store_true', default=False, help='slot_labels: also draw this one backbone\'s figure (default: numbers only; the group panel slot_gallery draws it)')
     flags.add('--label-min-channels', type=int, default=56, help='slot_labels: a window needs this many real channels')
+    flags.add('--label-example-window', type=int, default=-1, help='slot_labels: the window whose source time courses the gallery draws (-1: the one with the most source power below 4 Hz, likely a blink)')
 
 
 def select_windows(ctx):
@@ -163,6 +164,11 @@ def _read(ctx, dsname):
              probs=probs, classes=np.array(CLASSES), peak=np.arange(1, 101)[psd_feature.argmax(1)].astype(float), strength=strength, psd_feature=psd_feature,
              n_windows=np.array(len(keep)), **({**extra, 'lab_ds': probs.argmax(1), 'p_ds': probs} if extra else {}))
     best = probs.argmax(1)
+    ex = ctx.args.label_example_window
+    if ex < 0:                                                                                      # the window with the most slow (< 4 Hz) source power: the likeliest blink
+        F = np.abs(np.fft.rfft(src, axis=-1)) ** 2; fr = np.fft.rfftfreq(src.shape[-1], 1 / FS)
+        ex = int(F[..., (fr > 0.5) & (fr < 4)].sum((1, 2)).argmax())
+    save_npz(ctx.numbers(f'slot_labels_{dsname}_wave.npz' if dsname else 'slot_labels_wave.npz'), example=src[ex].astype(np.float32), example_window=np.array(ex))
     print('  ICLabel class of the atoms: ' + ', '.join(f'{c} {int((best == i).sum())}' for i, c in enumerate(CLASSES) if (best == i).any()))
 
 
@@ -178,8 +184,10 @@ def render_gallery(zs, out, titles=None, name='', agree=None):
     windows = f'{int(zs[0]["n_windows"])} windows of {dn}' if dn else f'{int(zs[0]["n_windows"])} held-out dense-cap windows'
     S = max(len(z['peak']) for z in zs); titles = titles or [''] * n
     colors = CLASS_COLORS; freqs = np.arange(1, 101)
-    m = 3 if agree is None else 5                                                                      # columns per block
-    fig, axes = plt.subplots(S, m * n, figsize=((11.5 + (0 if agree is None else 3.6)) * n, 0.72 * S + 1.4), gridspec_kw={'width_ratios': ([1.0, 1.5, 2.0] if agree is None else [1.0, 1.5, 2.0, 0.8, 0.8]) * n}, squeeze=False)
+    wv = all(z.get('example') is not None for z in zs)                                                 # the example window's source per slot (one more column)
+    base = [1.0, 1.5, 2.0] + ([3.0] if wv else [])
+    m = len(base) + (0 if agree is None else 2)                                                        # columns per block
+    fig, axes = plt.subplots(S, m * n, figsize=((11.5 + 4.5 * wv + (0 if agree is None else 3.6)) * n, 0.72 * S + 1.4), gridspec_kw={'width_ratios': (base if agree is None else base + [0.8, 0.8]) * n}, squeeze=False)
     for b, z in enumerate(zs):
         pk = np.arange(1, 101)[z['psd_feature'].argmax(1)]               # peak of the source spectrum (old files saved the prior's peak)
         order = np.argsort(pk, kind='stable'); pos2d = project_coords_2d(z['coords']); tri = build_triangulation(pos2d)
@@ -200,12 +208,19 @@ def render_gallery(zs, out, titles=None, name='', agree=None):
             k = int(z['probs'][a].argmax())
             ax_c.text(1.02, 0, f'{CLASSES[k]} {z["probs"][a][k]:.2f}', va='center', fontsize=7, transform=ax_c.get_yaxis_transform())
             ax_c.set_xlim(0, 1); ax_c.set_yticks([]); ax_c.set_xticks([])
+            if wv:
+                ax_w = axes[r, m * b + 3]; e = z['example'][a]; tt = np.arange(len(e)) / FS
+                ax_w.plot(tt, e / (np.abs(e).max() + 1e-12), color='k', lw=0.5); ax_w.set_xlim(0, tt[-1]); ax_w.set_ylim(-1.05, 1.05); ax_w.set_yticks([])
+                ax_w.text(0.995, 0.92, f'peak {np.abs(e).max():.2g}', transform=ax_w.transAxes, ha='right', va='top', fontsize=6)
+                ax_w.tick_params(labelsize=6)
+                if r < len(order) - 1:
+                    ax_w.set_xticklabels([])
             for ax in (ax_p, ax_c):
                 for sp in ('top', 'right'):
                     ax.spines[sp].set_visible(False)
             if agree is not None and agree[b] is not None:
                 for q, key in enumerate(('class', 'prob')):
-                    ax_a = axes[r, m * b + 3 + q]; row = agree[b][key][a]; ax_a.imshow(row[None], aspect='auto', cmap='viridis', vmin=0, vmax=1)
+                    ax_a = axes[r, m * b + len(base) + q]; row = agree[b][key][a]; ax_a.imshow(row[None], aspect='auto', cmap='viridis', vmin=0, vmax=1)
                     for j, v in enumerate(row):
                         ax_a.text(j, 0, f'{v:.2f}' if np.isfinite(v) else '', ha='center', va='center', fontsize=6, color='w' if v < 0.6 else 'k')
                     ax_a.set_yticks([]); ax_a.set_xticks(range(len(row)) if r == len(order) - 1 else []); ax_a.set_xticklabels(AGREE_LEVELS if r == len(order) - 1 else [], fontsize=6, rotation=45, ha='right')
@@ -213,8 +228,10 @@ def render_gallery(zs, out, titles=None, name='', agree=None):
                 ax_p.set_xticklabels([])
         axes[0, m * b].set_title(f'{titles[b]}\ntopography', fontsize=8, fontweight='bold'); axes[0, m * b + 1].set_title('\nspectrum (ICLabel feature, dB)', fontsize=8)
         axes[0, m * b + 2].set_title('\nICLabel class probabilities', fontsize=8); axes[-1, m * b + 1].set_xlabel('Hz', fontsize=7)
+        if wv:
+            axes[0, m * b + 3].set_title(f'\nsource, window {int(z["example_window"])} (own scale)', fontsize=8); axes[-1, m * b + 3].set_xlabel('s', fontsize=7)
         if agree is not None:
-            axes[0, m * b + 3].set_title('\nlabel agreement:\nclass', fontsize=8); axes[0, m * b + 4].set_title('\nlabel agreement:\nprobability', fontsize=8)
+            axes[0, m * b + len(base)].set_title('\nlabel agreement:\nclass', fontsize=8); axes[0, m * b + len(base) + 1].set_title('\nlabel agreement:\nprobability', fontsize=8)
     handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in colors]
     fig.legend(handles, CLASSES, ncol=7, loc='lower center', fontsize=7, frameon=False)
     fig.suptitle(f'Qlet slots as EEG components (slots of each backbone ordered by peak frequency; {windows}){name}', fontweight='bold')
