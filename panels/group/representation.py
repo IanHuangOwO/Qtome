@@ -3,9 +3,9 @@
                  (raw_probe, grey). Bottom: content (band power R^2, TUAR artifact vs background, pretrain panels representation, artifact_probe),
                  nuisance (channel slot, dataset, recording: lower = more neutral) and montage stability (relative change of a kept channel's
                  tokens when 50% / 75% of the channels are removed, montage_robustness). Dashed = random weights.
-  models.png     Qlet against LaBraM, CBraMod, EEGPT (pretrain panel fm_probe, PCA 8 per token): per model the best layer and the last layer
-                 (Qlet: best encoder layer and the signed gains, the head's input); o = features matched to Qlet, x = random weights (best
-                 layer), - = the model's raw floor on its own grid (Qlet: raw_probe).
+  models.png     Choir against LaBraM, CBraMod, EEGPT (pretrain panel fm_probe, PCA 8 per token): per model the best layer and the last layer
+                 (Choir: best encoder layer and the signed gains, the head's input); o = features matched to Choir, x = random weights (best
+                 layer), - = the model's raw floor on its own grid (Choir: raw_probe).
   structure.png  how the tokens change with depth: layer x layer CKA, the same layer across seeds (CKA, same tokens), effective rank.
   attention.png  what attention does (pretrain panels attention_range, temporal_ablation): temporal weight / uniform against lag per block
                  (heads averaged), mean |dt| against uniform, spatial distance ratio, and the reconstruction error when a block's temporal
@@ -58,7 +58,7 @@ def _ticks(ax, layers):
 RAW = (('raw_wave', '-.'), ('raw_spec', ':'))
 SERIES = ('#1f77b4', '#d62728', '#2ca02c', '#9467bd')          # series inside one subplot; recipes differ by line style
 RECIPE_LS = ('-', '-.', (0, (5, 1)), (0, (1, 1)))
-FM_COL = {'LaBraM': '#8e44ad', 'CBraMod': '#16a085', 'EEGPT': '#d35400', 'Qlet': '#1f77b4'}
+FM_COL = {'LaBraM': '#8e44ad', 'CBraMod': '#16a085', 'EEGPT': '#d35400', 'Choir': '#1f77b4'}
 
 
 def _save(ctx, fig, name):
@@ -91,7 +91,7 @@ def draw_layers(ctx, data, task, raw, art, mont):
     cells = [k for k in t0[0] if k != 'layers'] if t0 else []
     fig, axes = plt.subplots(2, 3, figsize=(15, 7.6))
     for ax, c in zip(axes[0], cells):
-        _series(ax, x, task, lambda s, k: _at(s['layers'], layers, s[c][k]), SERIES[0], 'Qlet')
+        _series(ax, x, task, lambda s, k: _at(s['layers'], layers, s[c][k]), SERIES[0], 'Choir')
         for k, ls in RAW:
             vals = [s[c][k] for v in (raw or {}).values() for s in v if c in s]
             if vals:
@@ -140,10 +140,10 @@ def draw_models(ctx, fm, task, raw=None):
     enc = [i for i, l in enumerate(L) if l == 'embed' or l.startswith('block')]; g = L.index('gains')
     fig, axes = plt.subplots(1, len(cells), figsize=(5 * len(cells), 4.2), squeeze=False); axes = axes[0]
     for ax, c in zip(axes, cells):
-        names = list(fm0) + ['Qlet']
+        names = list(fm0) + ['Choir']
         for i, name in enumerate(names):
             col = FM_COL.get(name, '0.3')
-            if name == 'Qlet':
+            if name == 'Choir':
                 a = np.array([s[c]['trained'] for s in t0]) * 100
                 best_i = int(np.argmax(a[:, enc].mean(0))); vals = [a[:, enc[best_i]], a[:, g]]
                 bars = [(v.mean(), v.std(ddof=1) / np.sqrt(len(v)) if len(v) > 1 else 0) for v in vals]
@@ -170,8 +170,8 @@ def draw_models(ctx, fm, task, raw=None):
         lo = min(p.get_height() for p in ax.patches if p.get_height() > 0)
         ax.set_ylim(max(0, lo - 15), None)
     axes[0].set_ylabel('loso balanced accuracy (%)')
-    fig.suptitle('Task probe, PCA 8 per token. Bars: best layer (dark) and last layer (light; Qlet: the signed gains). '
-                 'x = random weights, o = features matched to Qlet, - = raw floor', fontsize=9)
+    fig.suptitle('Task probe, PCA 8 per token. Bars: best layer (dark) and last layer (light; Choir: the signed gains). '
+                 'x = random weights, o = features matched to Choir, - = raw floor', fontsize=9)
     _save(ctx, fig, 'models.png')
 
 

@@ -23,13 +23,13 @@ def loso_cell(config, checkpoint, ds, proto):
     """A Compass loso cell on a finetune dataset -> (config with the protocol applied, dataset args, sessions used, subjects)."""
     import copy
     import json
-    from model.Qlet.finetune.protocol import apply_protocol
+    from model.Choir.finetune.protocol import apply_protocol
     ds_args = {'dataset_path': f'datas/finetune/{ds}', 'subject_to_use': ['all'], 'channels_to_use': ['all']}
     cfg = copy.deepcopy(config)
     cfg['dataset_params']['finetune'] = {ds: ds_args}
     cfg['training_params']['finetune'] = {'pretrained_checkpoint': checkpoint, 'protocol': proto,
                                           'split': {'type': 'loso'}}
-    cfg['model_params'].setdefault('Qlet', {}).setdefault('finetune', {})
+    cfg['model_params'].setdefault('Choir', {}).setdefault('finetune', {})
     cfg = apply_protocol(cfg)
     sessions = cfg['training_params']['finetune']['split'].get('sessions')
     subs = list(json.load(open(f"{ds_args['dataset_path']}/metadata.json"))['data_structure'])

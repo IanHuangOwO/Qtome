@@ -215,5 +215,5 @@
   "aaaaapxk",
   "aaaaatjz"
  ],
- "note": "TUAR subjects held out of pretraining for qlet_tiny_cls_*; the 11 patients also in TUEG are on the pretrain side"
+ "note": "TUAR subjects held out of pretraining for choir_tiny_cls_*; the 11 patients also in TUEG are on the pretrain side"
 }

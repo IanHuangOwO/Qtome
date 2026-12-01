@@ -8,7 +8,8 @@ import torch
 
 from IO.dataset import build_dataset_from_config
 from IO.channels import get_standard_coords
-from model.Qlet.head.feature_head import FeatureHead
+from model.Choir.head.feature_head import FeatureHead
+from IO.config import legacy_ckpt
 
 MONT = json.load(open('configs/montages.json'))['10-10']['channels']
 CHANNELS = [m['label'] for m in MONT]                                     # the 64 slots, in slot order
@@ -16,8 +17,8 @@ OLD_TO_NEW = {'T3': 'T7', 'T4': 'T8', 'T5': 'P7', 'T6': 'P8'}              # the
 FS = 200                                                                  # sample rate
 
 
-def cell_dir(bb, ds):                                                     # bb = output/Qlet/<backbone>
-    return f'{bb}/finetune/allatom/{ds}_impute64_loso_seed1'
+def cell_dir(bb, ds):                                                     # bb = output/Choir/<backbone>
+    return f'{bb}/finetune/alltune/{ds}_impute64_loso_seed1'
 
 
 def gains(bb, ds, C, N):
@@ -47,13 +48,13 @@ def names(ds):
 
 
 def load_head(cell, fold):
-    hk = torch.load(f'{cell}/finetune/run_{fold}/head.pth', map_location='cpu', weights_only=False)
+    hk = legacy_ckpt(torch.load(f'{cell}/finetune/run_{fold}/head.pth', map_location='cpu', weights_only=False))
     hc = hk['head_config']; head = FeatureHead(hc); head.load_state_dict(hk['model_state_dict']); head.eval()
     assert hc['num_channels'] == 64, f'{cell}: head on {hc["num_channels"]} channels, not the imputed 64'
     return hc, torch.cat([head.spatials[b].weight for b in head.entries]).detach()   # stacked filters [2K, 64]
 
 
-LAYOUT_FROM = os.environ.get('QTOME_LAYOUT_FROM')     # a backbone whose cells give the data layout to a backbone without finetune cells (2026-11-30, the denoise panels on qlet_tiny_cls_*): unset = none
+LAYOUT_FROM = os.environ.get('QTOME_LAYOUT_FROM')     # a backbone whose cells give the data layout to a backbone without finetune cells (2026-11-30, the denoise panels on choir_tiny_cls_*): unset = none
 
 
 def _cells(bb):
@@ -66,11 +67,11 @@ def layout(bb, ds):
     without one, a P300 cell's with only the dataset swapped); missing slots at their template position if the cell
     imputes them."""
     bb = _cells(bb)
-    path = f'{bb}/finetune/allatom/{ds}_loso_seed1/artifacts/config.json'
+    path = f'{bb}/finetune/alltune/{ds}_loso_seed1/artifacts/config.json'
     if os.path.exists(path):
         cfg = json.load(open(path))
     else:
-        ref = next(p for p in (f'{bb}/finetune/allatom/BNCI2014009_loso_seed1/artifacts/config.json', f'{cell_dir(bb, "BNCI2014009")}/artifacts/config.json') if os.path.exists(p))
+        ref = next(p for p in (f'{bb}/finetune/alltune/BNCI2014009_loso_seed1/artifacts/config.json', f'{cell_dir(bb, "BNCI2014009")}/artifacts/config.json') if os.path.exists(p))
         cfg = json.load(open(ref))
         cfg['dataset_params']['finetune'] = {ds: {'dataset_path': f'datas/finetune/{ds}', 'subject_to_use': ['1'], 'channels_to_use': ['all']}}
     return _layout(cfg, ds)

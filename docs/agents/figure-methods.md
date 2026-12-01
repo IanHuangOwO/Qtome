@@ -1,6 +1,6 @@
 ---
 type: guide
-tags: [guide, evaluation, qlets]
+tags: [guide, evaluation, tunes]
 ---
 # How the analysis figures get their numbers
 

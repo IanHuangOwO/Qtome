@@ -3,18 +3,56 @@ A run config is one complete JSON file: copy a template and edit it."""
 import json
 import logging
 import os
+import re
 import sys
 from datetime import datetime
 
 
+_RUN = r'(?=(tiny|small|medium|large|abl|pretrain|smoke|beta|pool|v\d|tokenizer|final))'
+_ATOM = re.compile(r'(?<!Q-)\b[A-Za-z0-9_]*[Aa]tom[A-Za-z0-9_]*')
+
+
+def legacy(x):
+    """Names written before the 2026-12-01 rename (Qlet -> Choir, qlet / atom -> tune, run qlet_* -> choir_*) and before the 2026-10-27 one
+    (Qtome -> Qlet, qtome_* runs) -> today's, recursively over dict keys and string values (configs, build_config, head_config, state-dict keys,
+    stored paths). Kept: anatomy, Q-atom / qatom (history), the conda env / repo name qtome."""
+    if isinstance(x, dict):
+        return type(x)((legacy(k), legacy(v)) for k, v in x.items())
+    if isinstance(x, list):
+        return [legacy(v) for v in x]
+    if not isinstance(x, str):
+        return x
+    s = x.replace('output/Qtome/qtome_', 'output/Choir/choir_').replace('Qtome', 'Choir')
+    s = re.sub(r'\bQlets\b', 'Tunes', s).replace('QLET', 'CHOIR').replace('Qlet', 'Choir')
+    s = re.sub(r'qlet_' + _RUN, 'choir_', s).replace('qlets', 'tunes').replace('qlet', 'tune')
+
+    def tok(m):
+        t = m.group(0)
+        if t.lower().startswith('anatom') or 'qatom' in t.lower():
+            return t
+        for a, b in (('Atoms', 'Tunes'), ('Atom', 'Tune'), ('atoms', 'tunes'), ('atom', 'tune')):
+            t = t.replace(a, b)
+        return t
+    return _ATOM.sub(tok, s)
+
+
 def legacy_names(cfg: dict) -> dict:
-    """In place: configs written before the 2026-10-27 rename (Qtome -> Qlet) say model_params.Qtome and model_type 'Qtome'."""
-    if 'Qtome' in cfg.get('model_params', {}):
-        cfg['model_params']['Qlet'] = cfg['model_params'].pop('Qtome')
-    for tp in cfg.get('training_params', {}).values():
-        if isinstance(tp, dict) and tp.get('model_type') == 'Qtome':
-            tp['model_type'] = 'Qlet'
-    return cfg
+    """A config written before the renames, in today's names (see legacy)."""
+    return legacy(cfg)
+
+
+def legacy_ckpt(ck):
+    """A loaded checkpoint (backbone: build_config + model_state_dict; head: head_config + model_state_dict + backbone_checkpoint) in today's
+    names: config keys and values, state-dict keys (atoms.* -> tunes.*), stored paths. Tensors untouched."""
+    if not isinstance(ck, dict):
+        return ck
+    out = dict(ck)
+    for k in ('build_config', 'head_config', 'backbone_checkpoint'):
+        if k in out:
+            out[k] = legacy(out[k])
+    if isinstance(out.get('model_state_dict'), dict):
+        out['model_state_dict'] = type(out['model_state_dict'])((legacy(k), v) for k, v in out['model_state_dict'].items())
+    return out
 
 
 def load_config(path: str) -> dict:
@@ -25,7 +63,7 @@ def load_config(path: str) -> dict:
 def apply_overrides(cfg: dict, sets) -> dict:
     """In place: each 'dotted.key.path=value' in sets. value is parsed as JSON (numbers, true,
     null, lists, objects) and falls back to a plain string; a numeric path segment indexes a
-    list (model_params.Qlet.finetune.features.0.time_rank=1). Missing dict keys are created,
+    list (model_params.Choir.finetune.features.0.time_rank=1). Missing dict keys are created,
     so a typo adds a key rather than failing -- check the config.json snapshot a run writes."""
     for item in sets or []:
         key, sep, raw = item.partition('=')
@@ -46,12 +84,12 @@ def apply_overrides(cfg: dict, sets) -> dict:
     return cfg
 
 
-QLET_OUTPUT = 'output/Qlet'   # every Qlet run (backbones, their finetune heads, archive); tools resolve backbones here
+CHOIR_OUTPUT = 'output/Choir'   # every Choir run (backbones, their finetune heads, archive); tools resolve backbones here
 
 
 def model_output_root(config: dict, mode: str = 'pretrain') -> str:
-    """output/<model_type>: each model's runs live in their own folder (output/Qlet/, output/EEGNet/, ...)."""
-    return os.path.join('output', config['training_params'][mode].get('model_type', 'Qlet'))
+    """output/<model_type>: each model's runs live in their own folder (output/Choir/, output/EEGNet/, ...)."""
+    return os.path.join('output', config['training_params'][mode].get('model_type', 'Choir'))
 
 
 def resolve_output_path(config: dict, mode: str = 'pretrain') -> str:

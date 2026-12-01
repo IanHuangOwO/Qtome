@@ -1,4 +1,4 @@
-"""representation: the geometry of the representation at every depth (embedding, each encoder block, qlet gains and their log power) on held-out pretrain windows
+"""representation: the geometry of the representation at every depth (embedding, each encoder block, tune gains and their log power) on held-out pretrain windows
 -> pretrain/analysis/representation.npz (numbers only; the group panel representation draws into representation/).
 
 Windows: the held-out pretrain windows shared by the backbone checks (panels/shared/eval_windows.py; --rep-windows, unmasked input). Layers:

@@ -20,7 +20,8 @@ import torch
 
 from panels.shared.event_onset import lookup_event_onset_sample
 
-from model.Qlet.head.config import _entry_dim, feature_names
+from model.Choir.head.config import _entry_dim, feature_names
+from IO.config import legacy_ckpt
 
 
 def readout(ckpt, entry):
@@ -36,7 +37,7 @@ def readout(ckpt, entry):
 
 def head_maps(head_pth, entry='latent_signed'):
     """-> (importance [K, N], spatial [K, C]) for one head, virtual channels ranked by importance."""
-    ckpt = torch.load(head_pth, map_location='cpu', weights_only=False)
+    ckpt = legacy_ckpt(torch.load(head_pth, map_location='cpu', weights_only=False))
     sd = ckpt['model_state_dict']
     q = sd[f'entries.{entry}.q'].float()                                     # [R, N]
     S = sd[f'spatials.{entry}.weight'].float()                               # [K, C]
@@ -63,12 +64,12 @@ def summarise(head_paths, entry='latent_signed'):
     return torch.stack(imps).mean(0), torch.stack(sps).mean(0), len(imps)
 
 
-def atom_head_maps(head_pth, entry='atom_power'):
-    """A atom_power entry: features f[k, s] = log(sum_n w[s, n] (S a)^2) with S the spatial filter [K, C] and
-    w the learned per-atom softmax time weights. -> (time weights [S, N], importance [K, S] = class-centred readout norm,
+def tune_head_maps(head_pth, entry='tune_power'):
+    """A tune_power entry: features f[k, s] = log(sum_n w[s, n] (S a)^2) with S the spatial filter [K, C] and
+    w the learned per-tune softmax time weights. -> (time weights [S, N], importance [K, S] = class-centred readout norm,
     channel map [S, C] = sum_k importance[k, s] * S[k, c]^2 / sum_k importance[k, s]: which electrodes' power the
-    decision on qlet s reads, invariant to the order and sign of the virtual channels)."""
-    ckpt = torch.load(head_pth, map_location='cpu', weights_only=False)
+    decision on tune s reads, invariant to the order and sign of the virtual channels)."""
+    ckpt = legacy_ckpt(torch.load(head_pth, map_location='cpu', weights_only=False))
     sd = ckpt['model_state_dict']
     p, q = sd[f'entries.{entry}.time.p'].float(), sd[f'entries.{entry}.time.q'].float()
     tw = torch.softmax(torch.einsum('rs,rn->sn', p, q), dim=-1)            # [S, N]
@@ -79,18 +80,18 @@ def atom_head_maps(head_pth, entry='atom_power'):
     return tw, imp, chan
 
 
-def summarise_atoms(head_paths, entry='atom_power'):
-    """Mean over heads of one backbone (Qlets are that backbone's own dictionary): time weights [S, N], per-atom
+def summarise_tunes(head_paths, entry='tune_power'):
+    """Mean over heads of one backbone (Tunes are that backbone's own dictionary): time weights [S, N], per-tune
     importance [S] (summed over virtual channels), channel map [S, C] (each head's rows scaled to max 1 first)."""
     tws, imps, chans = [], [], []
     for h in head_paths:
-        tw, imp, chan = atom_head_maps(h, entry)
+        tw, imp, chan = tune_head_maps(h, entry)
         tws.append(tw); imps.append(imp.sum(0)); chans.append(chan / chan.amax(1, keepdim=True).clamp(min=1e-12))
     return torch.stack(tws).mean(0), torch.stack(imps).mean(0), torch.stack(chans).mean(0), len(tws)
 
 
 def gain_scale(amp, spatial, n_trials=2000, seed=0):
-    """Std of the spatially filtered qlet gains [K, S] over trials and patches: the input scale each signed_a
+    """Std of the spatially filtered tune gains [K, S] over trials and patches: the input scale each signed_a
     readout weight multiplies. amp [T, N', C, S] (the feature cache), spatial [K, C]; a random subset of trials."""
     g = torch.Generator().manual_seed(seed)
     idx = torch.randperm(amp.shape[0], generator=g)[:n_trials]
@@ -98,15 +99,15 @@ def gain_scale(amp, spatial, n_trials=2000, seed=0):
     return x.flatten(0, 1).std(0)                                             # [K, S]
 
 
-def signed_atom_head_maps(head_pth, amp, entry='signed_a'):
-    """A signed_a entry in qlet space: features f[k, m, r] = sum_n q[r, n] sum_s W[m, s] (S g_ab)[n, k, s], so the
-    class-centred effective weight per qlet and patch is E[c, k, n, s] = sum_{m, r} w[c, k, m, r] q[r, n] W[m, s],
-    times the qlet's filtered gain std (a weight on a quiet qlet moves the decision little).
-    -> (importance [S, N] = norm over class and virtual channel; per-atom importance [K, S] over the rest;
-    channel map [S, C] weighted like atom_head_maps)."""
-    ckpt = torch.load(head_pth, map_location='cpu', weights_only=False)
+def signed_tune_head_maps(head_pth, amp, entry='signed_a'):
+    """A signed_a entry in tune space: features f[k, m, r] = sum_n q[r, n] sum_s W[m, s] (S g_ab)[n, k, s], so the
+    class-centred effective weight per tune and patch is E[c, k, n, s] = sum_{m, r} w[c, k, m, r] q[r, n] W[m, s],
+    times the tune's filtered gain std (a weight on a quiet tune moves the decision little).
+    -> (importance [S, N] = norm over class and virtual channel; per-tune importance [K, S] over the rest;
+    channel map [S, C] weighted like tune_head_maps)."""
+    ckpt = legacy_ckpt(torch.load(head_pth, map_location='cpu', weights_only=False))
     sd = ckpt['model_state_dict']
-    q, W = sd[f'entries.{entry}.q'].float(), sd[f'entries.{entry}.atom.weight'].float()   # [R, N], [M, S]
+    q, W = sd[f'entries.{entry}.q'].float(), sd[f'entries.{entry}.tune.weight'].float()   # [R, N], [M, S]
     S = sd[f'spatials.{entry}.weight'].float()                                            # [K, C]
     K, (M, R) = S.shape[0], (W.shape[0], q.shape[0])
     w = readout(ckpt, entry).view(-1, K, M, R)
@@ -118,12 +119,12 @@ def signed_atom_head_maps(head_pth, amp, entry='signed_a'):
     return tw, imp, chan
 
 
-def summarise_signed_atoms(head_paths, amp, entry='signed_a'):
-    """Mean over heads of one backbone: importance map [S, N] (each head's map scaled to sum 1 first), per-atom
+def summarise_signed_tunes(head_paths, amp, entry='signed_a'):
+    """Mean over heads of one backbone: importance map [S, N] (each head's map scaled to sum 1 first), per-tune
     importance [S] (each head's scaled to sum 1), channel map [S, C] (rows scaled to max 1)."""
     tws, imps, chans = [], [], []
     for h in head_paths:
-        tw, imp, chan = signed_atom_head_maps(h, amp, entry)
+        tw, imp, chan = signed_tune_head_maps(h, amp, entry)
         tws.append(tw / tw.sum()); i = imp.sum(0); imps.append(i / i.sum())
         chans.append(chan / chan.amax(1, keepdim=True).clamp(min=1e-12))
     return torch.stack(tws).mean(0), torch.stack(imps).mean(0), torch.stack(chans).mean(0), len(tws)

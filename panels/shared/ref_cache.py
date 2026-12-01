@@ -14,10 +14,11 @@ import numpy as np
 import torch
 
 from panels.core.numbers import load_npz, save_npz
+from IO.config import legacy_ckpt
 
 ROOT = 'output/reference'
 BASE_CODE = ('IO/*.py', 'panels/shared/layers.py', 'panels/shared/ridge.py', 'panels/shared/eval_windows.py', 'panels/shared/ref_cache.py')
-MODEL_CODE = ('model/Qlet/*.py', 'model/factory.py')
+MODEL_CODE = ('model/Choir/*.py', 'model/factory.py')
 
 
 def code_hash(*patterns):
@@ -38,8 +39,8 @@ def data_fingerprint(dataset_paths):
 
 def arch(checkpoint):
     """The checkpoint's build_config (what random_like rebuilds): the seeds of one recipe share it."""
-    bc = dict(torch.load(checkpoint, map_location='cpu', weights_only=False)['build_config'])
-    bc['model_type'] = 'Qlet' if bc['model_type'] == 'Qtome' else bc['model_type']
+    bc = dict(legacy_ckpt(torch.load(checkpoint, map_location='cpu', weights_only=False))['build_config'])
+    bc['model_type'] = 'Choir' if bc['model_type'] == 'Qtome' else bc['model_type']
     return bc
 
 

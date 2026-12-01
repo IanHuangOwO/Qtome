@@ -46,11 +46,11 @@ from scipy.stats import spearmanr
 
 from IO.channels import load_montage_channels
 from IO.channels import get_standard_coords
-from model.Qlet.finetune.feature_cache import transform_coords
+from model.Choir.finetune.feature_cache import transform_coords
 from panels.shared.eval_windows import batches, eval_windows, make_mask
 from panels.shared.mask_baselines import ar_time_predict, idw_patch_predict, idw_predict, linear_time_predict, run_model
-from model.Qlet.embeddings import fourier_features
-from model.Qlet.patches import overlap_add_patches
+from model.Choir.embeddings import fourier_features
+from model.Choir.patches import overlap_add_patches
 
 
 SPEC_BANDS = {'delta': (1, 4), 'theta': (4, 8), 'alpha': (8, 13), 'beta': (13, 30), 'gamma': (30, 45),
@@ -286,7 +286,7 @@ PRESETS = {'standard'}
 
 
 def add_args(flags):
-    flags.add('--max-windows', type=int, default=512, help='held-out windows (atom_usage / attention_range cap it at 256)')
+    flags.add('--max-windows', type=int, default=512, help='held-out windows (tune_usage / attention_range cap it at 256)')
 
 
 def compute(ctx):

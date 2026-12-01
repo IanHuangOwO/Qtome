@@ -1,9 +1,9 @@
-"""Conditional diffusion fill: the comparison to Qlet's masked reconstruction (docs/notes/cards/2026-11-12-diffusion-fill.md).
+"""Conditional diffusion fill: the comparison to Choir's masked reconstruction (docs/notes/cards/2026-11-12-diffusion-fill.md).
 
 One model fills what the masks hide -- time holes, hidden channels, cap filling -- by diffusion on the raw signal. The visible samples (the ones a visible patch covers, exactly
-what the Qlet loss calls unhidden) are given clean; only the hidden samples are noised and denoised. The denoiser is Qlet's own encoder (TSABlocks, FoPE, coordinate embedding,
+what the Choir loss calls unhidden) are given clean; only the hidden samples are noised and denoised. The denoiser is Choir's own encoder (TSABlocks, FoPE, coordinate embedding,
 relative spatial bias; same width and depth as the backbone) with a timestep embedding and a linear output head; it predicts v (Salimans & Ho) on non-overlapping 100-sample tokens
-of the 5 s signal. Masks, windows, train/val split and mask ramp are the Qlet run's (the config of a Qlet run is the config here).
+of the 5 s signal. Masks, windows, train/val split and mask ramp are the Choir run's (the config of a Choir run is the config here).
 
   python -m tools.misc.diffusion_fill train --config configs/runs/<run>/pretrain.json --name diff_fill_s1 [--epochs 50] [--max-steps N]
   python -m tools.misc.diffusion_fill eval  --name diff_fill_s1 [--epoch 50] [--max-windows 512] [--samples 8] [--steps 32]
@@ -27,9 +27,9 @@ from IO.masking import build_masking_strategy_from_config
 from IO.splits import split_pretrain_subjects
 from IO.wrappers import MontageBatchSampler
 from model.pretrain_loop import unpack_batch
-from model.Qlet.embeddings import RelativeSpatialBias, SpatialTemporalEmbeddings
-from model.Qlet.encoder import TSAEncoder
-from model.Qlet.patches import overlap_add_patches
+from model.Choir.embeddings import RelativeSpatialBias, SpatialTemporalEmbeddings
+from model.Choir.encoder import TSAEncoder
+from model.Choir.patches import overlap_add_patches
 
 OUT = 'output/diffusion_fill'
 TOK = 100          # tokens: non-overlapping 100-sample patches of the 5 s signal
@@ -140,11 +140,11 @@ def train(a):
     for k, (tr, va) in split_pretrain_subjects(config['dataset_params']['pretrain'], tp.get('train_val_split', 0.9)).items():
         tc['dataset_params']['pretrain'][k]['subject_to_use'] = tr; vc['dataset_params']['pretrain'][k]['subject_to_use'] = va
     train_ds = build_dataset_from_config(tc, transform=None, mode='pretrain'); val_ds = build_dataset_from_config(vc, transform=None, mode='pretrain')
-    if a.regress:                                                                # floor check: time holes only (the same time_block mode as the Qlet mixture), ramp over 10 epochs
+    if a.regress:                                                                # floor check: time holes only (the same time_block mode as the Choir mixture), ramp over 10 epochs
         config['preprocess_params']['mask']['mixture'] = {'start_ratio': 0.1, 'ramp_epochs': 10, 'modes': [{'type': 'time_block', 'prob': 1.0, 'max_ratio': 0.4, 'run_patches': [3, 8], 'max_blocks': 2}]}
     loss_fn = reg_loss if a.regress else v_loss
     strat = build_masking_strategy_from_config(config['preprocess_params']['mask'])
-    mp = config['model_params']['Qlet']['pretrain']
+    mp = config['model_params']['Choir']['pretrain']
     model = FillDenoiser(mp['embed_dim'], mp['enc_depth'], mp['spatial_heads'], a.dropout).to(device)
     ema = copy.deepcopy(model).eval()
     for p in ema.parameters():
@@ -203,7 +203,7 @@ def evaluate(a):
     from IO.channels import load_montage_channels
     path = os.path.join(OUT, a.name)
     ck = torch.load(os.path.join(path, 'checkpoint', f'epoch_{a.epoch:04d}.pth' if a.epoch else 'last.pth'), map_location='cpu', weights_only=False)
-    config = json.load(open(os.path.join(path, 'config.json'))); mp = config['model_params']['Qlet']['pretrain']
+    config = json.load(open(os.path.join(path, 'config.json'))); mp = config['model_params']['Choir']['pretrain']
     model = FillDenoiser(mp['embed_dim'], mp['enc_depth'], mp['spatial_heads'], ck['args']['dropout']).cuda().eval(); model.load_state_dict(ck['ema'])
     stride = config['preprocess_params'].get('patch_stride', config['preprocess_params']['patch_length']); fs = float(config['preprocess_params']['sample_freq'])
     ds, idx = eval_windows(config, a.max_windows); bd = ds.base_dataset

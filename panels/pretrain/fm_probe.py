@@ -1,12 +1,12 @@
 """fm_probe: the layer_probe on other EEG foundation models (LaBraM, CBraMod, EEGPT; panels/shared/fm.py) -> pretrain/analysis/fm_probe.json
-(numbers only; the group panel representation draws them beside Qlet's). Nothing here depends on the backbone being analysed: every number
+(numbers only; the group panel representation draws them beside Choir's). Nothing here depends on the backbone being analysed: every number
 is cached once per model, weights, adapter code, preprocessing and data (output/reference/fm_probe/, panels/shared/ref_cache.py), and the
 panel only copies it to the run's analysis folder.
 
 Same Compass loso cells, trials, subjects and ridge as layer_probe (panels/shared/ridge.loso_scores); the tokens are the model's own
 (its patches, the channels it knows). Two PCA settings per layer:
-  pca8     --lp-pca components per token, as Qlet's probe (a model with fewer, longer tokens gets fewer features per second);
-  matched  the same number of features per trial as Qlet's probe gets on that cell: round(8 x Qlet's tokens / the model's tokens),
+  pca8     --lp-pca components per token, as Choir's probe (a model with fewer, longer tokens gets fewer features per second);
+  matched  the same number of features per trial as Choir's probe gets on that cell: round(8 x Choir's tokens / the model's tokens),
            at most the token width.
 Grounding per model: the same architecture with random weights, and the raw floor on the model's own grid (raw_probe.raw_features of
 the model's input patches: waveform and log periodogram, in the model's unit and rate)."""
@@ -42,7 +42,7 @@ def _weights_id(name):
 @torch.no_grad()
 def fm_tokens(adapter, model, cfg, ds, subs, batch_size=32):
     """Every trial of the subjects -> (layer names, per layer [T, N', C', F] float16, raw [waveform, periodogram] on the model's grid,
-    labels, subject per trial, Qlet's token count per trial)."""
+    labels, subject per trial, Choir's token count per trial)."""
     pp = cfg['preprocess_params']; L = pp.get('patch_length', 100); S = pp.get('patch_stride', L)
     per, raws, ys, subj, names_out, n_q = None, None, [], [], None, None
     for s in subs:
@@ -87,7 +87,7 @@ def _compute(config, checkpoint, name, n_pca):
             if variant == 'trained':
                 rp = _probe(raws, y, subj, keep, subs, n_pca, n_q)
                 res[ds]['layers'] = layers; res[ds]['raw'] = {'raw_wave': rp['pca8'][0], 'raw_spec': rp['pca8'][1]}
-                res[ds]['grid'] = {'tokens_per_trial': int(per[0].shape[1] * per[0].shape[2]), 'qlet_tokens_per_trial': int(n_q)}
+                res[ds]['grid'] = {'tokens_per_trial': int(per[0].shape[1] * per[0].shape[2]), 'tune_tokens_per_trial': int(n_q)}
             print(f"  {name} {ds} {variant}: " + ' '.join(f'{l} {v * 100:.1f}' for l, v in zip(layers, res[ds][variant]['pca8'])), flush=True)
             del per, model
         print(f"  {name} {ds} raw: " + ' '.join(f'{k} {v * 100:.1f}' for k, v in res[ds]['raw'].items()), flush=True)

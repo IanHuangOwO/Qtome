@@ -85,7 +85,7 @@ def seed_levels_prob(zs):
 
 
 def add_across_seeds(ctx, seeds, res, resp):
-    """fifth level: slots of two backbones (seeds) matched one-to-one on the spectral similarity of their real waves per recording (panels/shared/slot_match, the slot_waves numbers; the same match as atom_seed_match); the matched slots' dataset-level labels (class) / probability vectors are compared, per dataset.
+    """fifth level: slots of two backbones (seeds) matched one-to-one on the spectral similarity of their real waves per recording (panels/shared/slot_match, the slot_waves numbers; the same match as tune_seed_match); the matched slots' dataset-level labels (class) / probability vectors are compared, per dataset.
     Filled into res / resp (per seed: the slots of that seed, mean over the other seeds); chance = the same comparison between unmatched slots (class: sum of squared class frequencies, probability: slots rolled by half)."""
     Wv = [load_waves(bb, seeds[0][2]) for _, bb, _ in seeds]; wd = [d for d in seeds[0][2] if all(d in w for w in Wv)]
     if not wd:

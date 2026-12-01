@@ -1,6 +1,6 @@
 # EEG Tokenizer
 
-An EEG foundation model: **Qlet** (called Qtome before 2026-10-27, MeSAE before 2026-10-06) turns multi-channel EEG into per-patch sparse qlet codes, pretrained by
+An EEG foundation model: **Choir** (Qlet 2026-10-27 to 2026-11-30, Qtome before, MeSAE before 2026-10-06) turns multi-channel EEG into per-patch sparse tune codes, pretrained by
 masked reconstruction, then read by a small head on a frozen backbone. The retired MeFSQ model (discrete
 FSQ codes; terms Expert, Code, Codebook, Expert View, pre-/post-VQ feature) is gone from the
 code and its decision notes were removed; `docs/notes/decisions/0013-fuse-tokenizer-and-pretrain-into-one-run.md` records the switch.
@@ -40,27 +40,29 @@ split keeps a person on one side for the whole cohort.
 
 ## Model
 
-**qlet** (called *Q-atom* before 2026-10-27 and *stamp* before 2026-10-06; `atom` in code identifiers): one of K = 32 unit-norm waves of a patch position (a mix of 100 cosine basis functions, per-slot prior + a network of the pooled z), shared by all channels; each channel only scales it by its own amplitude `a`. Until 2026-11-04 a qlet was a learned template `D` plus its Hilbert quadrature partner `H` (`a*D + b*H`, a static dictionary); that bank was removed.
+**tune** (called *qlet* 2026-10-27 to 2026-11-30, *Q-atom* before and *stamp* before 2026-10-06; `atom` in code identifiers until 2026-12-01): one of K = 32 unit-norm waves of a patch position (a mix of 100 cosine basis functions, per-slot prior + a network of the pooled z), shared by all channels; each channel only scales it by its own amplitude `a`. Until 2026-11-04 a tune was a learned template `D` plus its Hilbert quadrature partner `H` (`a*D + b*H`, a static dictionary); that bank was removed.
 
-**qlet code**: the signed gain `a` per patch, channel and qlet: `[N', C, S]` (the SourceBank has no phase term; the `[..., 2]` (a, b) layout with b = 0 was removed 2026-11-10). `a^2` is
+**chorus**: the K tunes of one patch position together, sung by every channel at its own gains (Choir's picture: channels = singers).
+
+**tune code**: the signed gain `a` per patch, channel and tune: `[N', C, S]` (the SourceBank has no phase term; the `[..., 2]` (a, b) layout with b = 0 was removed 2026-11-10). `a^2` is
 power (induced activity, e.g. motor-imagery ERD); signed `a` keeps phase-locked content (evoked responses, P300).
 
-**Every qlet is active** at every patch position, shared by all channels, each channel
-with its own gains -- so a qlet's per-channel gains form a **mixing column** (an ICA-style topography).
-Routed (top-k selected) qlets were removed (docs/notes/decisions/0022-routed-stamps-removed.md; `routed-stamps` branch).
+**Every tune is active** at every patch position, shared by all channels, each channel
+with its own gains -- so a tune's per-channel gains form a **mixing column** (an ICA-style topography).
+Routed (top-k selected) tunes were removed (docs/notes/decisions/0022-routed-stamps-removed.md; `routed-stamps` branch).
 
-**Sparsity budget**: the free scalars per channel (`2 * n_atoms` for the old quadrature qlets, `n_atoms` now) must stay well below
+**Sparsity budget**: the free scalars per channel (`2 * n_tunes` for the old quadrature tunes, `n_tunes` now) must stay well below
 `patch_len`, or the active slots fit any patch and it stops being sparse coding (docs/notes/decisions/0011-matching-pursuit-residual-loss.md).
 
 **Residual ordering** (`mp_loss`): matching-pursuit grading -- slots ranked by amplitude, each graded against
-the residual the higher ranks leave (detached), so duplicate atoms earn nothing. Only while qlets train.
+the residual the higher ranks leave (detached), so duplicate atoms earn nothing. Only while tunes train.
 
 **Stage** (removed 2026-10-13): a group of encoder blocks at one temporal resolution, with the patch axis pooled by
 2 between stages and upsampled back through gated skips. The encoder is now one stack at full patch resolution; the
-pooled backbones (up to `qlet_tiny_v4tr2`) can no longer be rebuilt.
+pooled backbones (up to `choir_tiny_v4tr2`) can no longer be rebuilt.
 
-**z**: the encoder output before the SourceBank, `[N', C, 100]`. The qlet codes on visible input are close
-to a fixed projection of each patch onto the templates, so a head on qlet codes sees little of the
+**z**: the encoder output before the SourceBank, `[N', C, 100]`. The tune codes on visible input are close
+to a fixed projection of each patch onto the templates, so a head on tune codes sees little of the
 encoder's context; `latent_*` head entries read z instead.
 
 **Spatial embedding**: the Fourier electrode-coordinate embedding plus the per-block directional relative
@@ -73,7 +75,7 @@ spatial attention, no coordinate embedding), unmasked, so the SourceBank learns 
 (docs/notes/decisions/0013-fuse-tokenizer-and-pretrain-into-one-run.md).
 
 **Masked phase**: the rest of the same run: spatial attention and the coordinate embedding on, masked
-reconstruction with the mask curriculum counted from here. qlets stay trainable unless `freeze_atoms`.
+reconstruction with the mask curriculum counted from here. tunes stay trainable unless `freeze_tunes`.
 The phase is a checkpoint buffer, restored on load.
 
 **Mask mode / mixture**: one mask pattern per Window -- `channel_cluster` (a scalp region), `random_channel`,
@@ -100,9 +102,9 @@ windows).
 **tail**: a run's score -- balanced accuracy averaged over the last 10 epochs, per subject, then over
 subjects. Differences within +-3 points are ties at one pretrain seed.
 
-## Current Qlet defaults
+## Current Choir defaults
 
-What `configs/Qlet/pretrain.template.json` builds (patch 100, stride 50, 8 blocks, 32 qlets; the same at every corpus size):
+What `configs/Choir/pretrain.template.json` builds (patch 100, stride 50, 8 blocks, 32 tunes; the same at every corpus size):
 
 | module | what |
 |---|---|
@@ -110,8 +112,8 @@ What `configs/Qlet/pretrain.template.json` builds (patch 100, stride 50, 8 block
 | `TSAEncoder` | 8 blocks at full patch resolution; block = temporal attention -> spatial attention (+ relative spatial bias) -> MoE FFN (4 routed + 1 shared, top-2), LayerScale, no norm in front of the sub-layers |
 | `SourceBank` | 24 shared waves per patch, per-channel amplitudes |
 
-Loss: nested reconstruction (strongest 3 / 6 / 12 / 32 qlets, weights 1/8, 1/8, 1/4, 1/2) + `ffn_lb` (0.01); visible samples weighted 0.1. One phase (`tokenizer_epochs` 0), 50 epochs. Masking: mixture (draw probability / max ratio: channel_cluster 0.35 / 0.3, random_channel 0.35 / 0.3, random_token runs 0.20 / 0.4, time_block 0.10 / 0.4)
-+ channel subsampling. Channels: native layout, MNE template positions. Finetune head: atom_power + signed_a.
+Loss: nested reconstruction (strongest 3 / 6 / 12 / 32 tunes, weights 1/8, 1/8, 1/4, 1/2) + `ffn_lb` (0.01); visible samples weighted 0.1. One phase (`tokenizer_epochs` 0), 50 epochs. Masking: mixture (draw probability / max ratio: channel_cluster 0.35 / 0.3, random_channel 0.35 / 0.3, random_token runs 0.20 / 0.4, time_block 0.10 / 0.4)
++ channel subsampling. Channels: native layout, MNE template positions. Finetune head: tune_power + signed_a.
 
 **Unit**: umbrella term in shared tooling (`model/base_*`, `tools/`) for whatever a model codes per patch --
-a qlet for Qlet. Plugins: `model/<Name>/plugin.py`, docs/notes/decisions/0004-model-plugin-base-classes.md.
+a tune for Choir. Plugins: `model/<Name>/plugin.py`, docs/notes/decisions/0004-model-plugin-base-classes.md.

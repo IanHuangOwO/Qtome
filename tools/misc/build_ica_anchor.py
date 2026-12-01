@@ -14,7 +14,7 @@ Per subject (a seeded --fraction of every dataset of the run config's pretrain c
      A class part of a window x (slot layout, valid channels) is mixing[:, k] @ unmix[k] @ (x - mean_c x) over that class's components.
 Resumable (existing files are skipped); failures go to <out>/failed.txt.
 
-    /home/mamechin/anaconda3/envs/qtome/bin/python -m tools.misc.build_ica_anchor configs/runs/qlet_tiny_cls_a_s1/pretrain.json \
+    /home/mamechin/anaconda3/envs/qtome/bin/python -m tools.misc.build_ica_anchor configs/runs/choir_tiny_cls_a_s1/pretrain.json \
         --out output/anchor_cache/ica_iclabel --fraction 0.1 --workers 8
 """
 import argparse

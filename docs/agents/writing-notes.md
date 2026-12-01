@@ -16,7 +16,7 @@ Tables, scripts and raw numbers a note cites go in `docs/files/<note name>/`. Fi
 type: card | report | decision | reference | guide | note
 status: open | adopted | rejected | closed | finding | superseded | final | archived | review
 date: YYYY-MM-DD
-tags: [pretrain, masking, loss, architecture, qlets, head, finetune, noise-removal, data, evaluation, paper]
+tags: [pretrain, masking, loss, architecture, tunes, head, finetune, noise-removal, data, evaluation, paper]
 related: ["[[other-note]]"]
 ---
 ```

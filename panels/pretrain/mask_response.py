@@ -18,7 +18,7 @@ import zlib
 
 from IO.channels import load_montage_channels
 from IO.masking import ChannelClusterMask, RandomChannelMask, TimeBlockMask, random_token_mask
-from model.Qlet.patches import overlap_add_patches
+from model.Choir.patches import overlap_add_patches
 from panels.pretrain.backbone_eval import SPEC_BANDS
 from panels.shared.eval_windows import batches, eval_windows, make_mask
 from panels.shared.mask_baselines import ar_time_predict, idw_patch_predict, idw_predict, run_model

@@ -5,7 +5,7 @@ Built in (order = the order of the figures): raw (nothing), ICLabel (ICA artifac
 Registered: the model method refill surprise (blink map, refill + ICLabel and refill + ICLabel no eye removed 2026-11-24, user), refill + detector remove and
 refill + detector recon (2026-12-01, only on a backbone with token_gate.pt: panels/shared/token_gate.py; refill + one gate / one gate recon removed
 2026-12-01, user: the detector replaces them); outside
-deep-learning denoisers (DeepSeparator, 1D-ResCNN; panels/shared/dl_denoisers.py). backbone64 and the atom removals by ICLabel class were dropped 2026-11-20.
+deep-learning denoisers (DeepSeparator, 1D-ResCNN; panels/shared/dl_denoisers.py). backbone64 and the tune removals by ICLabel class were dropped 2026-11-20.
 
 Add a method: write a function and decorate it, nothing else (colour and text show in every figure's legend, every panel's numbers get a column on the next run):
 
@@ -15,13 +15,13 @@ Add a method: write a function and decorate it, nothing else (colour and text sh
 
 env (panels/shared/denoise_methods.py): chans (channel names), x32 (x in volts, float32), enc (the backbone's encoded windows: [(window chunk, its scale, gains)]), sel (channel slots), dec (the decoder),
 keep (the ICLabel fit and slot classes of this recording), sig (the outputs of the methods before this one), encode (encode(w, impute, mask=None): the backbone on unit-scaled windows, mask [B, 64, N] = tokens fed
-as the mask token; encode.inputs(w) = the model input it builds), top (each qlet's ICLabel class on this recording), model (the backbone), bb (its output folder), thr (the ICLabel threshold), cache (the dataset's ICA cache folder), tf (the filter context: backbone, coordinates; for building from other datasets). Methods run on a single recording's windows; one function = one new column everywhere. The methods you add
+as the mask token; encode.inputs(w) = the model input it builds), top (each tune's ICLabel class on this recording), model (the backbone), bb (its output folder), thr (the ICLabel threshold), cache (the dataset's ICA cache folder), tf (the filter context: backbone, coordinates; for building from other datasets). Methods run on a single recording's windows; one function = one new column everywhere. The methods you add
 are always run by the panels (they raise the cost of each panel by about one method); `names(without=...)` drops the ones a panel does not need."""
 import os
 
 import numpy as np  # noqa: F401  (the example above)
 
-ORDER = ('raw', 'ICLabel', 'ASR 5')        # backbone64 and the atom removals dropped 2026-11-20 (user); random-removed (the control) dropped 2026-11-24 (user: it has done its job)
+ORDER = ('raw', 'ICLabel', 'ASR 5')        # backbone64 and the tune removals dropped 2026-11-20 (user); random-removed (the control) dropped 2026-11-24 (user: it has done its job)
 EXTRA = {}                                                                                    # name -> function(x, env), the added methods in the order they were added
 NO_BACKBONE = set()                                                                           # registered methods that do not read the backbone (no encoding needed)
 ONLY = tuple(m for m in os.environ.get('QTOME_ONLY_METHODS', '').split(',') if m)              # run only these (+ raw, ICLabel, ASR 5: the grounding; ASR also so a recording ASR fails on is skipped as in the full run); merge: panels/shared/merge_methods.py
@@ -65,7 +65,7 @@ def refill(x, env):
     the overlap-added flag."""
     import json
     import torch
-    from model.Qlet.patches import overlap_add_patches
+    from model.Choir.patches import overlap_add_patches
     from panels.shared.surprise import cutoff, token_surprise
     model = env.model
     if torch.cuda.is_available():                    # the surprise passes on a GPU copy (the panels keep the backbone on the CPU; the cutoff was calibrated on the GPU)
@@ -94,15 +94,15 @@ method('refill surprise', color='#d6604d', text='tokens the backbone predicts ba
 
 def _refill_detector(repair):
     """refill + detector remove / recon (card 2026-11-30-token-gate): the token detector (panels/shared/token_gate.py) on the refill output. remove:
-    min(lambda beta, 1) x each qlet component (or lambda gamma x each wave) and min(lambda_r rho, 1) x each token's residual subtracted (the selection
-    stores [lambda, lambda_r], or one lambda for both); recon (user 2026-12-01): the qlet reconstruction of the refill output with the detector's
+    min(lambda beta, 1) x each tune component (or lambda gamma x each wave) and min(lambda_r rho, 1) x each token's residual subtracted (the selection
+    stores [lambda, lambda_r], or one lambda for both); recon (user 2026-12-01): the tune reconstruction of the refill output with the detector's
     noise gains taken out, sum_k (a - lambda gamma) x wave (the residual dropped; the rebuild repair, flagged tokens refilled, was removed the same
     day, user). lambda from <backbone>/pretrain/analysis/token_gate_select.json
     (docs/files/2026-11-30-token-gate/choose_strength.py, validation patients only). Without the detector, the selection or refill surprise: does not apply."""
     def run(x, env):
         import json
         import torch
-        from model.Qlet.patches import overlap_add_patches
+        from model.Choir.patches import overlap_add_patches
         from panels.shared import token_gate as TG
         path = f'{env.bb}/pretrain/analysis/token_gate_select.json'; y = env.sig.get('refill surprise')
         dev = 'cuda' if torch.cuda.is_available() else 'cpu'; net = TG.load(env.bb, dev)
@@ -132,12 +132,12 @@ def _refill_detector(repair):
     return run
 
 
-method('refill + detector remove', color='#762a83', text='refill surprise, then the token detector (trained on ICA-labelled and injected noise, clinical events protected): its noise share of each qlet component and of each token\'s residual subtracted')(_refill_detector('remove'))
-method('refill + detector recon', color='#c2a5cf', text='refill surprise, then its qlet reconstruction with the noise gains the token detector predicts per channel and qlet taken out (the part the qlets do not hold is dropped)')(_refill_detector('recon'))
+method('refill + detector remove', color='#762a83', text='refill surprise, then the token detector (trained on ICA-labelled and injected noise, clinical events protected): its noise share of each tune component and of each token\'s residual subtracted')(_refill_detector('remove'))
+method('refill + detector recon', color='#c2a5cf', text='refill surprise, then its tune reconstruction with the noise gains the token detector predicts per channel and tune taken out (the part the tunes do not hold is dropped)')(_refill_detector('recon'))
 
 
-# Removed 2026-11-24 (user: they meet no standard on the full evaluation): blink map (the recording's own blink map in qlet-gain space,
-# default 2026-11-20 to 11-23), refill + ICLabel / refill + ICLabel no eye (ICLabel on each qlet, artifact qlets subtracted; before
+# Removed 2026-11-24 (user: they meet no standard on the full evaluation): blink map (the recording's own blink map in tune-gain space,
+# default 2026-11-20 to 11-23), refill + ICLabel / refill + ICLabel no eye (ICLabel on each tune, artifact tunes subtracted; before
 # 2026-11-24 an ICA refit on the refill output), the unregistered saccade map, and the eye template (panels/shared/eye_template.py).
 # Their code is in git history (commit before this removal); results: docs/notes/reports/2026-11-21-denoiser-report.md.
 

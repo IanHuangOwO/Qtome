@@ -2,7 +2,7 @@
 the figure and table). Per dataset (--be-datasets), --be-recs recordings (spread out) and --be-windows random windows each, cut to the first 5 s (200 Hz), every window z-scored; the backbone encodes the
 dataset's own channels (no imputation, no mask) and decodes them again. Per recording and band (STFT, 128 samples, hop 32; delta 1-4 Hz because the data are cut at 1 Hz in preprocessing, theta 4-8, alpha 8-13,
 beta 13-30, low gamma 30-70, high gamma 70-100; 100 Hz is the cut of the preprocessing, and the 50 / 60 Hz line falls in low gamma): relative error = sum |X^ - X|^2 / sum |X|^2 over the band (0 = exact, 1 = as bad as predicting nothing), predicted / true power (1 = right, under 1 = damped) and the
-band's share of the recording's power (where the information is). The qlet code is the same code the downstream heads read; a masked version (channels or time hidden) is not run here."""
+band's share of the recording's power (where the information is). The tune code is the same code the downstream heads read; a masked version (channels or time hidden) is not run here."""
 import os
 
 import numpy as np

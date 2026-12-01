@@ -23,7 +23,7 @@ import math
 import torch
 import torch.nn.functional as F
 
-from model.Qlet.embeddings import _rotate_half
+from model.Choir.embeddings import _rotate_half
 from panels.shared.eval_windows import batches, eval_windows
 
 
@@ -184,7 +184,7 @@ PRESETS = {'standard', 'quick'}
 
 
 def add_args(flags):
-    flags.add('--max-windows', type=int, default=512, help='held-out windows (atom_usage / attention_range cap it at 256)')
+    flags.add('--max-windows', type=int, default=512, help='held-out windows (tune_usage / attention_range cap it at 256)')
 
 
 def compute(ctx):

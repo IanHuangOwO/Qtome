@@ -49,7 +49,7 @@ def raw_tokens(cfg, ds, subs):
 def compute(ctx):
     parts = dict(preprocess=ctx.config['preprocess_params'], cells=DATASETS, pca=ctx.args.lp_pca,
                  data=data_fingerprint([f'datas/finetune/{ds}' for ds, _ in DATASETS]),
-                 code=code_hash('panels/pretrain/raw_probe.py', 'configs/finetune_protocols.json', 'configs/Qlet/protocol_heads.json', 'model/Qlet/finetune/protocol.py'))
+                 code=code_hash('panels/pretrain/raw_probe.py', 'configs/finetune_protocols.json', 'configs/Choir/protocol_heads.json', 'model/Choir/finetune/protocol.py'))
     res = cached('raw_probe', parts, lambda: _compute(ctx.config, ctx.checkpoint, ctx.args.lp_pca))
     json.dump(res, open(ctx.numbers('raw_probe.json'), 'w'), indent=2)
 

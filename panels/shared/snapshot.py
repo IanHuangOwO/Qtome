@@ -1,6 +1,6 @@
 """One real trial as a snapshot: the stage-normalised bundle (pretrain: the full model; finetune: its frozen backbone), the numbers a
 snapshot is drawn from (saved so --redraw needs no model), and the two figures: the band-filtered original-vs-reconstruction grid
-and the qlet gallery. Shared by the snapshot (pretrain) and class_snapshots (finetune) panels."""
+and the tune gallery. Shared by the snapshot (pretrain) and class_snapshots (finetune) panels."""
 import json
 import os
 from dataclasses import dataclass
@@ -13,12 +13,12 @@ import torch.nn as nn
 
 from panels.shared.event_onset import lookup_event_onset_sample
 from IO.preprocessing import slice_patches
-from model.Qlet.patches import overlap_add_patches
-from model.Qlet.plugin import QletTrainer
+from model.Choir.patches import overlap_add_patches
+from model.Choir.plugin import ChoirTrainer
 from panels.kit.timeseries import visualize_reconstruction
 from panels.kit.topomap import project_coords_2d
-from panels.shared.atom_gallery import plot_atom_gallery
-from panels.shared.atom_readout import extract_atom_gallery, extract_source_info
+from panels.shared.tune_gallery import plot_tune_gallery
+from panels.shared.tune_readout import extract_tune_gallery, extract_source_info
 
 
 @dataclass
@@ -31,7 +31,7 @@ class SnapshotBundle:
     c_in: torch.Tensor           # [1, C, 3] coords
     t_in: torch.Tensor           # [1, N] time indices
     vc_in: torch.Tensor          # [1, C] valid-channel mask
-    psd_model: nn.Module         # the model atom_by_patch/atom_gallery actually run on
+    psd_model: nn.Module         # the model tune_by_patch/tune_gallery actually run on
                                   # (the full model for pretrain, model.backbone for finetune)
     raw_t: torch.Tensor          # [1, C, T] full-resolution raw signal
     recon_t: torch.Tensor        # [1, C, T] full-resolution reconstruction
@@ -123,8 +123,8 @@ def _run_reconstruction(model, dataset, trial_idx, device):
 def build_pretrain_bundle(model, dataset, trial_idx, config, device,
                            subject_id=None, epoch=None):
     """Pretrain-stage bundle: full (masked-phase-restored) model forward, unmasked
-    reconstruction, per-trial qlet usage for title colors. Returns (bundle, metrics)
-    where metrics = {'recon_mse': ..., **QletTrainer().epoch_metrics(model, out)},
+    reconstruction, per-trial tune usage for title colors. Returns (bundle, metrics)
+    where metrics = {'recon_mse': ..., **ChoirTrainer().epoch_metrics(model, out)},
     matching today's BaseEpochChecker.check_pretrain's returned metrics dict exactly."""
     was_training = model.training
     model.eval()
@@ -143,7 +143,7 @@ def build_pretrain_bundle(model, dataset, trial_idx, config, device,
         recon_cnl = out.recon[0].detach().cpu().numpy()
 
         metrics = {'recon_mse': float(np.mean((data['raw'] - data['recon']) ** 2))}
-        metrics.update(QletTrainer().epoch_metrics(model, out))
+        metrics.update(ChoirTrainer().epoch_metrics(model, out))
 
         event_onset_sec = _lookup_event_onset(config, dataset, trial_idx)
         valid_start, valid_end = _lookup_valid_range(dataset, trial_idx)
@@ -192,7 +192,7 @@ def build_finetune_bundle(model, dataset, trial_idx, config, device,
         recon_cnl = out.recon[0].reshape(C, N, L).detach().cpu().numpy()
 
         metrics = {'recon_mse': float(np.mean((raw_cnl - recon_cnl) ** 2))}
-        metrics.update(QletTrainer().epoch_metrics(backbone, out))
+        metrics.update(ChoirTrainer().epoch_metrics(backbone, out))
 
         bundle = SnapshotBundle(
             x_in=x_in, c_in=c_in, t_in=t_in, vc_in=vc_in, psd_model=backbone,
@@ -233,13 +233,13 @@ _META = ('channel_names', 'patch_len', 'title_suffix', 'event_onset_sec', 'valid
 
 
 def snapshot_numbers(bundle, config):
-    """Everything draw_recon / draw_gallery need, as {name: array} for save_npz: the bundle's signals and the qlet gallery readout
+    """Everything draw_recon / draw_gallery need, as {name: array} for save_npz: the bundle's signals and the tune gallery readout
     (the only part that runs the model)."""
     pp = config.get('preprocess_params', {})
     fs = pp.get('sample_freq')
     viz = config.get('training_params', {}).get('visualize_params', {})
     fft_resolution = viz.get('fft_resolution', 0.2)
-    (_, importance, topo, psd_x, freqs, _, waveforms) = extract_atom_gallery(
+    (_, importance, topo, psd_x, freqs, _, waveforms) = extract_tune_gallery(
         bundle.psd_model, bundle.x_in, bundle.c_in, time_idx=bundle.t_in, valid_channels=bundle.vc_in,
         fs=fs, freq_resolution=fft_resolution)
     z = {'raw_t': bundle.raw_t.numpy(), 'recon_t': bundle.recon_t.numpy(), 'raw_cnl': bundle.raw_cnl, 'recon_cnl': bundle.recon_cnl,
@@ -291,7 +291,7 @@ def draw_recon(bundle, config, out_dir):
 
 
 def draw_gallery(bundle, config, out_dir, cmap='YlOrRd', iclabel=None):
-    """Qlet gallery for one trial: whole-trial raw/recon PSD, then per qlet its topography, PSD,
+    """Choir gallery for one trial: whole-trial raw/recon PSD, then per tune its topography, PSD,
     wave spectrum, band contributions and waveform."""
     viz_dir = out_dir
     os.makedirs(viz_dir, exist_ok=True)
@@ -309,9 +309,9 @@ def draw_gallery(bundle, config, out_dir, cmap='YlOrRd', iclabel=None):
     psd_range = viz_cfg.get('psd_freq_range')
     psd_l_freq, psd_h_freq = tuple(psd_range) if psd_range else (l_freq, h_freq)
 
-    # Whole-trial raw/recon PSD -- same FFT settings as the gallery's own per-atom PSD
+    # Whole-trial raw/recon PSD -- same FFT settings as the gallery's own per-tune PSD
     # (freq_resolution=fft_resolution drives both), so the header row is directly
-    # comparable to the qlet rows below it. n_fft must match extract_atom_gallery's
+    # comparable to the tune rows below it. n_fft must match extract_tune_gallery's
     # own n_fft (round(fs/fft_resolution)); rfft's n= transparently
     # zero-pads a short trial or truncates a long one to match.
     raw_t   = bundle.raw_t[0].numpy()
@@ -346,13 +346,13 @@ def draw_gallery(bundle, config, out_dir, cmap='YlOrRd', iclabel=None):
         psd_raw, psd_recon = psd_raw[:, band], psd_recon[:, band]
 
     out_path = os.path.join(
-        viz_dir, f"sub{bundle.subject_id}_trial{bundle.trial_idx}{epoch_tag}_atom_gallery.png")
-    plot_atom_gallery(
+        viz_dir, f"sub{bundle.subject_id}_trial{bundle.trial_idx}{epoch_tag}_tune_gallery.png")
+    plot_tune_gallery(
         out_path, pos2d, raw_power, recon_power, psd_raw, psd_recon,
         psd_ch_x_g, psd_x_g, gal_freqs, gal_importance, cmap=cmap,
         waveforms=waveforms_g, wave_info=wave_info,
         subject_id=bundle.subject_id, trial_idx=bundle.trial_idx, epoch_tag=tagged_epoch_tag,
-        unit_label='Slot' if wave_info is not None else 'Atom',
+        unit_label='Slot' if wave_info is not None else 'Tune',
         iclabel=iclabel,
     )
     print(f"  [snapshot] -> {out_path}")

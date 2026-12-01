@@ -5,7 +5,7 @@ tags: [finetune, evaluation]
 # Finetune evaluation rules
 
 Read before reporting or comparing finetune numbers. Audit 2026-09-24 found no label leak: subjects are disjoint across LOSO folds,
-normalisation is per trial, the head's BatchNorm statistics update only in training, qlet codes come from the frozen backbone without
+normalisation is per trial, the head's BatchNorm statistics update only in training, tune codes come from the frozen backbone without
 labels, and the score is `tail` (mean of the last 10 epochs), not a best-epoch pick on the test set.
 
 1. **Compare runs on the same compile only.** Data compiled before 2026-09-26 was bandpassed and resampled per cut epoch, so every epoch

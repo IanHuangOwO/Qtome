@@ -1,12 +1,12 @@
 """The denoising methods the denoiser_ica panels compare, applied to windows of one dataset: raw (nothing), ICLabel (the ICA artifact components removed: the reference by construction), ASR (cutoff 5),
 and the methods registered in panels/shared/methods.py (refill surprise, the two deep-learning denoisers). Below 3 channels no ICA row
-(ICA needs >= 3). backbone64 and the atom removals by qlet class were dropped 2026-11-20; slot_classes stays for the slot_labels story."""
+(ICA needs >= 3). backbone64 and the tune removals by tune class were dropped 2026-11-20; slot_classes stays for the slot_labels story."""
 import types
 
 import numpy as np
 import torch
 
-from model.Qlet.patches import overlap_add_patches
+from model.Choir.patches import overlap_add_patches
 from panels.shared import methods as registry
 from panels.shared.task_filter.tests import _setup, asr_clean, iclabel_clean
 
@@ -15,7 +15,7 @@ from panels.shared.task_filter.tests import _setup, asr_clean, iclabel_clean
 
 def slot_classes(sel_gains, names):
     """One recording's slot classes: sel_gains = [(gains [B, N, C, S] of the recording's channels, their per-patch waves [B, N, S, L])] over its windows, names = the channels -> top ICLabel class per slot [S].
-    Like panels.pretrain.slot_labels.read_atoms, from the gains: the slot's topography w = the leading eigenvector of the second moment of its per-patch channel gains, its source = the gains projected on w times the
+    Like panels.pretrain.slot_labels.read_tunes, from the gains: the slot's topography w = the leading eigenvector of the second moment of its per-patch channel gains, its source = the gains projected on w times the
     patch waves, overlap-added; ICLabel on (w, source)."""
     from panels.pretrain.slot_labels import CLASSES, UV, iclabel_probabilities
     a = torch.cat([g.double() for g, _ in sel_gains]); waves = torch.cat([w for _, w in sel_gains]).double()                 # [W, N, C, S], [W, N, S, L]

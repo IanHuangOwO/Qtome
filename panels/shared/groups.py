@@ -1,6 +1,6 @@
 """Groups of backbones for the group stage: a group name is '<recipe>_s<seed>' (free_s1, fixed_s2) or a bare 's1'; the recipe is the name without its seed,
 so several recipes can be compared in one run (--group free_s1=bb --group free_s2=bb --group fixed_s1=bb ...). The new group panels read the numbers the
-pretrain panels saved under each backbone (output/Qlet/<backbone>/pretrain/analysis/...) and give mean +- SE over the seeds of each recipe."""
+pretrain panels saved under each backbone (output/Choir/<backbone>/pretrain/analysis/...) and give mean +- SE over the seeds of each recipe."""
 import os
 import re
 
@@ -8,7 +8,7 @@ import textwrap
 
 import numpy as np
 
-from IO.config import QLET_OUTPUT
+from IO.config import CHOIR_OUTPUT
 from panels.core.context import backbone_figures
 
 PALETTE = ('#2a78d6', '#eb6834', '#1baf7a', '#9a5fd0', '#eda100', '#888888')
@@ -28,7 +28,7 @@ def recipes(groups):
 
 
 def numbers_path(bb, *parts):
-    return os.path.join(QLET_OUTPUT, bb, 'pretrain', 'analysis', *parts)
+    return os.path.join(CHOIR_OUTPUT, bb, 'pretrain', 'analysis', *parts)
 
 
 def align_methods(seeds, keys):
@@ -73,9 +73,9 @@ def color_of(recipe_names):
 
 
 def own_numbers(ctx, group, name):
-    """A single backbone's finetune-side numbers, kept with the backbone: output/Qlet/<backbone>/finetune/_analysis/<head>/<name>
+    """A single backbone's finetune-side numbers, kept with the backbone: output/Choir/<backbone>/finetune/_analysis/<head>/<name>
     (not inside finetune/<head>/, whose subfolders are the finetune cells)."""
-    path = os.path.join(QLET_OUTPUT, ctx.groups[group], 'finetune', '_analysis', ctx.head, name)
+    path = os.path.join(CHOIR_OUTPUT, ctx.groups[group], 'finetune', '_analysis', ctx.head, name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     return path
 

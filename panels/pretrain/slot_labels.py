@@ -1,9 +1,9 @@
 """slot_labels: what is each slot, in the language of EEG? Per slot: peak frequency and classical band, scalp topography, power spectrum
 and ICLabel class probabilities (brain, muscle, eye, heart, line noise, channel noise, other) -> analysis/pretrain/slot_labels.png.
 
-An atom is read as an ICA-style component x_c(t) = w_c s(t) on held-out dense-cap windows (>= --label-min-channels real channels, the
-channels real in all of them): its topography w is the leading spatial mode of the atom's signed per-patch topography (strength
-weighted, sign-free), its source s(t) is the atom's decoded content projected on w and overlap-added over the window. ICLabel's own three
+An tune is read as an ICA-style component x_c(t) = w_c s(t) on held-out dense-cap windows (>= --label-min-channels real channels, the
+channels real in all of them): its topography w is the leading spatial mode of the tune's signed per-patch topography (strength
+weighted, sign-free), its source s(t) is the tune's decoded content projected on w and overlap-added over the window. ICLabel's own three
 features (topography, spectrum, autocorrelation) are computed from w and s with mne_icalabel's functions and fed to its network.
 Approximations: the data are z-scored per trial, so the source is scaled by 10 as a stand-in for microvolts (ICLabel's spectrum feature
 depends on level); windows are 2.75 s and concatenated; the topography is re-referenced to the common average. Read the classes as
@@ -15,10 +15,10 @@ import numpy as np
 import torch
 
 from IO.channels import get_standard_coords, resolve_canonical_channels
-from model.Qlet.patches import overlap_add_patches
+from model.Choir.patches import overlap_add_patches
 from panels.core.numbers import load_npz, save_npz
-from panels.shared.atom_dictionary import BANDS, FS, band_of
-from panels.shared.atom_readout import _signed_topo
+from panels.shared.tune_dictionary import BANDS, FS, band_of
+from panels.shared.tune_readout import _signed_topo
 from panels.shared.eval_windows import batches, eval_windows
 
 PRESETS = {'standard'}
@@ -29,8 +29,8 @@ UV = 10.0                      # shortcut: stand-in for microvolts per z-score u
 
 
 def add_args(flags):
-    flags.add('--label-windows', type=int, default=300, help='slot_labels: held-out dense-cap windows to read the atoms on')
-    flags.add('--label-dataset', nargs='+', default=None, help='slot_labels: read the atoms on windows of these finetune datasets (each with its own channels, one numbers file each) instead of the held-out pretrain pool; numbers to slot_labels_<dataset>.npz')
+    flags.add('--label-windows', type=int, default=300, help='slot_labels: held-out dense-cap windows to read the tunes on')
+    flags.add('--label-dataset', nargs='+', default=None, help='slot_labels: read the tunes on windows of these finetune datasets (each with its own channels, one numbers file each) instead of the held-out pretrain pool; numbers to slot_labels_<dataset>.npz')
     flags.add('--label-recs', type=int, default=8, help='slot_labels --label-dataset: recordings (spread out)')
     flags.add('--label-dataset-windows', type=int, default=40, help='slot_labels --label-dataset: random windows per recording')
     flags.add('--label-agreement', action='store_true', default=False, help='slot_labels --label-dataset: also label every slot on halves of windows, single windows and each recording (numbers for the group panel slot_labels, the agreement figure)')
@@ -54,16 +54,16 @@ def select_windows(ctx):
 
 
 @torch.no_grad()
-def read_atoms(model, make_batches, slots, device):
-    """Two passes over the windows. Pass 1: per atom, the strength-weighted second moment of the signed patch topography over the
-    chosen channel slots -> its leading eigenvector w (the topography). Pass 2: the atom's content projected on w, overlap-added ->
-    sources [S, windows * T] and the mean strength per atom."""
-    S = model.n_atoms
+def read_tunes(model, make_batches, slots, device):
+    """Two passes over the windows. Pass 1: per tune, the strength-weighted second moment of the signed patch topography over the
+    chosen channel slots -> its leading eigenvector w (the topography). Pass 2: the tune's content projected on w, overlap-added ->
+    sources [S, windows * T] and the mean strength per tune."""
+    S = model.n_tunes
     slots = torch.as_tensor(slots)
     cov = torch.zeros(S, len(slots), len(slots), dtype=torch.float64)
     strength, count = torch.zeros(S, dtype=torch.float64), 0
     for ids, x, coords, t, valid in make_batches():
-        out = model.encode_atoms(x.to(device), coords.to(device), t.to(device), valid.to(device))
+        out = model.encode_tunes(x.to(device), coords.to(device), t.to(device), valid.to(device))
         topo = _signed_topo(out.amp.transpose(1, 2))[..., slots.to(device)].double().cpu()      # [G, S, C*]
         h = out.h.double().cpu()                                                                    # [G, S]
         cov += torch.einsum('gs,gsc,gsd->scd', h ** 2, topo, topo)
@@ -73,8 +73,8 @@ def read_atoms(model, make_batches, slots, device):
     sources = []                                                                                  # per window, so the agreement tests can cut them (halves, windows, recordings)
     for ids, x, coords, t, valid in make_batches():
         B, C, N, L = x.shape
-        out = model.encode_atoms(x.to(device), coords.to(device), t.to(device), valid.to(device))
-        contrib = model.atoms.decode(out.amp, out.waves)[:, slots.to(device)]                                  # [G, C*, S, L]
+        out = model.encode_tunes(x.to(device), coords.to(device), t.to(device), valid.to(device))
+        contrib = model.tunes.decode(out.amp, out.waves)[:, slots.to(device)]                                  # [G, C*, S, L]
         src = torch.einsum('gcsl,sc->gsl', contrib, w.to(device)).reshape(B, N, S, L).permute(0, 2, 1, 3)   # [B, S, N, L]
         sources.append(overlap_add_patches(src, model.patch_stride).cpu())                          # [B, S, T]
     return w.numpy(), torch.cat(sources).numpy(), (strength / count).float().numpy()                 # sources [windows, S, T]
@@ -121,7 +121,7 @@ def agreement_labels(names, w, src, rec_of, n_half):
 
 def iclabel_probabilities(names, topo, sources):
     """ICLabel on pseudo-components: topo [C*, S] (columns = topographies), sources [S, n_times] in microvolts (200 Hz) -> psd [S, 100],
-    probabilities [S, 7]. Uses mne_icalabel's feature functions directly (no ICA object: its decomposition is what the atoms replace)."""
+    probabilities [S, 7]. Uses mne_icalabel's feature functions directly (no ICA object: its decomposition is what the tunes replace)."""
     from types import SimpleNamespace
     from mne_icalabel.iclabel.features import _eeg_autocorr_welch, _eeg_rpsd, _eeg_topoplot
     from mne_icalabel.iclabel.network import run_iclabel
@@ -156,7 +156,7 @@ def _read(ctx, dsname):
         make_batches = lambda: batches(ds, keep, 32); rec_of = None
     names = [names64[i] for i in slots]
     print(f'  {len(keep)} windows, {len(slots)} channels' + (f' of {dsname}' if dsname else ' common to all of them'))
-    w, src, strength = read_atoms(model, make_batches, slots, device)
+    w, src, strength = read_tunes(model, make_batches, slots, device)
     sources = src.transpose(1, 0, 2).reshape(src.shape[1], -1)                                      # [S, windows * T]
     psd_feature, probs = iclabel_probabilities(names, w.T, sources * UV)
     extra = agreement_labels(names, w, src, rec_of, ctx.args.label_agreement_windows) if ctx.args.label_agreement and rec_of is not None else {}
@@ -169,12 +169,12 @@ def _read(ctx, dsname):
         F = np.abs(np.fft.rfft(src, axis=-1)) ** 2; fr = np.fft.rfftfreq(src.shape[-1], 1 / FS)
         ex = int(F[..., (fr > 0.5) & (fr < 4)].sum((1, 2)).argmax())
     save_npz(ctx.numbers(f'slot_labels_{dsname}_wave.npz' if dsname else 'slot_labels_wave.npz'), example=src[ex].astype(np.float32), example_window=np.array(ex))
-    print('  ICLabel class of the atoms: ' + ', '.join(f'{c} {int((best == i).sum())}' for i, c in enumerate(CLASSES) if (best == i).any()))
+    print('  ICLabel class of the tunes: ' + ', '.join(f'{c} {int((best == i).sum())}' for i, c in enumerate(CLASSES) if (best == i).any()))
 
 
 def render_gallery(zs, out, titles=None, name='', agree=None):
-    """The slot_labels figure from the saved numbers: for each z in zs (one backbone each) a block of topography, spectrum (ICLabel's feature) and ICLabel class probabilities of every atom, atoms of a block
-    ordered by its own peak frequency, the blocks side by side (atoms are not matched across seeds). Also used by the group panel slot_gallery. agree: per block {'class': [S, L], 'prob': [S, L]} (the slot's label agreement
+    """The slot_labels figure from the saved numbers: for each z in zs (one backbone each) a block of topography, spectrum (ICLabel's feature) and ICLabel class probabilities of every tune, tunes of a block
+    ordered by its own peak frequency, the blocks side by side (tunes are not matched across seeds). Also used by the group panel slot_gallery. agree: per block {'class': [S, L], 'prob': [S, L]} (the slot's label agreement
     at L levels, the group panel slot_labels) -> two more columns of small heatmaps."""
     import matplotlib
     matplotlib.use('Agg')
@@ -234,7 +234,7 @@ def render_gallery(zs, out, titles=None, name='', agree=None):
             axes[0, m * b + len(base)].set_title('\nlabel agreement:\nclass', fontsize=8); axes[0, m * b + len(base) + 1].set_title('\nlabel agreement:\nprobability', fontsize=8)
     handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in colors]
     fig.legend(handles, CLASSES, ncol=7, loc='lower center', fontsize=7, frameon=False)
-    fig.suptitle(f'Qlet slots as EEG components (slots of each backbone ordered by peak frequency; {windows}){name}', fontweight='bold')
+    fig.suptitle(f'Choir slots as EEG components (slots of each backbone ordered by peak frequency; {windows}){name}', fontweight='bold')
     fig.tight_layout(rect=(0, 0.02, 1 - 0.07 / n, 0.98)); fig.savefig(out, dpi=100 if n > 1 else 130); plt.close(fig)
     print(f'  -> {out}')
 

@@ -1,10 +1,10 @@
-"""Other EEG foundation models read layer by layer, for comparing their representation with Qlet's: LaBraM (base), CBraMod, EEGPT (large).
+"""Other EEG foundation models read layer by layer, for comparing their representation with Choir's: LaBraM (base), CBraMod, EEGPT (large).
 Model code: the EEG-FM-Compass copies (github.com/Dingkun0817/EEG-FM-Benchmark, models/FM/), cloned with the upstream repos into FM_ROOT
 (default ../fm_external, not part of this repo). Weights: LaBraM labram-base.pth (its repo), CBraMod pretrained_weights.pth
 (huggingface.co/weighting666/CBraMod), EEGPT the target_encoder of eegpt_mcae_58chs_4s_large4E.ckpt as republished by braindecode
 (huggingface.co/braindecode/eegpt-pretrained; the official figshare link refuses scripted downloads).
 
-Shared input (the user's choice, 2026-11-16): every model gets the same trials Qlet gets (our compiled caches, per-trial z-scored over all
+Shared input (the user's choice, 2026-11-16): every model gets the same trials Choir gets (our compiled caches, per-trial z-scored over all
 channels and samples), rescaled by one global constant to a typical 10 uV spread (TYPICAL_UV) and converted to the unit the model was
 trained on (LaBraM, CBraMod: uV / 100; EEGPT: mV), resampled to its rate and cut to a whole number of its patches. Only the channels whose
 name the model knows are fed (LaBraM: its 10-20 list; EEGPT: its 58 pretraining channels, not AF7 / AF8 / PO5 / PO6, whose embeddings were
@@ -12,7 +12,7 @@ never trained); CBraMod takes any channel.
 
 adapter.layers(model, x, names) -> (layer names, [B, N', C', F] per layer, kept channel indices): the model's own token grid (N' patches of
 its own length, C' channels; EEGPT's last entry 'summary' has its 4 summary tokens on the channel axis). No token is repeated or
-interpolated onto Qlet's grid."""
+interpolated onto Choir's grid."""
 import os
 import sys
 import types

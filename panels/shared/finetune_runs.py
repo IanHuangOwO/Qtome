@@ -1,5 +1,5 @@
 """Reading finetune runs: a run dir's group_eval.json as {subject: score} (summary, seed_equivalence and report all read runs this way), and
-the cells of a head label under the groups' backbones (atom_maps, probe_maps)."""
+the cells of a head label under the groups' backbones (tune_maps, probe_maps)."""
 import glob
 import json
 import os
@@ -7,7 +7,7 @@ import re
 
 import numpy as np
 
-from IO.config import QLET_OUTPUT
+from IO.config import CHOIR_OUTPUT
 
 
 def load(run_dir, metric):
@@ -23,14 +23,14 @@ def load(run_dir, metric):
 
 
 def cell_names(backbones, head, strip_seed=True):
-    """Sorted cell names under output/Qlet/<backbone>/finetune/<head>/ of these backbones; strip_seed folds <cell>_seed<k> into <cell>."""
-    names = {os.path.basename(d) for bb in backbones for d in glob.glob(f'{QLET_OUTPUT}/{bb}/finetune/{head}/*')}
+    """Sorted cell names under output/Choir/<backbone>/finetune/<head>/ of these backbones; strip_seed folds <cell>_seed<k> into <cell>."""
+    names = {os.path.basename(d) for bb in backbones for d in glob.glob(f'{CHOIR_OUTPUT}/{bb}/finetune/{head}/*')}
     return sorted({re.sub(r'_seed\d+$', '', n) for n in names} if strip_seed else names)
 
 
 def cell_run_dirs(bb, head, cell):
     """A backbone's run dirs of one cell: <cell> and every <cell>_seed<k> (several seeds of one cell are pooled)."""
-    base = f'{QLET_OUTPUT}/{bb}/finetune/{head}/{cell}'
+    base = f'{CHOIR_OUTPUT}/{bb}/finetune/{head}/{cell}'
     return sorted(glob.glob(base) + glob.glob(base + '_seed*'))
 
 

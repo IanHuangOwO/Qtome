@@ -4,8 +4,8 @@ pretrain_alignment; EEG-FM-Bench Figs. 3, 4 and 8, docs/references/2508.17742_EE
 For every task (a finetune cell of the group's backbone under --head: its dataset and one trained head) and every probe batch, two
 gradients with respect to the backbone's parameters are taken on the SAME trials:
   ce   the classification loss of the trained head (the backbone is frozen in our finetunes, but the loss still has a gradient
-       through it: trial -> backbone -> qlet codes -> head -> cross-entropy), computed as the head was trained (impute
-       cells feed missing channels as mask tokens, as the atom cache does);
+       through it: trial -> backbone -> tune codes -> head -> cross-entropy), computed as the head was trained (impute
+       cells feed missing channels as mask tokens, as the tune cache does);
   rec  the pretraining loss (nested reconstruction, masks drawn per window from the four pretraining mask modes, real channels only).
 Each gradient is split into parameter groups (GROUPS), compressed with a CountSketch to --sketch-dim values and L2-normalised, as in
 the paper. Result: arrays [task, seed, batch, group, sketch_dim] for 'ce' and 'rec', cached in the numbers folder."""
@@ -18,15 +18,15 @@ import torch
 from IO.channels import get_standard_coords
 from IO.dataset import build_dataset_from_config
 from IO.preprocessing import slice_patches
-from model.Qlet.finetune.feature_cache import subjects_of
-from model.Qlet.source_bank import SourceBank
+from model.Choir.finetune.feature_cache import subjects_of
+from model.Choir.source_bank import SourceBank
 from model.factory import load_finetune_checkpoint
 from panels.shared.groups import own_numbers
 from panels.core.numbers import load_npz, save_npz
 from panels.shared.eval_windows import make_mask
 from panels.shared.finetune_runs import cell_names, cell_run_dirs, head_files
 
-GROUPS = ('patch_embed', 'coord_embed', 'temporal_attn', 'spatial_attn', 'ffn', 'norm', 'atoms')
+GROUPS = ('patch_embed', 'coord_embed', 'temporal_attn', 'spatial_attn', 'ffn', 'norm', 'tunes')
 MASK_KINDS = ('random_channel', 'channel_cluster', 'token_runs', 'time_block')   # the pretraining mask modes, one per window in turn
 
 
@@ -36,8 +36,8 @@ def group_of(name):
         return 'coord_embed'
     if name.startswith(('embed.', 'mask_token')):
         return 'patch_embed'
-    if name.startswith('atoms.'):
-        return 'atoms'
+    if name.startswith('tunes.'):
+        return 'tunes'
     if '.temporal_attn.' in name:
         return 'temporal_attn'
     if '.spatial_attn.' in name:
@@ -75,7 +75,7 @@ class Task:
         self.impute = bool(ds_args.get('impute_missing_channels'))
         self.model = load_finetune_checkpoint(config, heads[fold % len(heads)], device)   # backbone + one fold's head
         if self.model.extractor is None:
-            raise ValueError(f'{cell}: the head reads no qlet code (raw-input head): nothing to take a backbone gradient through')
+            raise ValueError(f'{cell}: the head reads no tune code (raw-input head): nothing to take a backbone gradient through')
         self.device = device
         subs = subjects_of(ds_args)[:n_subjects]
         cfg = json.loads(json.dumps(config))
@@ -89,7 +89,7 @@ class Task:
         assert all(torch.equal(v, self.valid) for v in base.all_valid_channels), 'one real-channel set per dataset'
         coords = base.all_coords[0].clone()
         self.coords_real = coords.clone()
-        if self.impute:      # missing channels at their standard 10-10 position, as the atom cache does
+        if self.impute:      # missing channels at their standard 10-10 position, as the tune cache does
             for i in torch.nonzero(~self.valid).flatten().tolist():
                 coords[i] = torch.as_tensor(get_standard_coords(base.channel_names[i]), dtype=coords.dtype)
         self.coords = coords
@@ -105,9 +105,9 @@ class Task:
                     coords_real=self.coords_real.unsqueeze(0).expand(b, -1, -1).to(dev))
 
     def ce_loss(self, b):
-        """Cross-entropy of the trained head on the qlet code, with the gradient taken through the backbone."""
-        amp = atom_code(self.model.extractor, b['x'], b['coords'], b['t'], b['valid'], self.impute)
-        return torch.nn.functional.cross_entropy(self.model.head({'atom': amp}), b['y'])
+        """Cross-entropy of the trained head on the tune code, with the gradient taken through the backbone."""
+        amp = tune_code(self.model.extractor, b['x'], b['coords'], b['t'], b['valid'], self.impute)
+        return torch.nn.functional.cross_entropy(self.model.head({'tune': amp}), b['y'])
 
     def rec_loss(self, b):
         """The pretraining loss on the same trials: one mask per window (the four pretraining modes in turn, seeded by trial index),
@@ -127,8 +127,8 @@ class Task:
         return loss
 
 
-def atom_code(extractor, x, coords, time_idx, valid, impute):
-    """AtomExtractor.forward (model/Qlet/head/extractor.py) with gradients: the same computation, but that forward and
+def tune_code(extractor, x, coords, time_idx, valid, impute):
+    """TuneExtractor.forward (model/Choir/head/extractor.py) with gradients: the same computation, but that forward and
     SourceBank.dense_amp are both @torch.no_grad, so the body is repeated here (check: panels/shared/gradient_probe._selfcheck)."""
     bb = extractor.backbone
     B, C, N, _ = x.shape
@@ -139,7 +139,7 @@ def atom_code(extractor, x, coords, time_idx, valid, impute):
         vmask = torch.ones_like(valid)
     z, _ = bb.stage_features(x, coords, time_idx=time_idx, bool_masked_pos=masked, valid_channels=vmask)
     zg = z.permute(0, 2, 1, 3).reshape(B * N, C, -1)
-    amp = SourceBank.dense_amp.__wrapped__(bb.atoms, zg, valid_channels=vmask[:, None].expand(B, N, C).reshape(B * N, C))
+    amp = SourceBank.dense_amp.__wrapped__(bb.tunes, zg, valid_channels=vmask[:, None].expand(B, N, C).reshape(B * N, C))
     amp = amp.reshape(B, N, C, -1, 2).float() * vmask.float()[:, None, :, None, None]
     return amp[:, :, extractor.channel_idx]
 
@@ -226,13 +226,13 @@ def gradients(ctx, group):
     return cache[group]
 
 
-def _selfcheck(bb='qlet_smoke', head='allatom', cell='BNCI2014001_impute64_loso_seed1'):
-    """atom_code equals AtomExtractor.forward (bit-identical values), and its loss has a gradient on every group."""
+def _selfcheck(bb='choir_smoke', head='alltune', cell='BNCI2014001_impute64_loso_seed1'):
+    """tune_code equals TuneExtractor.forward (bit-identical values), and its loss has a gradient on every group."""
     task = Task(bb, head, cell, torch.device('cuda'), 1)
     b = task.batch(torch.arange(8))
     with torch.no_grad():
         ref = task.model.extractor(b['x'], b['coords'], b['t'], b['valid'], impute_missing=task.impute)
-        assert torch.equal(ref, atom_code(task.model.extractor, b['x'], b['coords'], b['t'], b['valid'], task.impute))
+        assert torch.equal(ref, tune_code(task.model.extractor, b['x'], b['coords'], b['t'], b['valid'], task.impute))
     params = list(task.model.backbone.named_parameters())
     for _, p in params:
         p.requires_grad_(True)

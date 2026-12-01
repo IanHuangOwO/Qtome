@@ -50,9 +50,9 @@ def _run_info(config, model, train_dataset, val_dataset, device):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Qlet pretraining, one run, two phases: unmasked tokenizer phase '
+    parser = argparse.ArgumentParser(description='Choir pretraining, one run, two phases: unmasked tokenizer phase '
                                                    '(training_params.pretrain.tokenizer_epochs), then masked phase.')
-    parser.add_argument('--config', type=str, default='configs/Qlet/pretrain.template.json')
+    parser.add_argument('--config', type=str, default='configs/Choir/pretrain.template.json')
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
                         help='override a config value, dotted path, JSON value (repeatable), '
                              'e.g. --set training_params.pretrain.seed=2')
@@ -110,7 +110,7 @@ def main():
     train_loader = _make_loader(train_dataset, shuffle=True)
     val_loader   = _make_loader(val_dataset,   shuffle=False)
 
-    model_type = train_params.get('model_type', 'Qlet')
+    model_type = train_params.get('model_type', 'Choir')
     entry      = MODEL_REGISTRY[model_type]
     trainer    = entry.trainer_cls()
 
@@ -120,13 +120,13 @@ def main():
     build_config = checkpoint_build_config(config, mode='pretrain')   # saved in every checkpoint
 
     tokenizer_epochs = train_params['tokenizer_epochs']
-    freeze_atoms    = train_params.get('freeze_atoms', True)
+    freeze_tunes    = train_params.get('freeze_tunes', True)
     total_epochs     = train_params['epochs']
     model.enter_tokenizer_phase()
     model.to(device)
     logger.info(f"  [Tokenizer phase] epochs 1-{tokenizer_epochs}: every block, temporal only, unmasked. "
                 f"Masked phase from epoch {tokenizer_epochs + 1}, "
-                f"freeze_atoms={freeze_atoms}")
+                f"freeze_tunes={freeze_tunes}")
 
     logger.info("Warming up with dummy pass...")
     dummy_batch = next(iter(train_loader))
@@ -136,7 +136,7 @@ def main():
         model(x, coords, time_idx, bool_masked_pos=None, valid_channels=valid_channels)
 
     # Built once, while every param is trainable: bypassed blocks and (later) frozen
-    # Qlets just get grad=None, which AdamW skips.
+    # Tunes just get grad=None, which AdamW skips.
     scaler    = torch.cuda.amp.GradScaler()
     optimizer = optim.AdamW(optimizer_param_groups(model, train_params['weight_decay']), lr=train_params['learning_rate'])
     cosine_t_max     = max(1, train_params['epochs'] - train_params['warmup_epochs'])
@@ -171,10 +171,10 @@ def main():
         t_epoch, lr_epoch = time.time(), optimizer.param_groups[0]['lr']
         masked = epoch > tokenizer_epochs
         if epoch == tokenizer_epochs + 1:
-            model.enter_masked_phase(freeze_atoms=freeze_atoms)
+            model.enter_masked_phase(freeze_tunes=freeze_tunes)
             best_val_loss = float('inf')
             logger.info(f"  [Masked phase] epoch {epoch}: all blocks, spatial attention + coord embedding on, "
-                        f"AtomBank {'frozen' if freeze_atoms else 'TRAINING (mp loss stays on)'}")
+                        f"TuneBank {'frozen' if freeze_tunes else 'TRAINING (mp loss stays on)'}")
         # Curriculum counts from the first masked epoch; masks are redrawn every masked epoch.
         # Tokenizer-phase epochs ignore the dataset's masks.
         mask_strategy.set_epoch(max(1, epoch - tokenizer_epochs))
@@ -219,7 +219,7 @@ def main():
         # time, so best_val_loss below can freeze on an early, easy-ratio epoch and never
         # update again even while the model keeps genuinely improving within each step.
         # That leaves ONLY that early checkpoint on disk if training is later interrupted —
-        # real instance: qlet_pretrain_v4 froze "best" at epoch 4/50, losing every epoch's
+        # real instance: choir_pretrain_v4 froze "best" at epoch 4/50, losing every epoch's
         # progress after that when the run was stopped at epoch 32. last.pth is the
         # insurance: whatever epoch you actually stopped at is always recoverable.
         torch.save({'model_state_dict': model.state_dict(), 'build_config': build_config}, os.path.join(checkpoint_dir, 'last.pth'))
@@ -240,7 +240,7 @@ def main():
         if snapshots:
             np.savez(os.path.join(artifact_dir, 'epoch_snapshots.npz'), epochs=np.arange(1, epoch + 1),
                      **{k: np.stack(v) for k, v in snapshots.items()})
-        if checkpoint_every and epoch % checkpoint_every == 0:      # intermediate models: recon / atom figures at any epoch afterwards
+        if checkpoint_every and epoch % checkpoint_every == 0:      # intermediate models: recon / tune figures at any epoch afterwards
             torch.save({'model_state_dict': model.state_dict(), 'build_config': build_config},
                        os.path.join(checkpoint_dir, f'epoch_{epoch:04d}.pth'))
         run_info.update(epochs_done=epoch, last_epoch_at=datetime.now().isoformat(timespec='seconds'))

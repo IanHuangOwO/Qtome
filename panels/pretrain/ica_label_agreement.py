@@ -1,4 +1,4 @@
-"""ica_label_agreement: how stable is the ICLabel class of an ICA component? The same measure as the slot-label agreement of the qlets (panel slot_labels), so the two can be set side by side. Needs no backbone ->
+"""ica_label_agreement: how stable is the ICLabel class of an ICA component? The same measure as the slot-label agreement of the tunes (panel slot_labels), so the two can be set side by side. Needs no backbone ->
 output/ica_def/label_agreement_<dataset>.npz and label_agreement_all.md (numbers only; the group panel ica_label_agreement draws docs/figures/analysis/ica_def/ica_label_agreement.png).
 Per recording (windows sampled by panels/shared/ica_def.py, fits cached): A (seed 0, all windows), B (seed 1, same windows), C and D (seed 0, two random halves). Components of two fits are matched one to one by the absolute cosine of their scalp patterns
 (Hungarian); a matched pair agrees when ICLabel's top class (argmax of its 7 probabilities) is the same, and its probability overlap is sum_k min(p_a, p_b). Levels: seed (A-B, only the random start differs), recording (C-D, different windows of
@@ -58,7 +58,7 @@ def _load(ctx):
 def draw(ctx):
     data = {ds: v for ds, v in _load(ctx).items() if len(v[0])}
     L = [f'ICLabel class of an ICA component: agreement of matched components (top class; probability overlap = sum of min of the two probability vectors). Chance: class = product of class frequencies; overlap = components rolled by half. '
-         f'Threshold-free (argmax of the 7 ICLabel probabilities). Mean over recordings (dataset level: over recording pairs). Qlet slots for comparison (slot_labels, seed 1 labels): across windows 0.53 / 0.36, within recording 0.62 / 0.43, '
+         f'Threshold-free (argmax of the 7 ICLabel probabilities). Mean over recordings (dataset level: over recording pairs). Choir slots for comparison (slot_labels, seed 1 labels): across windows 0.53 / 0.36, within recording 0.62 / 0.43, '
          f'within dataset 0.83 / 0.58, across seeds 0.73 / 0.59.', '', '| dataset | level | pairs | class agreement | chance | probability overlap | chance |', '|---|---|---|---|---|---|---|']
     for ds, v in data.items():
         for lv, a in zip(LEVELS, v):

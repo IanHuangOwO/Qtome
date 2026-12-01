@@ -4,15 +4,15 @@ import torch
 
 from IO.preprocessing import slice_patches
 from model.factory import build_from_checkpoint
-from model.Qlet.head.extractor import AtomExtractor
-from model.Qlet.patches import overlap_add_patches
-from panels.shared.atom_dictionary import slot_peaks
+from model.Choir.head.extractor import TuneExtractor
+from model.Choir.patches import overlap_add_patches
+from panels.shared.tune_dictionary import slot_peaks
 from panels.shared.task_filter.cells import CHANNELS, FS, layout, names, slot_map
 
 
 class Gains(torch.Tensor):
     """Gains [B, N, C, S] of the source bank with the patches' own waves `.waves` [B, N, S, L] attached: its waves change per patch, so edited gains
-    (channel selection, the task filter, ASR / atom removal) can only be decoded with the waves they were encoded with. Torch ops keep the waves;
+    (channel selection, the task filter, ASR / tune removal) can only be decoded with the waves they were encoded with. Torch ops keep the waves;
     Backbone.patches fails loudly when they are missing or the batch no longer matches."""
     waves = None
 
@@ -26,13 +26,13 @@ class Gains(torch.Tensor):
 
 
 class Backbone:
-    """The frozen backbone of output/Qlet/<backbone>: the model, each slot's prior wave D (the source bank's mean wave: for peak frequencies), and decoding of
+    """The frozen backbone of output/Choir/<backbone>: the model, each slot's prior wave D (the source bank's mean wave: for peak frequencies), and decoding of
     gains [B, N, C, S] (a Gains tensor, from imputed_encoder) to waveforms [B, C, T] with the patches' own waves."""
 
     def __init__(self, bb):
         ck = torch.load(f'{bb}/pretrain/checkpoint/last.pth', map_location='cpu', weights_only=False)
         self.model = build_from_checkpoint(ck).eval()
-        D = self.model.atoms.templates().detach().cpu()
+        D = self.model.tunes.templates().detach().cpu()
         self.freqs = slot_peaks(f'{bb}/pretrain/analysis', self.model)      # [S] peak of each slot's real content (slot_labels), not of its prior
         self.D = torch.nn.functional.normalize(D, dim=-1).numpy()
 
@@ -53,9 +53,9 @@ def imputed_encoder(bb, ds, model, coords64):
     idx = torch.tensor(sorted(slot[n] for n in lab if n in CHANNELS))      # the montage's own channels only: another channel sits in a
     valid = torch.zeros_like(valid); valid[idx] = True                      # free slot at its own position, which the filter does not know
     assert idx.tolist() == [slot[n] for n in names(ds)[1] if n in CHANNELS] and torch.allclose(coords[idx], coords64[idx], atol=1e-5)
-    ext, ext64 = AtomExtractor(model, idx.tolist()).eval(), AtomExtractor(model, list(range(64))).eval()
+    ext, ext64 = TuneExtractor(model, idx.tolist()).eval(), TuneExtractor(model, list(range(64))).eval()
 
-    def encode(w, impute, want_z=False, mask=None):                         # want_z: also the encoder output z [B, N, C or 64, D] the qlets read; mask [B, 64, N] bool: tokens fed as the mask token
+    def encode(w, impute, want_z=False, mask=None):                         # want_z: also the encoder output z [B, N, C or 64, D] the tunes read; mask [B, 64, N] bool: tokens fed as the mask token
         w = torch.from_numpy(w).float(); mu, s_ = w.mean((1, 2), keepdim=True), w.std((1, 2), keepdim=True)
         x = torch.zeros(len(w), len(valid), w.shape[-1]); x[:, idx] = (w - mu) / s_; out = []
         with torch.no_grad():

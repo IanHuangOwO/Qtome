@@ -1,5 +1,5 @@
 """Matching the slots of two backbones (seeds) on their real waves per recording (the numbers of the pretrain panel slot_waves), for the group panels
-atom_seed_match and slot_labels. Per recording, slot i of A and slot j of B are compared by their mean spectra (spectral similarity: cosine of the
+tune_seed_match and slot_labels. Per recording, slot i of A and slot j of B are compared by their mean spectra (spectral similarity: cosine of the
 amplitude spectra, phase-free, the matching measure) and by their dominant waves (shape similarity: |cosine|, sign-free, depends on the phase inside
 the patch); both are averaged over the recordings both backbones were read on, then matched one-to-one (Hungarian) on the spectral similarity.
 Chance level: the same match after the slots of B are permuted independently in every recording (the per-recording similarities are kept, a

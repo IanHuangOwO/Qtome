@@ -1,4 +1,4 @@
-"""slot_waves: each slot's real wave per recording -> pretrain/analysis/slot_waves_<dataset>.npz (numbers only; the group panels atom_seed_match and
+"""slot_waves: each slot's real wave per recording -> pretrain/analysis/slot_waves_<dataset>.npz (numbers only; the group panels tune_seed_match and
 slot_labels match the slots of different seeds on them). A slot's wave is the prior plus the wave network's output for the patch, so it changes per
 patch; per recording it is summarised by the strength-weighted (slot strength h) leading eigenvector of the unit waves of all its patches (`shape`,
 sign-free: a gain can flip a wave) and their mean power spectrum (`spec`, phase-free). Windows: those of slot_labels --label-dataset (the same
@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from panels.core.numbers import save_npz
 from panels.pretrain.slot_labels import finetune_batches
-from panels.shared.atom_dictionary import FS
+from panels.shared.tune_dictionary import FS
 
 PRESETS = set()
 
@@ -25,12 +25,12 @@ def add_args(flags):
 @torch.no_grad()
 def read_waves(model, make_batches, rec_of, device):
     """-> shape [R, K, L], spec [R, K, L//2+1], strength [R, K] (mean h per patch) over the recordings R of rec_of."""
-    K, L = model.n_atoms, model.atoms.B.shape[-1]; R = int(rec_of.max()) + 1
+    K, L = model.n_tunes, model.tunes.B.shape[-1]; R = int(rec_of.max()) + 1
     M = torch.zeros(R, K, L, L, dtype=torch.float64); S = torch.zeros(R, K, L // 2 + 1, dtype=torch.float64)
     W = torch.zeros(R, K, dtype=torch.float64); cnt = torch.zeros(R, dtype=torch.float64); i0 = 0
     for _, x, coords, t, valid in make_batches():
         b, N = x.shape[0], x.shape[2]
-        out = model.encode_atoms(x.to(device), coords.to(device), t.to(device), valid.to(device))
+        out = model.encode_tunes(x.to(device), coords.to(device), t.to(device), valid.to(device))
         w = F.normalize(out.waves.float(), dim=-1).double().cpu()                      # [b*N, K, L], row g = window g // N
         h = out.h.double().cpu()
         rec = torch.as_tensor(rec_of[i0:i0 + b]).repeat_interleave(N); i0 += b

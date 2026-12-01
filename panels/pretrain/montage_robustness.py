@@ -6,7 +6,7 @@ rest removed as training's ChannelSubsampler removes them (zero signal, not vali
   cka      linear CKA between the full-cap and the reduced-cap tokens (1 = the same up to a rotation and a global scale).
   rel_err  ||reduced - full||_F / ||full - mean(full)||_F: the change against the spread of the tokens (0 = unchanged; CKA forgives a
            rotation, this does not).
-The embedding sees one token at a time, so it must stay unchanged (the wiring check). The qlet waves are built from the channel-pooled z,
+The embedding sees one token at a time, so it must stay unchanged (the wiring check). The tune waves are built from the channel-pooled z,
 so the gains move by design. Random weights are measured too, but their blocks barely change their input (LayerScale starts near 0):
 they only ground the embedding and the gains (cached per architecture in output/reference/montage_robustness_random/)."""
 import numpy as np

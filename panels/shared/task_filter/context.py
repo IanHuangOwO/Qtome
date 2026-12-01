@@ -12,7 +12,7 @@ from panels.shared.task_filter.fit import SOURCES, build
 def filter_context(ctx, source, rebuild=False, coords_only=False):
     """(out dir, test context) of one filter source ('multi' or a dataset) for an analyze.py pretrain run: the saved
     filter <analysis>/filter/<source>/filter.pt, built first if missing (or rebuilt). The backbone is
-    output/Qlet/<backbone>, three levels above the checkpoint (<backbone>/pretrain/checkpoint/last.pth).
+    output/Choir/<backbone>, three levels above the checkpoint (<backbone>/pretrain/checkpoint/last.pth).
     coords_only (the denoise panels, which read only the 64 coordinates): a missing filter is not built; filt = the coordinates, no filters
     (a backbone without finetune cells takes its layout from QTOME_LAYOUT_FROM, cells.py)."""
     bb = os.path.dirname(os.path.dirname(os.path.dirname(ctx.checkpoint)))

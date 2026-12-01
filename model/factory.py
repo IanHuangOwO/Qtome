@@ -1,12 +1,13 @@
 import torch
-from model.Qlet.plugin import PLUGIN as QLET_PLUGIN
+from model.Choir.plugin import PLUGIN as CHOIR_PLUGIN
 from IO.channels import resolve_canonical_channels
+from IO.config import legacy, legacy_ckpt
 
 # Adding a model = implement model/<Name>/plugin.py (Trainer/Checker/Plotter + build_model,
 # bundled into a BasePlugin) and register the PLUGIN instance here. No other shared file
 # needs editing.
 MODEL_REGISTRY = {
-    'Qlet': QLET_PLUGIN,
+    'Choir': CHOIR_PLUGIN,
 }
 
 
@@ -14,7 +15,7 @@ def checkpoint_build_config(config, mode='pretrain'):
     """Everything that decides the backbone's architecture, saved inside every pretrain checkpoint:
     a trained backbone is always rebuilt from its own checkpoint, never from a config file that
     may have been edited since it was trained."""
-    model_type = config['training_params'][mode].get('model_type', 'Qlet')
+    model_type = config['training_params'][mode].get('model_type', 'Choir')
     if model_type not in MODEL_REGISTRY:
         raise ValueError(f"Unknown model type: {model_type}")
     canonical_channels = config.get('preprocess_params', {}).get('canonical_channels')
@@ -32,16 +33,15 @@ def build_pretrain_from_config(config, mode='pretrain'):
 
 def build_from_checkpoint(ckpt):
     """The backbone exactly as trained: built from ckpt['build_config'], weights loaded (the load
-    restores its phase flags, Qlet _restore_phase)."""
+    restores its phase flags, Choir _restore_phase)."""
     if 'build_config' not in ckpt:
         raise ValueError("checkpoint has no build_config: trained before the 2026-09-26 encoder redesign, "
                          "the current code cannot rebuild it")
+    ckpt = legacy_ckpt(ckpt)                                           # names from before the 2026-10-27 / 2026-12-01 renames
     bc = dict(ckpt['build_config'])
-    if bc['model_type'] == 'Qtome':                                    # checkpoints trained before the 2026-10-27 rename
-        bc['model_type'] = 'Qlet'
     sd = ckpt['model_state_dict']
-    if bc['model_type'] == 'Qlet' and ('atoms.coef0' not in sd or not any(k.endswith('ffn.router.bias') for k in sd) or any('.norm_time.' in k for k in sd)):
-        raise ValueError("this Qlet backbone has the qlet dictionary (AtomBank), pre-norms or the softmax-GELU MoE FFN, all removed 2026-11-04/05: only the SourceBank / no-pre-norm / DeepSeek-V3 FFN design can be rebuilt "
+    if bc['model_type'] == 'Choir' and ('tunes.coef0' not in sd or not any(k.endswith('ffn.router.bias') for k in sd) or any('.norm_time.' in k for k in sd)):
+        raise ValueError("this Choir backbone has the tune dictionary (TuneBank), pre-norms or the softmax-GELU MoE FFN, all removed 2026-11-04/05: only the SourceBank / no-pre-norm / DeepSeek-V3 FFN design can be rebuilt "
                          "(results of the older backbones stay in their output dirs)")
     model = MODEL_REGISTRY[bc['model_type']].build(bc['model_params'], bc['num_channels'])
     model.load_state_dict(sd)
@@ -74,14 +74,14 @@ def load_backbone(config, checkpoint_path=None, mode='finetune'):
 
 
 def legacy_path(path):
-    """A path stored in a checkpoint before the 2026-10-27 rename (output/Qtome/qtome_...) -> its current place."""
-    return path.replace('output/Qtome/qtome_', 'output/Qlet/qlet_') if isinstance(path, str) else path
+    """A path stored in a checkpoint before the renames (output/Qtome/qtome_..., output/Qlet/qlet_...) -> its current place."""
+    return legacy(path)
 
 
 def load_finetune_checkpoint(config, path, device):
     """Rebuild a finetune model from a head checkpoint: backbone from ckpt['backbone_checkpoint'],
     head from ckpt['head_config'] (no shape inference)."""
-    from model.Qlet.Qlet import FinetuneModel
+    from model.Choir.Choir import FinetuneModel
     ckpt = torch.load(path, map_location='cpu', weights_only=False)
     backbone = load_backbone(config, legacy_path(ckpt['backbone_checkpoint']))
     return FinetuneModel.from_checkpoint(backbone, ckpt).to(device).eval()

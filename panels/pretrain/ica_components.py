@@ -142,7 +142,7 @@ def draw_plain(ctx):
     fig.tight_layout(rect=(0, 0.06, 1, 0.96)); out = _out(ds, 'png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
 
 
-METHODS = ('ICLabel', 'ASR 5', 'refill surprise', 'blink map')   # backbone64 / atom removals until 2026-11-20   # "after" bars of the methods mode (the first is the plain mode's 'after')
+METHODS = ('ICLabel', 'ASR 5', 'refill surprise', 'blink map')   # backbone64 / tune removals until 2026-11-20   # "after" bars of the methods mode (the first is the plain mode's 'after')
 
 
 def compute_methods(ctx):

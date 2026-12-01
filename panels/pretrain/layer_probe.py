@@ -1,4 +1,4 @@
-"""layer_probe: the ridge_probe at every depth (embedding, each encoder block, qlet gains and their log power) -> pretrain/analysis/layer_probe.json (numbers only;
+"""layer_probe: the ridge_probe at every depth (embedding, each encoder block, tune gains and their log power) -> pretrain/analysis/layer_probe.json (numbers only;
 the group panel representation draws). Same Compass loso cells, PCA (training trials, D -> --lp-pca), ridge and alpha choice as ridge_probe
 (panels/shared/ridge.loso_scores); only the tokens change, read with panels/shared/layers.py on the GPU and stored in float16 like the
 feature cache, so block8 (= z) reproduces ridge_probe's number (checked and printed when ridge_probe.json exists). Also run on the same
@@ -27,7 +27,7 @@ def add_args(flags):
 
 @torch.no_grad()
 def layer_tokens(model, cfg, ds, subs, batch_size=64):
-    """Every trial of the subjects -> per layer [T, N', Cv, F] float16, labels, subject per trial (as model/Qlet/finetune/feature_cache.py
+    """Every trial of the subjects -> per layer [T, N', Cv, F] float16, labels, subject per trial (as model/Choir/finetune/feature_cache.py
     builds the cache: one subject at a time, real channels only, no imputation)."""
     model = model.cuda().eval(); pp = cfg['preprocess_params']; L = pp.get('patch_length', 100); S = pp.get('patch_stride', L)
     assert not cfg['dataset_params']['finetune'][ds].get('impute_missing_channels') and not cfg['dataset_params']['finetune'][ds].get('coords_transform')
@@ -62,7 +62,7 @@ def compute(ctx):
             return means
         res[ds]['trained'] = run(ctx.model)
         parts = dict(arch=arch(ctx.checkpoint), cell=[ds, proto], preprocess=ctx.config['preprocess_params'], pca=ctx.args.lp_pca, layers=names,
-                     data=data_fingerprint([f'datas/finetune/{ds}']), code=code_hash(*MODEL_CODE, 'panels/pretrain/layer_probe.py', 'configs/finetune_protocols.json', 'configs/Qlet/protocol_heads.json', 'model/Qlet/finetune/protocol.py'))
+                     data=data_fingerprint([f'datas/finetune/{ds}']), code=code_hash(*MODEL_CODE, 'panels/pretrain/layer_probe.py', 'configs/finetune_protocols.json', 'configs/Choir/protocol_heads.json', 'model/Choir/finetune/protocol.py'))
         res[ds]['random'] = cached('layer_probe_random', parts, lambda: run(random_like(ctx.checkpoint)))
         for variant in ('trained', 'random'):
             print(f'  {ds} {variant}: ' + ' '.join(f'{n} {m * 100:.1f}' for n, m in zip(names, res[ds][variant])), flush=True)

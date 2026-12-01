@@ -1,4 +1,4 @@
-"""slot_gallery (group): every qlet of each backbone of the group as an EEG component, all together: scalp topography, power spectrum (ICLabel's feature) and ICLabel class probabilities, the atoms of each backbone
+"""slot_gallery (group): every tune of each backbone of the group as an EEG component, all together: scalp topography, power spectrum (ICLabel's feature) and ICLabel class probabilities, the tunes of each backbone
 ordered by peak frequency, the backbones (seeds) side by side in one figure -> slot_label.png (group folder root) (slots are not matched across seeds, so nothing is averaged; the seed-agreement summary is the group panel
 slot_labels). Needs the pretrain panel slot_labels on each backbone (numbers only: it draws no figure of its own unless --label-seed-figure)."""
 import os
@@ -14,7 +14,7 @@ PRESETS = {'standard'}
 
 
 def add_args(flags):
-    flags.add('--label-dataset', nargs='+', default=['TUAR', 'TUEV', 'CHB_MIT', 'PhysionetMI'], help='slot_gallery: the finetune datasets the atoms were read on (numbers slot_labels_<dataset>.npz), one figure each; \'pool\' = the held-out pretrain pool')
+    flags.add('--label-dataset', nargs='+', default=['TUAR', 'TUEV', 'CHB_MIT', 'PhysionetMI'], help='slot_gallery: the finetune datasets the tunes were read on (numbers slot_labels_<dataset>.npz), one figure each; \'pool\' = the held-out pretrain pool')
 
 
 def compute(ctx):

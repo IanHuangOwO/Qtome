@@ -1,10 +1,11 @@
-"""The representation at every depth of a Qlet backbone, read with forward hooks (model/ is not touched): the embedding output, each
-encoder block's output (the last one is z, asserted), the signed qlet gains a (SourceBank.dense_amp, what the finetune head reads) and
+"""The representation at every depth of a Choir backbone, read with forward hooks (model/ is not touched): the embedding output, each
+encoder block's output (the last one is z, asserted), the signed tune gains a (SourceBank.dense_amp, what the finetune head reads) and
 their log power log(a^2 + 1e-4) (power is a square of a: a linear readout of the signed gains cannot see it; the floor is ~ the 10th percentile of a^2),
-and both side by side (gains_both: the head's pairing of atom_power and signed_a, at token level; the consumers z-score it per feature
+and both side by side (gains_both: the head's pairing of tune_power and signed_a, at token level; the consumers z-score it per feature
 with `zscore`, since the two halves have different scales).
 Used by the representation and layer_probe panels."""
 import torch
+from IO.config import legacy_ckpt
 
 
 def layer_names(model):
@@ -24,9 +25,9 @@ def layer_outputs(model, x, coords, valid):
             h.remove()
     assert len(outs) == len(model.encoder.blocks) + 1 and torch.equal(outs[-1], z), 'the last block output is not z'
     B, C, N, _ = z.shape
-    zg = z.permute(0, 2, 1, 3).reshape(B * N, C, -1)                                          # G = b * N + n, as AtomExtractor
+    zg = z.permute(0, 2, 1, 3).reshape(B * N, C, -1)                                          # G = b * N + n, as TuneExtractor
     vg = valid[:, None].expand(B, N, C).reshape(B * N, C)
-    amp = model.atoms.dense_amp(zg, valid_channels=vg).reshape(B, N, C, -1).permute(0, 2, 1, 3) * valid[:, :, None, None].to(z.dtype)
+    amp = model.tunes.dense_amp(zg, valid_channels=vg).reshape(B, N, C, -1).permute(0, 2, 1, 3) * valid[:, :, None, None].to(z.dtype)
     a = amp.float(); lp = torch.log(a.square() + 1e-4)
     return [o.float() for o in outs] + [a, lp, torch.cat([a, lp], -1)]
 
@@ -40,9 +41,9 @@ def random_like(checkpoint, seed=0):
     """The checkpoint's backbone with freshly initialised weights (the grounding: what the architecture alone gives), in the trained
     one's phase (masked: every block, spatial attention on)."""
     from model.factory import MODEL_REGISTRY
-    bc = dict(torch.load(checkpoint, map_location='cpu', weights_only=False)['build_config'])
-    bc['model_type'] = 'Qlet' if bc['model_type'] == 'Qtome' else bc['model_type']
+    bc = dict(legacy_ckpt(torch.load(checkpoint, map_location='cpu', weights_only=False))['build_config'])
+    bc['model_type'] = 'Choir' if bc['model_type'] == 'Qtome' else bc['model_type']
     torch.manual_seed(seed)
     model = MODEL_REGISTRY[bc['model_type']].build(bc['model_params'], bc['num_channels'])
-    model.enter_masked_phase(freeze_atoms=False)
+    model.enter_masked_phase(freeze_tunes=False)
     return model.eval()

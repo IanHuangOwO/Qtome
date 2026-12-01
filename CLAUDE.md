@@ -6,7 +6,7 @@ Guidance for Claude Code in this repository. Canonical terms: `CONTEXT.md`. Desi
 How to write a note (templates in `docs/_templates/`, rebuild the index with `python -m tools.misc.doc_index`): `docs/agents/writing-notes.md`.
 No new decision note (ADR) since 2026-10-07: an experiment's verdict goes in its card, the current state in this file.
 
-**Name:** the model is **Qlet** since 2026-10-27 (it was Qtome, MeSAE before 2026-10-06); its unit is the **qlet** (it was Q-atom; `atom` in code identifiers). Code, folders (`model/Qlet/`, `configs/Qlet/`, `output/Qlet/`), `model_params.Qlet` and run names (`qlet_*`) were renamed the same day. Checkpoints and saved configs from before still carry `model_type` `Qtome` / `model_params.Qtome`: `IO/config.py` and `model/factory.py` read both. The phoneme-like framing is dropped (qlets act as a filterbank). The conda env, the repo folder and the GitHub repo keep the name `qtome`.
+**Name:** the model is **Choir** since 2026-12-01 (Qlet 2026-10-27 to 2026-11-30, Qtome before, MeSAE before 2026-10-06). Picture: every channel is a singer; at each patch the model writes a **chorus** of K = 32 **tunes** (waves shared by all channels), and each channel sings every tune at its own signed loudness (its gain); denoising leaves the off-key part of the tunes out. The unit is the **tune** (it was qlet, Q-atom, stamp), also in code identifiers since 2026-12-01 (`atom` before: `n_tunes`, `tune_power`, `TuneBank`, `model.tunes`, head folder `alltune`). Renamed the same day: code, folders (`model/Choir/`, `configs/Choir/`, `output/Choir/`), `model_params.Choir`, run names (`choir_*`, were `qlet_*`; the Expansion archive keeps the old names, `qlet_*` / `allatom` / `atom` files, user: notes call those runs `choir_*`), figure folders and the vault notes (old names inside old prose were rewritten too; 'Q-atom' / `qatom` history and plain prose 'atom' were kept). Checkpoints, head checkpoints and configs from before load through `IO/config.py` `legacy` / `legacy_ckpt` (Qtome / Qlet / qlet / atom names, state-dict keys `atoms.*`, stored paths); verified bit-identical on two backbones, a loso head and the token detector. The conda env, the repo folder, the GitHub repo and the `QTOME_*` environment variables keep the name `qtome`.
 
 ## Environment
 
@@ -32,7 +32,7 @@ python train_pretrain.py --config configs/runs/<backbone>/pretrain.json
 python train_finetune.py --config configs/runs/<backbone>/finetune/<head>/<cell>.json
 
 # From-scratch baseline (model/EEGNet/, settings configs/EEGNet/settings.json, Compass-checked) on one cell, same
-# splits and group_eval.json as a Qlet cell -> output/EEGNet/finetune/compass/<dataset>_<mode>_seed<k>/
+# splits and group_eval.json as a Choir cell -> output/EEGNet/finetune/compass/<dataset>_<mode>_seed<k>/
 python train_baseline.py --model EEGNet --dataset BNCI2014004 --protocol mi_fewshot
 
 # Any config value can be overridden (dotted path, JSON value, repeatable; artifacts/config.json records it)
@@ -40,38 +40,38 @@ python train_finetune.py --config <cfg> --set training_params.finetune.learning_
 
 # Experiments: a sweep file (base config + cases x grid, optional "backbones") -> queue plan; run_queue runs it
 # resumably (state in output/queue/<plan>/: .done/.failed/.log per job; plan lines 'job <name> :: <cmd>' / 'wait')
-python -m tools.misc.sweep configs/Qlet/sweeps/<sweep>.json > output/queue/<plan>.plan
+python -m tools.misc.sweep configs/Choir/sweeps/<sweep>.json > output/queue/<plan>.plan
 python -m tools.misc.run_queue output/queue/<plan>.plan --max-parallel 2 --threads 8
 
 # Analysis: one file per analysis under panels/<stage>/ (compute the numbers, then draw the figures from them; failures don't stop the
 # other panels; presets are tagged in each panel's PRESETS). Pretrain = one backbone -> numbers in
-# output/Qlet/<backbone>/pretrain/analysis/, figures in docs/figures/runs/<recipe>_analysis/s<k>/pretrain/ for a seed run <recipe>_s<k> (else docs/figures/runs/<backbone>/pretrain/; `panels/core/context.py` backbone_figures, since 2026-11-18) (standard: backbone_eval,
+# output/Choir/<backbone>/pretrain/analysis/, figures in docs/figures/runs/<recipe>_analysis/s<k>/pretrain/ for a seed run <recipe>_s<k> (else docs/figures/runs/<backbone>/pretrain/; `panels/core/context.py` backbone_figures, since 2026-11-18) (standard: backbone_eval,
 # attention_range, slot_labels, snapshot,
-# training_dashboard, (denoiser_ica is on request: ICA / ICLabel-defined noise on TUAR, TUEV and PhysionetMI windows, needs the three loso impute64 cells (the atom removals read each qlet's class on the recording's own windows; the slot_labels panel is the stability check of those classes)); quick: attention_range; (the atom_templates and atom_duplicates panels, both on the slot priors coef0, were removed 2026-11-14: the prior keeps its random start and is not the slot's wave; slots are compared on their real waves by slot_waves + the group atom_seed_match); on request: the representation panels (layer_probe, raw_probe, fm_probe, artifact_probe, montage_robustness, representation,
+# training_dashboard, (denoiser_ica is on request: ICA / ICLabel-defined noise on TUAR, TUEV and PhysionetMI windows, needs the three loso impute64 cells (the atom removals read each tune's class on the recording's own windows; the slot_labels panel is the stability check of those classes)); quick: attention_range; (the tune_templates and tune_duplicates panels, both on the slot priors coef0, were removed 2026-11-14: the prior keeps its random start and is not the slot's wave; slots are compared on their real waves by slot_waves + the group tune_seed_match); on request: the representation panels (layer_probe, raw_probe, fm_probe, artifact_probe, montage_robustness, representation,
 # temporal_ablation), mask_response, band_error, slot_waves, the denoiser_* panels, task_filter_*; (removed 2026-11-17 as outside the analysis story:
-# atom_distribution, atom_usage, atom_vs_raw, ridge_probe (= layer_probe's block8), coord_robustness, long_context, profile, denoiser_ica_bands,
-# denoiser_ica_inject_task, and the group panels long_context, denoiser_ica_bands, denoiser_ica_inject_task, denoiser_scorecard, report); finetune: atom_maps,
+# tune_distribution, tune_usage, tune_vs_raw, ridge_probe (= layer_probe's block8), coord_robustness, long_context, profile, denoiser_ica_bands,
+# denoiser_ica_inject_task, and the group panels long_context, denoiser_ica_bands, denoiser_ica_inject_task, denoiser_scorecard, report); finetune: tune_maps,
 # probe_maps, class_snapshots, seed_equivalence, training_dashboard). Judge each change by its own mechanism metric, not finetuning
 # (ADR 0020). `--redraw` draws again from the saved numbers; `--panel <name> --help` shows a panel's own options. Writing a panel:
 # docs/agents/adding-a-panel.md.
 python analyze.py list                                                  # every panel, its presets and one-line description
 python analyze.py check                                                 # every panel imports, flags consistent (no data; run after editing a panel)
 python analyze.py pretrain --run <backbone> [--preset quick] [--panel <name> ...] [--redraw]
-# Group = several backbones compared in one folder -> numbers in output/Qlet/<common name of the backbones>_analysis/ (--out overrides), figures in docs/figures/runs/<that folder's name>/. A group name is <recipe>_s<seed> (s1, small_s2) or a bare s1;
-# the recipe is the name without the seed, so one run can hold a recipe's seeds (qlet_tiny_v4flat_onephase_analysis) or several recipes (mean +- SE over each recipe's seeds).
-# The stage was called `finetune` until 2026-10-27 (that name still works). Standard panels: summary, atom_seed_match (all seed pairs; skipped with one group), and from the numbers the pretrain panels saved under each backbone: mask_response (masked MSE per test mask beside its model-free reference, subplot a, and the table mask_response.md; the group backbone_eval panel was removed 2026-11-14 as a duplicate of subplot a), slot_labels
+# Group = several backbones compared in one folder -> numbers in output/Choir/<common name of the backbones>_analysis/ (--out overrides), figures in docs/figures/runs/<that folder's name>/. A group name is <recipe>_s<seed> (s1, small_s2) or a bare s1;
+# the recipe is the name without the seed, so one run can hold a recipe's seeds (choir_tiny_v4flat_onephase_analysis) or several recipes (mean +- SE over each recipe's seeds).
+# The stage was called `finetune` until 2026-10-27 (that name still works). Standard panels: summary, tune_seed_match (all seed pairs; skipped with one group), and from the numbers the pretrain panels saved under each backbone: mask_response (masked MSE per test mask beside its model-free reference, subplot a, and the table mask_response.md; the group backbone_eval panel was removed 2026-11-14 as a duplicate of subplot a), slot_labels
 # (ICLabel classes per seed and their agreement across seeds), denoiser_ica (noise = the ICA components ICLabel calls artifacts; noise left, brain kept, RRMSE / CC against the brain-only signal; raw and ICLabel are the grounding rows)
 # on request: gradient_correlation, subspace_affinity, pretrain_alignment. The denoiser_ica group panel needs the pretrain panel denoiser_ica run on every backbone first (2026-11-07 restart: the earlier TUAR band / annotation panels, the synthetic-noise panel, noise_classify and asr_cutoff were deleted).
 # Figures that describe one backbone are in its seed subfolder of the recipe's group folder (docs/figures/runs/<recipe>_analysis/s<k>/); figures that compare backbones or seeds live in docs/figures/runs/<name>_analysis/ (subfolders denoise/, reconstruction/); the findings figures a report cites that belong to no run (ica_def) are in docs/figures/analysis/; the paper's figures are in docs/paper/figures/. The denoiser_ica and ica_components pretrain panels save numbers only (group panels draw).
 python analyze.py group --group base=<backbone> --group X=<backbone> --ref base [--head frozen_learned] [--panel <name> ...]
 # Cross-task gradient panels (on request, per backbone; EEG-FM-Bench Figs. 3, 4, 8): backbone gradients of each finetune cell's trained head, shared probe cached as gradient_probe_<group>.npz
 python analyze.py group --group base=<backbone> --head <head> --panel gradient_correlation --panel subspace_affinity --panel pretrain_alignment [--cells <cell> ...]
-python -m panels.group.summary 'output/Qlet/<backbone>/finetune/<head>/*' [--ref <backbone>:<head>] [--rank N]   # standalone table
+python -m panels.group.summary 'output/Choir/<backbone>/finetune/<head>/*' [--ref <backbone>:<head>] [--rank N]   # standalone table
 
 # Task filter: a reconstruction keeping only what classification heads use (panels/shared/task_filter/fit.py). Panels of
 # analyze.py pretrain, run on request (not in a preset). --filter-source 'multi' (multi-task filter: MI + P300 + SSVEP
 # heads) or one dataset (single-task filter); needs loso cells <ds>_impute64_loso_seed1 (impute_missing_channels=true).
-# Numbers: output/Qlet/<backbone>/pretrain/analysis/filter/<source>/ (filter.pt, eval_*) and .../compare/; figures
+# Numbers: output/Choir/<backbone>/pretrain/analysis/filter/<source>/ (filter.pt, eval_*) and .../compare/; figures
 # (filter_analysis_*, filter_<ds>_*, compare_*.png): <backbone figures>/filter/<source>/ and .../compare/
 python analyze.py pretrain --run <backbone> --panel task_filter_build               # fit and save the filter (again)
 python analyze.py pretrain --run <backbone> --panel task_filter_filter [--share 0.1]   # the filter alone: importance maps, power kept of white input
@@ -100,35 +100,35 @@ chained behind it; a finished queue went unreported for 40 min.
 ## Configs
 
 Configs are grouped by owner: shared ones at the top of `configs/`, model-specific ones in `configs/<Model>/`.
-`configs/Qlet/pretrain.template.json` / `configs/Qlet/finetune.template.json` are starting points, never
+`configs/Choir/pretrain.template.json` / `configs/Choir/finetune.template.json` are starting points, never
 run directly: copy to `configs/runs/<backbone>/pretrain.json` and `configs/runs/<backbone>/finetune/<head>/<cell>.json`
 (a run config is one complete JSON file: copy a template, edit it).
 `configs/runs/` is gitignored; every run's effective config is saved in its `artifacts/config.json`.
-The corpus list is the same for every size (generated by `tools/misc/build_pretrain_corpus.py`: 45 datasets, 7,063 subjects, 208.9 h (TUEG added 2026-11-20 as a unit of the rest / clinical group, 1000 subjects x 50 s, 13.9 h; the backbones up to qlet_abl_band_s1-3 were trained without it; Inria_Train / Inria_Test dropped 2026-11-11: a 100 Hz Nyquist component, 85% of the corpus energy at the 99 Hz bin from 1.5% of the windows); group share = mean of the target and the
+The corpus list is the same for every size (generated by `tools/misc/build_pretrain_corpus.py`: 45 datasets, 7,063 subjects, 208.9 h (TUEG added 2026-11-20 as a unit of the rest / clinical group, 1000 subjects x 50 s, 13.9 h; the backbones up to choir_abl_band_s1-3 were trained without it; Inria_Train / Inria_Test dropped 2026-11-11: a 100 Hz Nyquist component, 85% of the corpus energy at the 99 Hz bin from 1.5% of the windows); group share = mean of the target and the
 sqrt(subjects) share, cohort hours ~ unique subjects^0.75, equal time per subject inside a dataset through
 `dataset_params.pretrain.<ds>.max_windows_per_subject`, a dataset over 1,000 subjects keeps a seeded pick of 1,000); the size is one
 setting, `preprocess_params.window_fraction`: tiny 0.05 / small 0.2 / medium 0.5 / large 1.0 (the template's value)
 of every subject's windows, nested at one `window_fraction_seed`. Set it in the run config or with `--set`.
 Shared: `configs/compile.json` (compile params + dataset list), `configs/montages.json` (canonical and
-sub-montages), `configs/finetune_protocols.json` (evaluation splits per protocol, every model). Qlet:
-`configs/Qlet/` (templates, `protocol_heads.json` = its head and optimiser per protocol, `sweeps/`). EEGNet:
+sub-montages), `configs/finetune_protocols.json` (evaluation splits per protocol, every model). Choir:
+`configs/Choir/` (templates, `protocol_heads.json` = its head and optimiser per protocol, `sweeps/`). EEGNet:
 `configs/EEGNet/settings.json`. See `configs/README.md`.
 
 Key fields (templates show defaults):
-- `model_params.Qlet.pretrain`: `patch_len`, `embed_dim`, `enc_depth`, (the encoder is `enc_depth` blocks at full patch
+- `model_params.Choir.pretrain`: `patch_len`, `embed_dim`, `enc_depth`, (the encoder is `enc_depth` blocks at full patch
   resolution; pooling of the patch axis, its upsampling and the gated skips -- `blocks_per_stage` -- were removed
   2026-10-13: the user adopted the flat encoder on one seed, masked MSE -4.3%, docs/notes/cards/2026-10-12-no-pooling.md; the
-  pooled backbones, up to `qlet_tiny_v4tr2`, can no longer be rebuilt, their results stay in their output dirs),
+  pooled backbones, up to `choir_tiny_v4tr2`, can no longer be rebuilt, their results stay in their output dirs),
   (the skip drop-path `skip_drop` was removed 2026-10-12: without it masked MSE fell 12% and no downstream cell lost
   over 3 seeds, docs/notes/cards/2026-10-11-skip-drop.md; a `skip_drop` key in an old build_config is ignored),
   (time position: FoPE on every block's temporal attention since 2026-10-07 -- it replaced the learned
   absolute time table and the `temporal_bias` lag bias; `temporal_position` `fope` (default) / `fope_alibi` / `alibi` adds or swaps in a
   learned per-head ALiBi distance penalty, tested 2026-11-16 on one seed and not adopted: early blocks local, long inputs better, time holes
   and probes level, ALiBi alone +5 to +15% on short holes (docs/notes/cards/2026-11-16-alibi-time-position.md); checkpoints from before, v2 / v3, can no longer be rebuilt,
-  their results stay in their output dirs; `time_idx` is still passed but unused by Qlet; block order is sequential,
+  their results stay in their output dirs; `time_idx` is still passed but unused by Choir; block order is sequential,
   temporal -> spatial -> FFN: parallel attention was screened and rejected 2026-10-07),
-  `spatial_heads`, `moe_ffn`, `atom_bank` (`n_atoms`, `hidden_width`), `loss` (the nested reconstruction loss, the only one since 2026-10-17:
-  per patch, the error of the strongest 3 / 6 / 12 / 32 qlets weighted 1/8, 1/8, 1/4, 1/2 -- `nested_sizes` /
+  `spatial_heads`, `moe_ffn`, `tune_bank` (`n_tunes`, `hidden_width`), `loss` (the nested reconstruction loss, the only one since 2026-10-17:
+  per patch, the error of the strongest 3 / 6 / 12 / 32 tunes weighted 1/8, 1/8, 1/4, 1/2 -- `nested_sizes` /
   `nested_weights`; it replaced the MP loss, removed with `mp_weight`, docs/notes/decisions/0018-nested-reconstruction-loss.md; spectral whitening of the error
   was tested and removed 2026-10-18; `band_weight` (templates since 2026-11-13, off when the key is missing): before squaring, each patch's
   error is filtered in the bank's DCT basis (index m = m Hz, patch 100 at 200 Hz only, asserted) so the squared error at m counts
@@ -137,7 +137,7 @@ Key fields (templates show defaults):
   standard masks (2-patch time hole +3.4%), docs/notes/cards/2026-11-13-beta-reconstruction.md), `spatial_embedding` (true: Fourier electrode-coordinate
   embedding + per-block directional relative spatial bias; false: neither -- the spatial ablation).
   (no norm in front of the temporal / spatial / FFN sub-layers since 2026-11-04, the only design: 32 LayerNorms instead of 56; masked MSE within -0.5..+1.3% of the same backbone with them and loso level over 5 cells, 67.6 vs 67.7, one seed; the post-sub-layer norms and the block-end norm stay; the `pre_norm` switch was removed, a config with `pre_norm: true` raises and a checkpoint with pre-norms no longer loads).
-- The bank (the only one since 2026-11-04, `model/Qlet/source_bank.py`, `atom_bank.n_atoms` = K slots, `hidden_width`): K waves shared by all channels of a patch, each channel only scaling every wave (one signed gain `a` per channel and slot, no phase pair: amp is `[G, C, K]`; the `[..., 2]` layout with b = 0 was removed 2026-11-10, bit-identical forward, strengths and head features; feature caches and finetune heads from before cannot be reloaded), waves = per-slot prior + a network of the channel-pooled z in `patch_len` cosine basis functions; the amplitude network reads the channel's normalised z and the pooled z, no raw patch-rms factor (variant C of docs/notes/cards/2026-11-02-source-design-variants.md; the k24 rms factor, `amp_raw`, `rms_in`, the qlet dictionary `AtomBank` and the earlier source setups were removed; their backbones, `qlet_*` and `qlet_tiny_src_*`, can no longer be rebuilt, results stay in their output dirs; a config with `source.use_rms|amp_raw|rms_in` set to a non-default value raises). Masked MSE 5 to 12% below the qlet dictionary on dense masks and hidden channels, probe level with it; the slots are band filters with a front-back scalp gradient, not ICA-like sources (docs/notes/reports/2026-10-31-source-decomposition-report.md). Downstream judging: loso with the filter head (`atom_power` + `signed_window`), not the dense ridge probe.
+- The bank (the only one since 2026-11-04, `model/Choir/source_bank.py`, `tune_bank.n_tunes` = K slots, `hidden_width`): K waves shared by all channels of a patch, each channel only scaling every wave (one signed gain `a` per channel and slot, no phase pair: amp is `[G, C, K]`; the `[..., 2]` layout with b = 0 was removed 2026-11-10, bit-identical forward, strengths and head features; feature caches and finetune heads from before cannot be reloaded), waves = per-slot prior + a network of the channel-pooled z in `patch_len` cosine basis functions; the amplitude network reads the channel's normalised z and the pooled z, no raw patch-rms factor (variant C of docs/notes/cards/2026-11-02-source-design-variants.md; the k24 rms factor, `amp_raw`, `rms_in`, the tune dictionary `TuneBank` and the earlier source setups were removed; their backbones, `choir_*` and `choir_tiny_src_*`, can no longer be rebuilt, results stay in their output dirs; a config with `source.use_rms|amp_raw|rms_in` set to a non-default value raises). Masked MSE 5 to 12% below the tune dictionary on dense masks and hidden channels, probe level with it; the slots are band filters with a front-back scalp gradient, not ICA-like sources (docs/notes/reports/2026-10-31-source-decomposition-report.md). Downstream judging: loso with the filter head (`tune_power` + `signed_window`), not the dense ridge probe.
 - `preprocess_params`: `canonical_channels` (a `montages.json` name or a list; every EEG channel
   of the dataset is kept, non-10-10 ones in free slots, > 64 channels reduced to the 64 sites, coordinates = MNE's
   template position for the channel name -- docs/notes/decisions/0023-real-channel-coordinates.md; the 10-10-only `grid` layout and the datasets' own
@@ -149,7 +149,7 @@ Key fields (templates show defaults):
   masks runs of 2 patches per channel (a lone patch leaks through the overlap; 2 hide 0.25 s fully; 3 before 2026-10-13); `time_block` one hole of 3-4 patches
   (`max_ratio` 0.2, `run_patches` [3, 4], `max_blocks` 1; templates since 2026-11-17, the user's choice as the more logical mask: one seed,
   short-hole MSE -1.4..0%, long time block +3.2%, other masks 0..-1.8%, probes level, docs/notes/cards/2026-11-16-short-time-blocks.md;
-  before: `max_blocks` 2, 1-2 holes of >= 3 patches splitting a ratio up to 0.4, backbones up to `qlet_abl_band_original_s1-3`, archived 2026-11-18; the current backbones are `qlet_abl_band_s1-3`); `subsample` removes channels down to a
+  before: `max_blocks` 2, 1-2 holes of >= 3 patches splitting a ratio up to 0.4, backbones up to `choir_abl_band_original_s1-3`, archived 2026-11-18; the current backbones are `choir_abl_band_s1-3`); `subsample` removes channels down to a
   `montages.json` sub-montage for part of the dense-cap windows (`prob` 0.1 in the templates since 2026-10-06, the
   user's choice without a test; earlier backbones used 0.2). Draw probabilities of the four masking methods (adopted
   2026-10-13 on 3 flat seeds, docs/notes/cards/2026-10-12-token-runs-plus-time-block.md: token-run MSE -18%, channel masks -2%,
@@ -161,23 +161,23 @@ Key fields (templates show defaults):
   `montage` (MontageMask, not in the template, never evaluated, card closed 2026-10-18): channels outside a sparse
   montage hidden as targets, replacing the padding subsampling (docs/notes/cards/2026-10-15-sparse-montage-mask.md).
 - `training_params.pretrain`: `model_name`, `output_path`, `epochs`, `tokenizer_epochs` (0 = one phase, adopted 2026-10-21 on 3 small seeds: masked MSE
-  level, finetune level, 30-45 Hz coding worse, docs/notes/cards/2026-10-19-one-phase.md; the mask ramp is 20 epochs, subsampling from epoch 21), `freeze_atoms`,
+  level, finetune level, 30-45 Hz coding worse, docs/notes/cards/2026-10-19-one-phase.md; the mask ramp is 20 epochs, subsampling from epoch 21), `freeze_tunes`,
   `warmup_epochs`, `batch_size`, LR fields, `train_val_split`, `seed`.
-- `model_params.Qlet.finetune` (the head, validated at build): `features` = a list of `{"type": <entry>,
-  <per-entry keys>}`; entries are classes in `model/Qlet/head/entries.py`'s `ENTRY_TYPES` (`atom_power`, `signed_window`, `signed_a`,
-  `latent_signed`, and the raw-input baseline `raw_band` / `raw_signal`; `atom_band` / `evoked` / `phase_advance` /
+- `model_params.Choir.finetune` (the head, validated at build): `features` = a list of `{"type": <entry>,
+  <per-entry keys>}`; entries are classes in `model/Choir/head/entries.py`'s `ENTRY_TYPES` (`tune_power`, `signed_window`, `signed_a`,
+  `latent_signed`, and the raw-input baseline `raw_band` / `raw_signal`; `tune_band` / `evoked` / `phase_advance` /
   `latent_power` removed 2026-10-07) -- a new
   head feature is one class + one registry line. Every entry has its own spatial filter. Per-entry keys
-  (`spatial_k`, `time_pool`, `time_rank`, `window`, `atom_rank`, `latent_proj`) may also be set
+  (`spatial_k`, `time_pool`, `time_rank`, `window`, `tune_rank`, `latent_proj`) may also be set
   at the top level as defaults; plus `dropout`. Defaults: `_HEAD_DEFAULTS`.
-- `training_params.finetune`: `pretrained_checkpoint`, `protocol` (a `configs/finetune_protocols.json` split + its `configs/Qlet/protocol_heads.json` head:
+- `training_params.finetune`: `pretrained_checkpoint`, `protocol` (a `configs/finetune_protocols.json` split + its `configs/Choir/protocol_heads.json` head:
   mi_loso / mi_fewshot / p300_loso / p300_fewshot, tuned on DEV sets BNCI2015001 / BNCI2014009 only; each sets
   the combined head; applied over the merged config, so a head in the run config is overridden -- `--set` still wins), `split` = `{"type": ...}` from `train_finetune.py`'s `SPLITS`:
   `loso`, `subject_kfold` (`n_folds`), `eval_subjects`, `kfold`, `blocked_kfold`, `fewshot` (`train_fraction`,
   EEG-FM-Compass calibration); all take `sessions` and `seed`, per-subject types also `purge` (P300 overlap);
   unknown keys are rejected. Plus LR fields, `epochs`, `class_weight` (`balanced`), `batch_size`, `seed`.
-  `fit`: `sgd` (default) or `closed_form` (`model/Qlet/head/closed_form.py`, no SGD). Few-shot always uses the closed-form
-  structured head: the all-atom head's own factors (spatial filter x qlet weights x time course) set in closed
+  `fit`: `sgd` (default) or `closed_form` (`model/Choir/head/closed_form.py`, no SGD). Few-shot always uses the closed-form
+  structured head: the all-atom head's own factors (spatial filter x tune weights x time course) set in closed
   form, one head for every paradigm, signed half at full time resolution (the protocols set it;
   docs/notes/reports/2026-10-06-structured-fewshot-head-report.md); since 2026-10-15 both halves use the Fisher score and full time
   rank (`power_score` / `signed_score` `fisher`, `time_rank` / `signed_time_rank` `full`; DEV +4.6, Nakanishi2015
@@ -191,7 +191,7 @@ No model-based denoiser is adopted (2026-11-24, user: blink map, refill + ICLabe
 the saved numbers; none meets the standard on the full evaluation). Model methods (`panels/shared/methods.py`): `refill surprise`
 (tokens the backbone predicts badly are masked and refilled, 3 surprise passes; safe but removes little and no eye), and since 2026-12-01 the
 token detector of card docs/notes/cards/2026-11-30-token-gate.md (`panels/shared/token_gate.py`, `<backbone>/pretrain/analysis/token_gate.pt`, trained on
-ICA / ICLabel-labelled and injected noise with protected clinical windows): `refill + detector recon` (the qlet reconstruction of the refill output
+ICA / ICLabel-labelled and injected noise with protected clinical windows): `refill + detector recon` (the tune reconstruction of the refill output
 minus the predicted per-channel noise gains x waves, lambda 0.75; best mean on the injection panel, 0.72 kept / 0.28 left, but removes 0.10 of
 TUEV spike / sharp-wave power vs ICLabel's 0.04) and `refill + detector remove` (raw minus the noise gains x waves and a share of the residual;
 under ICLabel on every clinical group). The refill + one gate methods were removed 2026-12-01 (user). The denoise panels run raw, ICLabel, ASR 5,
@@ -206,7 +206,7 @@ cards 2026-11-20-eye-injection, 2026-11-22-muscle-injection.
 | Owner | Code | Configs |
 |---|---|---|
 | shared (every model) | `cache_dataset.py`, `datas/`, `IO/` (incl. `IO/splits.py`: protocol splits, `make_runs`), `train_pretrain.py` (dispatches through `model/factory.py`'s plugin registry), `model/base_*.py`, `model/factory.py`, `IO/config.py`, `tools/misc/` | `compile.json`, `montages.json`, `finetune_protocols.json` |
-| Qlet | `model/Qlet/` (incl. `finetune/`: head sources, protocol, fit, atom cache), `train_finetune.py` + `cache_feature.py` (entry points), `analyze.py` + `panels/` (every analysis and figure, incl. the task filter) | `configs/Qlet/` |
+| Choir | `model/Choir/` (incl. `finetune/`: head sources, protocol, fit, atom cache), `train_finetune.py` + `cache_feature.py` (entry points), `analyze.py` + `panels/` (every analysis and figure, incl. the task filter) | `configs/Choir/` |
 | from-scratch baselines | `model/EEGNet/`, `train_baseline.py` | `configs/EEGNet/` |
 
 A new pretrained backbone follows `docs/agents/adding-a-model.md` (plugin); a new from-scratch baseline is
@@ -214,16 +214,16 @@ A new pretrained backbone follows `docs/agents/adding-a-model.md` (plugin); a ne
 
 ## Architecture
 
-**Qlet**: an EEG tokenizer. A TSA encoder feeds the SourceBank (K = 32 qlets active at every patch: waves shared
+**Choir**: an EEG tokenizer. A TSA encoder feeds the SourceBank (K = 32 tunes active at every patch: waves shared
 by all channels, each channel scaling every wave with its own amplitude), trained by
-masked reconstruction (nested loss: qlets ranked per patch by strength, docs/notes/decisions/0018-nested-reconstruction-loss.md). Routed (top-k) qlets were removed (docs/notes/decisions/0022-routed-stamps-removed.md; code on the `routed-stamps`
-branch). The default downstream head reads only the qlets: qlet power (`atom_power`, induced band power: MI) and the
-signed qlet gains (phase-locked / P300): in loso `signed_window` since 2026-11-17 (built like `atom_power`: spatial filter 8, one
-softmax time window per qlet with rank 8, no square / log, so both branches read as qlet x time maps; it replaced `signed_a`'s qlet mix
+masked reconstruction (nested loss: tunes ranked per patch by strength, docs/notes/decisions/0018-nested-reconstruction-loss.md). Routed (top-k) tunes were removed (docs/notes/decisions/0022-routed-stamps-removed.md; code on the `routed-stamps`
+branch). The default downstream head reads only the tunes: tune power (`tune_power`, induced band power: MI) and the
+signed tune gains (phase-locked / P300): in loso `signed_window` since 2026-11-17 (built like `tune_power`: spatial filter 8, one
+softmax time window per tune with rank 8, no square / log, so both branches read as tune x time maps; it replaced `signed_a`'s tune mix
 to 4 + 8 shared signed time filters at -0.9 points loso on 3 seeds, the user's choice, docs/notes/cards/2026-11-17-signed-window-head.md;
 few-shot keeps `signed_a`, the closed-form head is built on it). The stronger head swaps the signed half for the signed encoder
 output z (`latent_signed`, PCA): level on loso, better on MI few-shot (BNCI2014004 +3.5)
-(docs/notes/reports/2026-10-02-head-ablation-report.md, docs/notes/reports/2026-09-29-combined-head-report.md). Plugged in via `model/Qlet/plugin.py` (`model/factory.py`
+(docs/notes/reports/2026-10-02-head-ablation-report.md, docs/notes/reports/2026-09-29-combined-head-report.md). Plugged in via `model/Choir/plugin.py` (`model/factory.py`
 `MODEL_REGISTRY`, docs/notes/decisions/0004-model-plugin-base-classes.md).
 
 ```
@@ -240,13 +240,13 @@ datas/<split>/<Name>/loader.py  compile time only; MOABB datasets have none (met
                        (spatial attention + coordinate embedding on, mask curriculum starts)
 ```
 
-- Backbone, one file each in `model/Qlet/`: `embeddings.py` (`SpatialTemporalEmbeddings`, `RelativeSpatialBias`, FoPE), `ffn.py` (MoE FFN),
+- Backbone, one file each in `model/Choir/`: `embeddings.py` (`SpatialTemporalEmbeddings`, `RelativeSpatialBias`, FoPE), `ffn.py` (MoE FFN),
   `encoder.py` (`TSABlock`: temporal attention -> spatial attention -> MoE FFN, LayerScale; `TSAEncoder`: 8 blocks at full patch
   resolution, no pooling; padded channels and padded tail patches are masked out of attention), `source_bank.py` (`SourceBank`),
-  `patches.py` (overlap-add, fold). Finetune side in `model/Qlet/head/`: `extractor.py` (`AtomExtractor`: qlet codes and optionally z
+  `patches.py` (overlap-add, fold). Finetune side in `model/Choir/head/`: `extractor.py` (`TuneExtractor`: tune codes and optionally z
   from the frozen backbone), `entries.py` (the `ENTRY_TYPES` registry), `config.py` (defaults, validation, widths), `pooling.py`,
   `feature_head.py` (`FeatureHead`).
-- `Qlet.py`: `QletPretrain` (phases, per-sample masked loss: a sample counts as masked only if every patch
+- `Choir.py`: `ChoirPretrain` (phases, per-sample masked loss: a sample counts as masked only if every patch
   covering it is masked), `FinetuneModel`.
 - `model/EEGNet/EEGNet.py`: the EEGNet baseline (Compass's architecture), trained from scratch by `train_baseline.py`;
   not a plugin (no backbone). Finetune caches store volts: raw-input baselines multiply by 1e6.
@@ -256,8 +256,8 @@ datas/<split>/<Name>/loader.py  compile time only; MOABB datasets have none (met
   cohort (`metadata.json` `data_metadata.cohort`) and independent of dataset order; a subject's near-flat
   channels (std < 0.10 x median, dead electrodes / the recording reference) are treated as padding.
 
-**Sparsity budget:** each active qlet gives one free scalar per channel (two before the a-only refactor of 2026-11-10), so keep
-`n_atoms < patch_len` with margin. Template: 32 qlets since 2026-11-11, nested sizes 3 / 6 / 12 / 32 (24 qlets 2026-10-09 to 2026-11-10). Tiny one-seed sweep of 16 / 24 / 32 / 48 / 64
+**Sparsity budget:** each active tune gives one free scalar per channel (two before the a-only refactor of 2026-11-10), so keep
+`n_tunes < patch_len` with margin. Template: 32 tunes since 2026-11-11, nested sizes 3 / 6 / 12 / 32 (24 tunes 2026-10-09 to 2026-11-10). Tiny one-seed sweep of 16 / 24 / 32 / 48 / 64
 (sweep run with nested sizes scaled to K): beta residual of the strongest 24 slots 0.46 -> 0.37 -> 0.34 -> 0.30 (C <= 22), masked MSE 0.352 -> 0.337 -> 0.345 -> 0.334 for 24 / 32 / 48 / 64; +7% parameters and no step-time change from 24 to 32; the remaining beta gap is in the waves,
 not the slot count. Past the ceiling the active slots fit any patch regardless of the templates and it stops being sparse coding
 (measured in the old two-scalar layout at DOF 56 > 50: recon MSE ~0 on every dataset, kurtosis 6.7 -> 1.2).
@@ -266,21 +266,21 @@ docs/notes/decisions/0011-matching-pursuit-residual-loss.md.
 ## Outputs
 
 Each model has its own output folder: a run writes to `output/<model_type>/<training_params.<mode>.output_path>`
-(default `<model_name>/pretrain` for pretrain; `model_type` defaults to Qlet; `IO/config.py` QLET_OUTPUT). EEGNet:
+(default `<model_name>/pretrain` for pretrain; `model_type` defaults to Choir; `IO/config.py` CHOIR_OUTPUT). EEGNet:
 `output/EEGNet/finetune/compass/<dataset>_<mode>_seed<k>/`.
-Per Qlet backbone: `output/Qlet/<backbone>/pretrain/` (`checkpoint/last.pth` -- prefer it over `best.pth`, which locks
+Per Choir backbone: `output/Choir/<backbone>/pretrain/` (`checkpoint/last.pth` -- prefer it over `best.pth`, which locks
 onto an easy epoch of the mask curriculum; `artifacts/config.json`, `artifacts/history.json` (per-epoch curves + `epochs`: lr, seconds, phase, mask curriculum),
 `artifacts/run_info.json` (code version, host, GPU, sizes, status), `artifacts/epoch_snapshots.npz` (atom templates per epoch),
 `checkpoint/epoch_<n>.pth` every `training_params.pretrain.checkpoint_every` epochs (default 10);
 `analysis/` numbers and tables; `feature_cache/` -- regenerable, keyed by checkpoint, build_config, code hash and data
-fingerprint) and `output/Qlet/<backbone>/finetune/<head>/<cell>/` (`artifacts/group_eval.json`: per-subject `tail` = mean
+fingerprint) and `output/Choir/<backbone>/finetune/<head>/<cell>/` (`artifacts/group_eval.json`: per-subject `tail` = mean
 of the last 10 epochs' balanced accuracy, `last`, kappa; `finetune/run_<fold>/` = `head.pth`, `history.json` (curves, lr, per-subject bal. acc. and kappa every epoch), `predictions.npz`
 (eval trial indices, labels, last-epoch logits)). Runs store
 logs, numbers and checkpoints only: **every figure lives in the vault, `docs/figures/runs/<recipe>_analysis/s<k>/` for a seed run (`docs/figures/runs/<backbone>/` otherwise)** (`pretrain/` = the
 pretrain panels, incl. `training_dashboard.png`, `snapshot/`; `filter/` = the task-filter panels; `finetune/<head>/<cell>/<fold>_training_dashboard.png`),
 drawn afterwards from the stored numbers by the analysis panels (`--panel training_dashboard`, `--panel snapshot`);
-training draws nothing. `output/Qlet/<name>_analysis/` (name = what the backbones' names share, e.g. `qlet_small_v4flat_onephase_analysis`) holds the numbers and tables of the multi-backbone analysis (regenerable); its figures are in `docs/figures/runs/<name>_analysis/`,
-`output/queue/` queue state; superseded experiments are archived on the Expansion drive, `/run/media/mamechin/Expansion/iansaididontcare/CNElab/cnelab_model_trainer/qtome/output/Qtome/archive/<date>_<topic>/` (the local `output/Qlet/archive/` was moved there 2026-11-23). Once a result is final, write it up
+training draws nothing. `output/Choir/<name>_analysis/` (name = what the backbones' names share, e.g. `choir_small_v4flat_onephase_analysis`) holds the numbers and tables of the multi-backbone analysis (regenerable); its figures are in `docs/figures/runs/<name>_analysis/`,
+`output/queue/` queue state; superseded experiments are archived on the Expansion drive, `/run/media/mamechin/Expansion/iansaididontcare/CNElab/cnelab_model_trainer/qtome/output/Qtome/archive/<date>_<topic>/` (the local `output/Choir/archive/` was moved there 2026-11-23). Once a result is final, write it up
 in `docs/notes/` as a report (template `docs/_templates/report.md`, index `docs/notes/guides/reports-index.md`; copy the tables and
 pipeline scripts it cites to `docs/files/<report>/`) and delete the generated `*_analysis/` and queue folders.
 

@@ -3,7 +3,7 @@ linear and least-squares AR interpolation (time holes), and run_model (one forwa
 import numpy as np
 import torch
 
-from model.Qlet.patches import overlap_add_patches
+from model.Choir.patches import overlap_add_patches
 
 
 def idw_predict(x, coords, visible_ch, k=4):

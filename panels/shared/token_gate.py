@@ -1,7 +1,7 @@
 """The token detector (card docs/notes/cards/2026-11-30-token-gate.md): a small network on the frozen backbone's features of one window that says, per token
-(channel, patch) and class (eye, muscle, line, electrode), the share of the token's energy that is noise; per qlet component (patch, qlet) the noise share
-beta; per token the noise share rho of what the qlets do not reconstruct. Trained by docs/files/2026-11-30-token-gate/train_detector.py into
-<backbone>/pretrain/analysis/token_gate.pt; the repairs (recon: the qlet reconstruction minus gamma x waves; remove: beta x components (or gamma x waves) and rho x
+(channel, patch) and class (eye, muscle, line, electrode), the share of the token's energy that is noise; per tune component (patch, tune) the noise share
+beta; per token the noise share rho of what the tunes do not reconstruct. Trained by docs/files/2026-11-30-token-gate/train_detector.py into
+<backbone>/pretrain/analysis/token_gate.pt; the repairs (recon: the tune reconstruction minus gamma x waves; remove: beta x components (or gamma x waves) and rho x
 residual subtracted) are the panels' `refill + detector *` methods (panels/shared/methods.py), lambda / t chosen by docs/files/2026-11-30-token-gate/choose_strength.py.
 
 Input of every function: the panels' model input (encode.inputs: x [B, 64, N, L] z-scored, coords [B, 64, 3], valid [B, 64] the real channels); missing
@@ -11,14 +11,14 @@ import os
 import torch
 import torch.nn as nn
 
-from panels.shared import qlet_gate as Q
+from panels.shared import tune_gate as Q
 
 CLASSES = ('eye', 'muscle', 'line', 'electrode')
 
 
 class Detector(nn.Module):
-    """gamma=False: component head beta [B, N, K] (a noise share per patch and qlet, the first version). gamma=True (2026-12-01, card option 1): a
-    signed noise gain per (channel, patch, qlet) [B, 64, N, K] in the input's z units; the noise the waves carry is gamma x waves."""
+    """gamma=False: component head beta [B, N, K] (a noise share per patch and tune, the first version). gamma=True (2026-12-01, card option 1): a
+    signed noise gain per (channel, patch, tune) [B, 64, N, K] in the input's z units; the noise the waves carry is gamma x waves."""
     def __init__(self, d_z, k, L, h=128, gamma=False):
         super().__init__()
         self.gamma = gamma
@@ -46,7 +46,7 @@ class Detector(nn.Module):
 
 
 def comp_features(f):
-    """qlet_gate.features of every component over the window's own channels -> [B, N, K, F]."""
+    """tune_gate.features of every component over the window's own channels -> [B, N, K, F]."""
     from panels.shared.task_filter.backbone import Gains
     g = f['amp_n'].as_subclass(Gains); g.waves = f['waves']
     if f['tgt'].eq(f['tgt'][0]).all():                                            # one montage in the batch
@@ -65,7 +65,7 @@ def features(model, xp, coords, valid, tgt=None, mask=None):
         masked = masked | torch.as_tensor(mask, device=dev)
     z, _ = model.stage_features(xp, coords, time_idx=torch.arange(N, device=dev)[None].expand(B, N), bool_masked_pos=masked,
                                 valid_channels=torch.ones_like(valid))
-    amp, waves = model.atoms.dense_amp(z.permute(0, 2, 1, 3).reshape(B * N, C, -1), valid_channels=torch.ones(B * N, C, dtype=torch.bool, device=dev), return_waves=True)
+    amp, waves = model.tunes.dense_amp(z.permute(0, 2, 1, 3).reshape(B * N, C, -1), valid_channels=torch.ones(B * N, C, dtype=torch.bool, device=dev), return_waves=True)
     amp = amp.reshape(B, N, C, -1).float(); waves = waves.reshape(B, N, *waves.shape[1:]).float()
     return dict(z=z, amp=amp.permute(0, 2, 1, 3), amp_n=amp, waves=waves, tgt=(valid if tgt is None else tgt.to(dev)))
 
@@ -94,7 +94,7 @@ def predict(net, f):
 @torch.no_grad()
 def removed_patches(xp, f, beta, rho, lam, lam_r=None):
     """What the remove repair takes away, as patches [B, 64, N, L] in the input's z units: min(lam beta, 1) x each component (beta [B, N, K]), or
-    lam gamma x each wave (gamma [B, 64, N, K], signed gains), + min(lam_r rho, 1) x the token's residual (input patch - the qlets' reconstruction;
+    lam gamma x each wave (gamma [B, 64, N, K], signed gains), + min(lam_r rho, 1) x the token's residual (input patch - the tunes' reconstruction;
     lam_r defaults to lam). Real channels only (zero elsewhere)."""
     a = f['amp']; w = f['waves'].to(a.device); xp = xp.to(a.device)
     if beta.dim() == 4:                                                                 # gamma
