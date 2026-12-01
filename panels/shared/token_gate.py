@@ -19,16 +19,23 @@ CLASSES = ('eye', 'muscle', 'line', 'electrode')
 class Detector(nn.Module):
     """gamma=False: component head beta [B, N, K] (a noise share per patch and tune, the first version). gamma=True (2026-12-01, card option 1): a
     signed noise gain per (channel, patch, tune) [B, 64, N, K] in the input's z units; the noise the waves carry is gamma x waves."""
-    def __init__(self, d_z, k, L, h=128, gamma=False):
+    def __init__(self, d_z, k, L, h=128, gamma=False, layers=1, tmap=False):
         super().__init__()
-        self.gamma = gamma
+        self.gamma, self.tmap = gamma, tmap
         self.inp = nn.Sequential(nn.Linear(d_z + k + 1, h), nn.GELU(), nn.Linear(h, h))
-        self.att = nn.TransformerEncoderLayer(h, 4, 2 * h, dropout=0.1, batch_first=True, norm_first=True)
+        att = [nn.TransformerEncoderLayer(h, 4, 2 * h, dropout=0.1, batch_first=True, norm_first=True) for _ in range(layers)]
+        self.att = att[0] if layers == 1 else nn.ModuleList(att)         # layers 1: the first gamma net's state-dict keys
         self.tok, self.res = nn.Linear(h, 4), nn.Linear(h, 1)
         if gamma:
             self.gam = nn.Sequential(nn.Linear(h + k, h), nn.GELU(), nn.Linear(h, k))
         else:
             self.comp = nn.Sequential(nn.Linear(64 + L // 2 + 2 + h, h), nn.GELU(), nn.Linear(h, 1))
+        if tmap:                                                         # tune-map branch (2026-12-01 screen B): each (patch, tune) reads its 64-channel gain map
+            p = 64
+            self.cmp_in = nn.Sequential(nn.Linear(64 + 1 + h, h), nn.GELU(), nn.Linear(h, h))
+            self.cmp_att = nn.TransformerEncoderLayer(h, 4, 2 * h, dropout=0.1, batch_first=True, norm_first=True)
+            self.pt, self.pc, self.pa = nn.Linear(h, p), nn.Linear(h, p), nn.Linear(1, p)
+            self.pout = nn.Linear(p, 1)
 
     def forward(self, f):
         """f (features): z [B, 64, N, D], amp [B, 64, N, K], tgt [B, 64] (the window's channels) -> logits: token [B, 64, N, 4], residual [B, 64, N], component
@@ -36,9 +43,21 @@ class Detector(nn.Module):
         z, a, tgt = f['z'], f['amp'], f['tgt']; B, C, N, _ = z.shape
         e = torch.log(a.pow(2).sum(-1, keepdim=True) + 1e-8)
         h = self.inp(torch.cat([z, a, e], -1))
-        h = self.att(h.reshape(B, C * N, -1), src_key_padding_mask=~tgt[:, :, None].expand(B, C, N).reshape(B, C * N)).reshape(B, C, N, -1)
+        h = h.reshape(B, C * N, -1); pad = ~tgt[:, :, None].expand(B, C, N).reshape(B, C * N)
+        for blk in (self.att if isinstance(self.att, nn.ModuleList) else [self.att]):
+            h = blk(h, src_key_padding_mask=pad)
+        h = h.reshape(B, C, N, -1)
         if self.gamma:
-            return self.tok(h), self.res(h).squeeze(-1), self.gam(torch.cat([h, a], -1))
+            g = self.gam(torch.cat([h, a], -1))
+            if self.tmap:
+                m = tgt[:, :, None, None].float(); am = a * m                                     # [B, C, N, K] gain maps on the window's channels
+                nrm = am.pow(2).sum(1).add(1e-8).sqrt()                                           # [B, N, K]
+                hp = (h * m).sum(1) / m.sum(1).clamp(min=1)                                       # [B, N, h]
+                c = self.cmp_in(torch.cat([(am / nrm[:, None]).permute(0, 2, 3, 1), nrm.log()[..., None], hp[:, :, None].expand(-1, -1, a.shape[-1], -1)], -1))
+                c = self.cmp_att(c.reshape(B * N, a.shape[-1], -1)).reshape(B, N, a.shape[-1], -1)  # [B, N, K, h], attention over the patch's tunes
+                pair = self.pt(h)[:, :, :, None] + self.pc(c)[:, None] + self.pa(a[..., None])  # [B, C, N, K, p]
+                g = g + self.pout(nn.functional.gelu(pair)).squeeze(-1)
+            return self.tok(h), self.res(h).squeeze(-1), g
         m = tgt[:, :, None, None].float(); hp = (h * m).sum(1) / m.sum(1).clamp(min=1)
         X = comp_features(f)
         cb = self.comp(torch.cat([X, hp[:, :, None].expand(-1, -1, X.shape[2], -1)], -1)).squeeze(-1)
@@ -73,15 +92,15 @@ def features(model, xp, coords, valid, tgt=None, mask=None):
 _NETS = {}
 
 
-def load(bb, device='cpu'):
-    """-> the trained Detector of backbone folder bb (eval), or None."""
-    path = f'{bb}/pretrain/analysis/token_gate.pt'
-    if (bb, device) not in _NETS:
+def load(bb, device='cpu', name='token_gate'):
+    """-> the trained Detector of backbone folder bb (eval), or None; name: another checkpoint in its analysis folder (a screen)."""
+    path = f'{bb}/pretrain/analysis/{name}.pt'
+    if (bb, device, name) not in _NETS:
         if not os.path.exists(path):
             return None
         v = torch.load(path, map_location='cpu', weights_only=False)
-        net = Detector(v['d_z'], v['K'], v.get('L', 100), gamma=v.get('gamma', False)); net.load_state_dict(v['state']); _NETS[(bb, device)] = net.to(device).eval()
-    return _NETS[(bb, device)]
+        net = Detector(v['d_z'], v['K'], v.get('L', 100), h=v.get('h', 128), gamma=v.get('gamma', False), layers=v.get('layers', 1), tmap=v.get('tmap', False)); net.load_state_dict(v['state']); _NETS[(bb, device, name)] = net.to(device).eval()
+    return _NETS[(bb, device, name)]
 
 
 @torch.no_grad()

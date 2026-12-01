@@ -104,8 +104,9 @@ def _refill_detector(repair):
         import torch
         from model.Choir.patches import overlap_add_patches
         from panels.shared import token_gate as TG
-        path = f'{env.bb}/pretrain/analysis/token_gate_select.json'; y = env.sig.get('refill surprise')
-        dev = 'cuda' if torch.cuda.is_available() else 'cpu'; net = TG.load(env.bb, dev)
+        det = os.environ.get('QTOME_DETECTOR', 'token_gate')                                            # another checkpoint (a screen), its <name>_select.json
+        path = f"{env.bb}/pretrain/analysis/{os.environ.get('QTOME_DETECTOR_SELECT', det + '_select')}.json"; y = env.sig.get('refill surprise')
+        dev = 'cuda' if torch.cuda.is_available() else 'cpu'; net = TG.load(env.bb, dev, det)
         if net is None or y is None or not os.path.exists(path):
             return None
         p = json.load(open(path))['best'][repair]
