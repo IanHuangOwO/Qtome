@@ -2,8 +2,9 @@
 (`names()`), the figures read colours (`COLORS`) and the legend text (`TEXT`), and panels/shared/denoise_methods.py runs the registered methods.
 
 Built in (order = the order of the figures): raw (nothing), ICLabel (ICA artifact components removed), ASR 5 (random-removed and the notch 50/60 row: dropped 2026-11-24, user).
-Registered: the model method refill surprise (blink map, refill + ICLabel and refill + ICLabel no eye removed 2026-11-24, user), refill + one gate and
-refill + one gate recon (2026-11-30, only on a backbone with qlet_gates.pt: panels/shared/qlet_gate.py); outside
+Registered: the model method refill surprise (blink map, refill + ICLabel and refill + ICLabel no eye removed 2026-11-24, user), refill + detector remove and
+refill + detector recon (2026-12-01, only on a backbone with token_gate.pt: panels/shared/token_gate.py; refill + one gate / one gate recon removed
+2026-12-01, user: the detector replaces them); outside
 deep-learning denoisers (DeepSeparator, 1D-ResCNN; panels/shared/dl_denoisers.py). backbone64 and the atom removals by ICLabel class were dropped 2026-11-20.
 
 Add a method: write a function and decorate it, nothing else (colour and text show in every figure's legend, every panel's numbers get a column on the next run):
@@ -91,37 +92,48 @@ def refill(x, env):
 method('refill surprise', color='#d6604d', text='tokens the backbone predicts badly from their context (masked-prediction error over its 99th percentile on held-out pretraining windows) masked and refilled by the backbone; raw elsewhere')(refill)
 
 
-_GATES = {}                                          # backbone folder -> its qlet gates (panels/shared/qlet_gate.py) or None
-
-
-def _refill_gate(base):
-    """refill + one gate (card 2026-11-27-window-slots, user 2026-11-30): the refill output cut into qlet components (patch x qlet: the qlet's gains times
-    its wave, imputed 64-slot encoding), each scaled by alpha = min(lambda x gate, 1) of one gate trained on injected eye, muscle, line and electrode
-    together, and removed. base 'raw': refill output - removed; 'recon': its qlet reconstruction - removed (what the qlets do not hold is dropped).
-    Needs refill surprise first and <backbone>/pretrain/analysis/qlet_gates.pt (docs/files/2026-11-27-window-slots/train_gates.py); without them the
-    method does not apply. (The max over four per-kind gates, refill + gate / refill + gate recon, was dropped 2026-11-30, user: one gate only.)"""
+def _refill_detector(repair):
+    """refill + detector remove / recon (card 2026-11-30-token-gate): the token detector (panels/shared/token_gate.py) on the refill output. remove:
+    min(lambda beta, 1) x each qlet component (or lambda gamma x each wave) and min(lambda_r rho, 1) x each token's residual subtracted (the selection
+    stores [lambda, lambda_r], or one lambda for both); recon (user 2026-12-01): the qlet reconstruction of the refill output with the detector's
+    noise gains taken out, sum_k (a - lambda gamma) x wave (the residual dropped; the rebuild repair, flagged tokens refilled, was removed the same
+    day, user). lambda from <backbone>/pretrain/analysis/token_gate_select.json
+    (docs/files/2026-11-30-token-gate/choose_strength.py, validation patients only). Without the detector, the selection or refill surprise: does not apply."""
     def run(x, env):
+        import json
         import torch
-        from panels.shared import qlet_gate as Q
-        if env.bb not in _GATES:
-            _GATES[env.bb] = Q.load(f'{env.bb}/pretrain/analysis/qlet_gates.pt')
-        gates, y = _GATES[env.bb], env.sig.get('refill surprise')
-        if gates is None or y is None:
+        from model.Qlet.patches import overlap_add_patches
+        from panels.shared import token_gate as TG
+        path = f'{env.bb}/pretrain/analysis/token_gate_select.json'; y = env.sig.get('refill surprise')
+        dev = 'cuda' if torch.cuda.is_available() else 'cpu'; net = TG.load(env.bb, dev)
+        if net is None or y is None or not os.path.exists(path):
             return None
+        p = json.load(open(path))['best'][repair]
+        if p is None:
+            return None
+        model = env.model
+        if dev == 'cuda':
+            if id(model) not in _GPU:
+                import copy
+                _GPU[id(model)] = copy.deepcopy(model).cuda().eval()
+            model = _GPU[id(model)]
         out, i, T = [], 0, x.shape[-1]
         for xc, sd, _ in env.enc:
             yc = y[i:i + len(xc)]; i += len(xc)
-            g = env.encode(yc / sd, True); al = Q.alpha(gates, Q.features(g, env.sel), base)[:, :, None, :]
-            if base == 'raw':
-                out.append(yc - np.asarray(env.dec((g * al)[:, :, env.sel]), dtype=np.float64)[..., :T] * sd)
-            else:
-                out.append(np.asarray(env.dec((g * (1 - al))[:, :, env.sel]), dtype=np.float64)[..., :T] * sd)
+            s_ = (yc / sd).std((1, 2), keepdims=True); mu = (yc / sd).mean((1, 2), keepdims=True)                    # encode.inputs z-scores each window
+            xp, coords, valid = env.encode.inputs(yc / sd); L = xp.shape[-1]
+            f = TG.features(model, xp, coords, valid); tok, rho, beta = TG.predict(net, f)
+            OA = lambda q: overlap_add_patches(q.cpu(), L // 2)[..., :T].numpy()[:, env.sel] * s_ * sd
+            if repair == 'remove':
+                lam, lam_r = p if isinstance(p, list) else (p, p)
+                out.append(yc - OA(TG.removed_patches(xp, f, beta, rho, lam, lam_r))); continue
+            out.append(OA(torch.einsum('bcnk,bnkl->bcnl', f['amp'] - p * beta, f['waves'])) + mu * sd)          # beta = gamma here
         return np.concatenate(out)
     return run
 
 
-method('refill + one gate', color='#35978f', text='refill surprise, then the qlet components one gate (trained on injected eye, muscle, line and electrode together) calls noise subtracted from it')(_refill_gate('raw'))
-method('refill + one gate recon', color='#80cdc1', text='refill surprise, then its qlet reconstruction minus the components the gate calls noise (the part the qlets do not hold is dropped)')(_refill_gate('recon'))
+method('refill + detector remove', color='#762a83', text='refill surprise, then the token detector (trained on ICA-labelled and injected noise, clinical events protected): its noise share of each qlet component and of each token\'s residual subtracted')(_refill_detector('remove'))
+method('refill + detector recon', color='#c2a5cf', text='refill surprise, then its qlet reconstruction with the noise gains the token detector predicts per channel and qlet taken out (the part the qlets do not hold is dropped)')(_refill_detector('recon'))
 
 
 # Removed 2026-11-24 (user: they meet no standard on the full evaluation): blink map (the recording's own blink map in qlet-gain space,

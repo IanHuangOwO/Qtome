@@ -188,10 +188,14 @@ Key fields (templates show defaults):
 ## Denoiser (current state)
 
 No model-based denoiser is adopted (2026-11-24, user: blink map, refill + ICLabel and refill + ICLabel no eye removed from the code and
-the saved numbers; none meets the standard on the full evaluation). The one model method left is `refill surprise` (`panels/shared/methods.py`):
-tokens the backbone predicts badly are masked and refilled (3 surprise passes); safe (signal, events, task effects kept) but removes
-little and no eye. The denoise panels run raw, ICLabel, ASR 5, `refill surprise` and the two deep-learning denoisers (DeepSeparator,
-1D-ResCNN). Injection (2026-11-22): measured eye, measured muscle (TUAR maps), textbook electrode pop, line without its common mode, EEGdenoiseNet
+the saved numbers; none meets the standard on the full evaluation). Model methods (`panels/shared/methods.py`): `refill surprise`
+(tokens the backbone predicts badly are masked and refilled, 3 surprise passes; safe but removes little and no eye), and since 2026-12-01 the
+token detector of card docs/notes/cards/2026-11-30-token-gate.md (`panels/shared/token_gate.py`, `<backbone>/pretrain/analysis/token_gate.pt`, trained on
+ICA / ICLabel-labelled and injected noise with protected clinical windows): `refill + detector recon` (the qlet reconstruction of the refill output
+minus the predicted per-channel noise gains x waves, lambda 0.75; best mean on the injection panel, 0.72 kept / 0.28 left, but removes 0.10 of
+TUEV spike / sharp-wave power vs ICLabel's 0.04) and `refill + detector remove` (raw minus the noise gains x waves and a share of the residual;
+under ICLabel on every clinical group). The refill + one gate methods were removed 2026-12-01 (user). The denoise panels run raw, ICLabel, ASR 5,
+the model methods and the two deep-learning denoisers (DeepSeparator, 1D-ResCNN). Injection (2026-11-22): measured eye, measured muscle (TUAR maps), textbook electrode pop, line without its common mode, EEGdenoiseNet
 EOG / EMG (random-removed and the `notch 50/60` row dropped 2026-11-24, user); `--inj-kinds` reruns one kind. Annotation panel: clean 1 s segments of the denoised windows, a pooled-feature logistic
 detector (TUAR all types AUC 0.81; TUEV eye + artf since 2026-11-24, AUC 0.61: the artf label is mixed), 16 recordings chosen for coverage. ICA panel: fresh ICA only, a power row and an
 ICLabel-probability row. Report: docs/notes/reports/2026-11-21-denoiser-report.md (summary) and the four 2026-11-24-denoise-*-report notes (tables);

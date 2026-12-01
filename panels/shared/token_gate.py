@@ -1,0 +1,106 @@
+"""The token detector (card docs/notes/cards/2026-11-30-token-gate.md): a small network on the frozen backbone's features of one window that says, per token
+(channel, patch) and class (eye, muscle, line, electrode), the share of the token's energy that is noise; per qlet component (patch, qlet) the noise share
+beta; per token the noise share rho of what the qlets do not reconstruct. Trained by docs/files/2026-11-30-token-gate/train_detector.py into
+<backbone>/pretrain/analysis/token_gate.pt; the repairs (recon: the qlet reconstruction minus gamma x waves; remove: beta x components (or gamma x waves) and rho x
+residual subtracted) are the panels' `refill + detector *` methods (panels/shared/methods.py), lambda / t chosen by docs/files/2026-11-30-token-gate/choose_strength.py.
+
+Input of every function: the panels' model input (encode.inputs: x [B, 64, N, L] z-scored, coords [B, 64, 3], valid [B, 64] the real channels); missing
+slots are imputed (fed as the mask token), as the panels encode."""
+import os
+
+import torch
+import torch.nn as nn
+
+from panels.shared import qlet_gate as Q
+
+CLASSES = ('eye', 'muscle', 'line', 'electrode')
+
+
+class Detector(nn.Module):
+    """gamma=False: component head beta [B, N, K] (a noise share per patch and qlet, the first version). gamma=True (2026-12-01, card option 1): a
+    signed noise gain per (channel, patch, qlet) [B, 64, N, K] in the input's z units; the noise the waves carry is gamma x waves."""
+    def __init__(self, d_z, k, L, h=128, gamma=False):
+        super().__init__()
+        self.gamma = gamma
+        self.inp = nn.Sequential(nn.Linear(d_z + k + 1, h), nn.GELU(), nn.Linear(h, h))
+        self.att = nn.TransformerEncoderLayer(h, 4, 2 * h, dropout=0.1, batch_first=True, norm_first=True)
+        self.tok, self.res = nn.Linear(h, 4), nn.Linear(h, 1)
+        if gamma:
+            self.gam = nn.Sequential(nn.Linear(h + k, h), nn.GELU(), nn.Linear(h, k))
+        else:
+            self.comp = nn.Sequential(nn.Linear(64 + L // 2 + 2 + h, h), nn.GELU(), nn.Linear(h, 1))
+
+    def forward(self, f):
+        """f (features): z [B, 64, N, D], amp [B, 64, N, K], tgt [B, 64] (the window's channels) -> logits: token [B, 64, N, 4], residual [B, 64, N], component
+        [B, N, K] (or, gamma: the signed noise gains [B, 64, N, K], not a logit)."""
+        z, a, tgt = f['z'], f['amp'], f['tgt']; B, C, N, _ = z.shape
+        e = torch.log(a.pow(2).sum(-1, keepdim=True) + 1e-8)
+        h = self.inp(torch.cat([z, a, e], -1))
+        h = self.att(h.reshape(B, C * N, -1), src_key_padding_mask=~tgt[:, :, None].expand(B, C, N).reshape(B, C * N)).reshape(B, C, N, -1)
+        if self.gamma:
+            return self.tok(h), self.res(h).squeeze(-1), self.gam(torch.cat([h, a], -1))
+        m = tgt[:, :, None, None].float(); hp = (h * m).sum(1) / m.sum(1).clamp(min=1)
+        X = comp_features(f)
+        cb = self.comp(torch.cat([X, hp[:, :, None].expand(-1, -1, X.shape[2], -1)], -1)).squeeze(-1)
+        return self.tok(h), self.res(h).squeeze(-1), cb
+
+
+def comp_features(f):
+    """qlet_gate.features of every component over the window's own channels -> [B, N, K, F]."""
+    from panels.shared.task_filter.backbone import Gains
+    g = f['amp_n'].as_subclass(Gains); g.waves = f['waves']
+    if f['tgt'].eq(f['tgt'][0]).all():                                            # one montage in the batch
+        return Q.features(g, f['tgt'][0].nonzero().squeeze(-1).tolist())
+    return torch.stack([Q.features(g[b:b + 1], f['tgt'][b].nonzero().squeeze(-1).tolist())[0] for b in range(len(g))])
+
+
+@torch.no_grad()
+def features(model, xp, coords, valid, tgt=None, mask=None):
+    """The backbone on the model input (missing slots and `mask` [B, 64, N] tokens fed as the mask token) -> dict(z, amp [B, 64, N, K], amp_n [B, N, 64, K],
+    waves [B, N, K, L], tgt [B, 64] (default: valid))."""
+    B, C, N, _ = xp.shape; dev = next(model.parameters()).device
+    xp, coords, valid = xp.to(dev), coords.to(dev), valid.to(dev)
+    masked = (~valid)[:, :, None].expand(B, C, N)
+    if mask is not None:
+        masked = masked | torch.as_tensor(mask, device=dev)
+    z, _ = model.stage_features(xp, coords, time_idx=torch.arange(N, device=dev)[None].expand(B, N), bool_masked_pos=masked,
+                                valid_channels=torch.ones_like(valid))
+    amp, waves = model.atoms.dense_amp(z.permute(0, 2, 1, 3).reshape(B * N, C, -1), valid_channels=torch.ones(B * N, C, dtype=torch.bool, device=dev), return_waves=True)
+    amp = amp.reshape(B, N, C, -1).float(); waves = waves.reshape(B, N, *waves.shape[1:]).float()
+    return dict(z=z, amp=amp.permute(0, 2, 1, 3), amp_n=amp, waves=waves, tgt=(valid if tgt is None else tgt.to(dev)))
+
+
+_NETS = {}
+
+
+def load(bb, device='cpu'):
+    """-> the trained Detector of backbone folder bb (eval), or None."""
+    path = f'{bb}/pretrain/analysis/token_gate.pt'
+    if (bb, device) not in _NETS:
+        if not os.path.exists(path):
+            return None
+        v = torch.load(path, map_location='cpu', weights_only=False)
+        net = Detector(v['d_z'], v['K'], v.get('L', 100), gamma=v.get('gamma', False)); net.load_state_dict(v['state']); _NETS[(bb, device)] = net.to(device).eval()
+    return _NETS[(bb, device)]
+
+
+@torch.no_grad()
+def predict(net, f):
+    """-> (token shares [B, 64, N, 4], rho [B, 64, N], beta [B, N, K] probabilities, or gamma [B, 64, N, K] signed gains for a gamma net)."""
+    lt, lr, lc = net(f)
+    return torch.sigmoid(lt), torch.sigmoid(lr), (lc if net.gamma else torch.sigmoid(lc))
+
+
+@torch.no_grad()
+def removed_patches(xp, f, beta, rho, lam, lam_r=None):
+    """What the remove repair takes away, as patches [B, 64, N, L] in the input's z units: min(lam beta, 1) x each component (beta [B, N, K]), or
+    lam gamma x each wave (gamma [B, 64, N, K], signed gains), + min(lam_r rho, 1) x the token's residual (input patch - the qlets' reconstruction;
+    lam_r defaults to lam). Real channels only (zero elsewhere)."""
+    a = f['amp']; w = f['waves'].to(a.device); xp = xp.to(a.device)
+    if beta.dim() == 4:                                                                 # gamma
+        comp = lam * torch.einsum('bcnk,bnkl->bcnl', beta, w)
+    else:
+        comp = torch.einsum('bcnk,bnk,bnkl->bcnl', a, (lam * beta).clamp(max=1), w)
+    rec = torch.einsum('bcnk,bnkl->bcnl', a, w)
+    out = comp + ((lam if lam_r is None else lam_r) * rho).clamp(max=1)[..., None] * (xp - rec)
+    return out * f['tgt'][:, :, None, None].float()
