@@ -67,18 +67,8 @@ python analyze.py group --group base=<backbone> --group X=<backbone> --ref base 
 # Cross-task gradient panels (on request, per backbone; EEG-FM-Bench Figs. 3, 4, 8): backbone gradients of each finetune cell's trained head, shared probe cached as gradient_probe_<group>.npz
 python analyze.py group --group base=<backbone> --head <head> --panel gradient_correlation --panel subspace_affinity --panel pretrain_alignment [--cells <cell> ...]
 python -m panels.group.summary 'output/Choir/<backbone>/finetune/<head>/*' [--ref <backbone>:<head>] [--rank N]   # standalone table
+# Task filter panels (task_filter_build / _filter / _eval / _panel / _compare, on request): the task-filter skill, .claude/skills/task-filter/SKILL.md
 
-# Task filter: a reconstruction keeping only what classification heads use (panels/shared/task_filter/fit.py). Panels of
-# analyze.py pretrain, run on request (not in a preset). --filter-source 'multi' (multi-task filter: MI + P300 + SSVEP
-# heads) or one dataset (single-task filter); needs loso cells <ds>_impute64_loso_seed1 (impute_missing_channels=true).
-# Numbers: output/Choir/<backbone>/pretrain/analysis/filter/<source>/ (filter.pt, eval_*) and .../compare/; figures
-# (filter_analysis_*, filter_<ds>_*, compare_*.png): <backbone figures>/filter/<source>/ and .../compare/
-python analyze.py pretrain --run <backbone> --panel task_filter_build               # fit and save the filter (again)
-python analyze.py pretrain --run <backbone> --panel task_filter_filter [--share 0.1]   # the filter alone: importance maps, power kept of white input
-python analyze.py pretrain --run <backbone> --panel task_filter_eval [--filter-test mi p300 noise] [--target <ds> ...]
-python analyze.py pretrain --run <backbone> --panel task_filter_panel --target <ds> [--share 0.1]
-python analyze.py pretrain --run <backbone> --panel denoiser_ica [--nr-datasets TUAR TUEV PhysionetMI --nr-patients 8 --nr-windows 80]   # noise = ICA components ICLabel calls artifacts; every method read through that ICA; raw and ICLabel ground the pipeline
-python analyze.py pretrain --run <backbone> --panel task_filter_compare --target <ds> [--single <source ds>]   # multi-task filter vs ASR / ICLabel (single-task filter only with --single: it lost)
 ```
 
 No test suite: modules carry runnable self-checks (e.g. `head.feature_head._selfcheck_head_modules()`), and
@@ -130,7 +120,7 @@ Key fields (templates show defaults):
   `spatial_heads`, `moe_ffn`, `tune_bank` (`n_tunes`, `hidden_width`), `loss` (the nested reconstruction loss, the only one since 2026-10-17:
   per patch, the error of the strongest 3 / 6 / 12 / 32 tunes weighted 1/8, 1/8, 1/4, 1/2 -- `nested_sizes` /
   `nested_weights`; it replaced the MP loss, removed with `mp_weight`, docs/notes/decisions/0018-nested-reconstruction-loss.md; spectral whitening of the error
-  was tested and removed 2026-10-18; `band_weight` (templates since 2026-11-13, off when the key is missing): before squaring, each patch's
+  was tested and removed 2026-10-18; `band_weight` (templates 2026-11-13 to 2026-12-02, off when the key is missing; template off since 2026-12-02, user: back to plain masked MSE inside the nested loss; the current backbones were trained with it): before squaring, each patch's
   error is filtered in the bank's DCT basis (index m = m Hz, patch 100 at 200 Hz only, asserted) so the squared error at m counts
   w_m = m / 13 from 13 to 45 Hz (up to 3.4) and 1 elsewhere; fixed weights, not the batch spectrum, and not above 45 Hz so line noise
   is not boosted; one seed: unmasked beta error 0.193 -> 0.128, gamma 0.691 -> 0.639, masked MSE -3.1..+0.2% on the six
@@ -143,7 +133,10 @@ Key fields (templates show defaults):
   template position for the channel name -- docs/notes/decisions/0023-real-channel-coordinates.md; the 10-10-only `grid` layout and the datasets' own
   `recorded` positions were removed 2026-10-07), `window_length`,
   `window_min_real`, `window_fraction`, `patch_length` 50, `patch_stride` 25 (50% overlap), `sample_freq` 200,
-  `bandpass_filter` (input normalisation: per-trial z-score, the only option), and `mask` (`IO/masking.py`): `masking_strategy` `mixture` (one
+  `bandpass_filter`, `normalization` (`trial`: one mean / std per window; `recording`: one mean / std per subject file over its real channels, dead
+  electrodes left out; the templates' value since 2026-12-02, user; a missing key = `trial`, every backbone before; the backbone's own value is saved in its
+  build_config and the finetune feature cache follows it, a mismatching run config raises; the analysis panels still z-score each window and refuse a
+  `recording` backbone until adapted; the 2026-11-28 one-seed test, card 2026-11-27-window-slots, found `recording` worse at 10 epochs), and `mask` (`IO/masking.py`): `masking_strategy` `mixture` (one
   MaskMode per window -- channel_cluster / random_channel / time_block / random_token -- on a shared ratio
   ramp; the default) or `random` (the masking baseline); masks redrawn every masked epoch; `time_run` 2: `random_token`
   masks runs of 2 patches per channel (a lone patch leaks through the overlap; 2 hide 0.25 s fully; 3 before 2026-10-13); `time_block` one hole of 3-4 patches
@@ -237,14 +230,6 @@ datas/<split>/<Name>/loader.py  compile time only; MOABB datasets have none (met
                        (spatial attention + coordinate embedding on, mask curriculum starts)
 ```
 
-- Backbone, one file each in `model/Choir/`: `embeddings.py` (`SpatialTemporalEmbeddings`, `RelativeSpatialBias`, FoPE), `ffn.py` (MoE FFN),
-  `encoder.py` (`TSABlock`: temporal attention -> spatial attention -> MoE FFN, LayerScale; `TSAEncoder`: 8 blocks at full patch
-  resolution, no pooling; padded channels and padded tail patches are masked out of attention), `source_bank.py` (`SourceBank`),
-  `patches.py` (overlap-add, fold). Finetune side in `model/Choir/head/`: `extractor.py` (`TuneExtractor`: tune codes and optionally z
-  from the frozen backbone), `entries.py` (the `ENTRY_TYPES` registry), `config.py` (defaults, validation, widths), `pooling.py`,
-  `feature_head.py` (`FeatureHead`).
-- `Choir.py`: `ChoirPretrain` (phases, per-sample masked loss: a sample counts as masked only if every patch
-  covering it is masked), `FinetuneModel`.
 - `model/EEGNet/EEGNet.py`: the EEGNet baseline (Compass's architecture), trained from scratch by `train_baseline.py`;
   not a plugin (no backbone). Finetune caches store volts: raw-input baselines multiply by 1e6.
 - `factory.py`: a pretrain checkpoint stores its `build_config`; `build_from_checkpoint` rebuilds a trained
