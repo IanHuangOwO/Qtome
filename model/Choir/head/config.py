@@ -4,11 +4,11 @@ from model.Choir.head.entries import ENTRY_TYPES, FEATURES_ALL
 
 # Per-entry keys: set at the top level as the default for every entry, or inside one entry.
 _ENTRY_KEYS = ('time_pool', 'time_rank', 'window', 'spatial_k', 'tune_rank', 'latent_proj',
-               'spatial_per_tune', 'bands')
+               'spatial_per_tune', 'bands', 'z_parts', 'z_segments', 'z_dim')      # z_*: latent_linear only (2026-12-02)
 
 
 _HEAD_DEFAULTS = dict(features=[{'type': 'tune_power'}], spatial_k=8, time_pool='learned', time_rank=2,
-                      window=None, tune_rank=4, latent_proj='learned', spatial_per_tune=False, bands=None, dropout=0.5,
+                      window=None, tune_rank=4, latent_proj='learned', spatial_per_tune=False, bands=None, z_parts='both', z_segments=0, z_dim=0, dropout=0.5,
                       latent_source='output', gate=None, drop_tunes=None)
 
 

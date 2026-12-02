@@ -194,7 +194,44 @@ class LatentSignedEntry(_Entry):
         return torch.einsum('rn,bnkm->bkmr', self.q, self.proj(z)).flatten(1)
 
 
-ENTRY_TYPES = {'tune_power': TunePowerEntry, 'tune_power_smooth': TunePowerSmoothEntry, 'signed_a': SignedAEntry, 'signed_window': SignedWindowEntry, 'latent_signed': LatentSignedEntry,
+class LatentLinearEntry(_Entry):
+    """Strict linear probe input (user 2026-12-01): z of every channel and / or the channel-pooled z (mean over the channels), at every patch or as
+    segment means over the patches, optionally a fixed per-token PCA of z; flattened, nothing learned before the readout. Use with spatial_k 0,
+    dropout 0. Keys (2026-12-02, overfit study): z_parts 'both' | 'raw' | 'pooled'; z_segments 0 = every patch, n = n contiguous segment means;
+    z_dim 0 = all D, m = PCA to m (needs latent_proj 'pca': fitted on the run's training trials, frozen)."""
+    source = 'latent'
+
+    def __init__(self, e):
+        super().__init__(e)
+        if e['z_parts'] not in ('both', 'raw', 'pooled'):
+            raise ValueError(f"z_parts must be both|raw|pooled, got {e['z_parts']!r}")
+        if e['z_dim']:
+            if e['latent_proj'] != 'pca':
+                raise ValueError("latent_linear z_dim > 0 needs latent_proj 'pca' (a learned projection is not a strict linear probe)")
+            self.proj = _latent_proj(e, int(e['z_dim']))
+        if int(e['z_segments']) > e['num_patches']:
+            raise ValueError(f"latent_linear z_segments {e['z_segments']} > num_patches {e['num_patches']} (an empty segment's mean is NaN)")
+
+    @staticmethod
+    def needs_patches(e):
+        return True
+
+    @staticmethod
+    def dim(e, K):
+        n = int(e['z_segments']) or e['num_patches']; d = int(e['z_dim']) or e['latent_dim']
+        return n * d * {'both': K + 1, 'raw': K, 'pooled': 1}[e['z_parts']]
+
+    def forward(self, z):                                                    # z [B, N', K, D]
+        if self.e['z_dim']:
+            z = self.proj(z)                                                 # PCA per token (linear, so the pooled mean commutes with it)
+        S = int(self.e['z_segments'])
+        if S:
+            z = torch.stack([c.mean(1) for c in torch.tensor_split(z, S, dim=1)], 1)      # [B, S, K, D]
+        parts = {'raw': [z.flatten(1)], 'pooled': [z.mean(2).flatten(1)], 'both': [z.flatten(1), z.mean(2).flatten(1)]}[self.e['z_parts']]
+        return torch.cat(parts, 1)
+
+
+ENTRY_TYPES = {'tune_power': TunePowerEntry, 'tune_power_smooth': TunePowerSmoothEntry, 'signed_a': SignedAEntry, 'signed_window': SignedWindowEntry, 'latent_signed': LatentSignedEntry, 'latent_linear': LatentLinearEntry,
                'raw_band': RawBandEntry, 'raw_signal': RawSignalEntry}
 
 
