@@ -47,23 +47,23 @@ class BandpassResample:
 
 
 class Normalizer:
-    """Online (train-time) — normalization only. Bandpass/resample already
-    baked into the compiled cache by BandpassResample, so the training
-    pipeline never carries that logic. Batched: __call__ takes (N, C, T) and
-    normalizes each of the N trials independently (its own mean/std,
-    not one pooled across the batch) -- same per-trial semantics a Python
-    loop of N single-trial calls would give, but computed in one vectorized
-    pass instead. IO/dataset.py's _load_task used to do exactly that loop
-    (torch.stack([transform(raw_data[i]) for i in range(N)])), which for a
-    large subject (e.g. PhysionetMI's ~362 trials/subject) held N separately-
-    normalized tensors in a Python list simultaneously before torch.stack
-    copied them into one buffer -- a real, avoidable memory spike across a
-    whole dataset's worth of subjects, not just a speed cost (see check_model.py
-    OOM investigation)."""
-    def __call__(self, x):
+    """Train-time input normalisation (bandpass / resample are baked into the compiled cache). Batched over one subject file's trials
+    (N, C, T): 'trial' z-scores each trial on its own; 'recording' uses one mean / std for the whole file, given by the caller."""
+    def __init__(self, mode='trial'):
+        if mode not in NORMALIZATIONS:
+            raise ValueError(f"preprocess_params.normalization must be one of {NORMALIZATIONS}, got {mode!r}")
+        self.mode = mode
+
+    def __call__(self, x, stats=None):
+        """x (N, C, T). 'trial': each trial its own mean / std over (C, T). 'recording' (2026-12-02, user): stats = (mean, std) of the
+        whole recording file over its real channels (IO/dataset.py channel_stats), so windows keep their sizes relative to the recording."""
         if isinstance(x, torch.Tensor):
             x = x.cpu().numpy()
-        return torch.from_numpy(self._normalize(x)).float()
+        if self.mode == 'trial':
+            return torch.from_numpy(self._normalize(x)).float()
+        if stats is None:
+            raise ValueError("'recording' normalisation needs the recording's stats (IO/dataset.py channel_stats)")
+        return torch.from_numpy((x - stats[0]) / (stats[1] + 1e-8)).float()
 
     @staticmethod
     def _normalize(x):
@@ -73,9 +73,13 @@ class Normalizer:
         return (x - mean) / (std + 1e-8)
 
 
+NORMALIZATIONS = ('trial', 'recording')
+
+
 def build_normalizer_from_config(config: dict) -> Normalizer:
-    """The per-trial z-score (the only normalisation since 2026-10-07; fixed / robust / none were never used)."""
-    return Normalizer()
+    """preprocess_params.normalization: 'trial' (default when the key is missing: every backbone up to 2026-12-02) or 'recording'
+    (per subject file, the templates' value since 2026-12-02). Fixed / robust / none were removed 2026-10-07 (never used)."""
+    return Normalizer(config.get('preprocess_params', {}).get('normalization', 'trial'))
 
 
 def cache_suffix(sample_freq, bandpass_filter: dict, pre_event_seconds: float = 0.0,
@@ -159,6 +163,12 @@ def slice_patches(x: torch.Tensor, patch_len: int, patch_stride: Optional[int] =
         x_patches = x.unfold(-1, patch_len, patch_stride).contiguous()  # [..., P, patch_len]
     time_indices = torch.arange(x_patches.shape[-2], dtype=torch.long)
     return x_patches, time_indices
+
+
+def n_windows(length: int, win: int, min_real: float = 0.5, keep_short: bool = False) -> int:
+    """How many windows cut_windows makes of a piece `length` samples long (without cutting it)."""
+    n, rem = divmod(length, win)
+    return n + int(bool(rem) and (rem >= np.ceil(min_real * win) or (keep_short and n == 0)))
 
 
 def cut_windows(piece, win: int, min_real: float = 0.5, keep_short: bool = False):

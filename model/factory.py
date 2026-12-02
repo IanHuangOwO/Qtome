@@ -21,8 +21,12 @@ def checkpoint_build_config(config, mode='pretrain'):
     canonical_channels = config.get('preprocess_params', {}).get('canonical_channels')
     if not canonical_channels:
         raise ValueError("preprocess_params.canonical_channels must be set (it fixes the channel count)")
-    return {'model_type': model_type, 'num_channels': len(resolve_canonical_channels(canonical_channels)),
-            'model_params': config['model_params'][model_type]['pretrain']}
+    bc = {'model_type': model_type, 'num_channels': len(resolve_canonical_channels(canonical_channels)),
+          'model_params': config['model_params'][model_type]['pretrain']}
+    norm = config.get('preprocess_params', {}).get('normalization', 'trial')
+    if norm != 'trial':                 # input normalisation the backbone was trained on; absent = 'trial' (keeps older build_configs and cache keys as they were)
+        bc['normalization'] = norm
+    return bc
 
 
 def build_pretrain_from_config(config, mode='pretrain'):

@@ -63,10 +63,14 @@ class Ctx:
     ref: Optional[str] = None
     head: Optional[str] = None
     redraw: bool = False
+    recording_ok: bool = False         # set per panel by the runner from its RECORDING_OK
     _model: object = None
 
     @property
     def model(self):
+        if self.config.get('preprocess_params', {}).get('normalization', 'trial') != 'trial' and not self.recording_ok:
+            raise NotImplementedError("this backbone was trained on per-recording z-scored inputs and this panel z-scores each window itself "
+                                      "(2026-12-02); a panel that reads windows through IO's dataset (eval_windows) sets RECORDING_OK = True")
         if self._model is None:
             self._model = load_model(self.config, self.checkpoint, self.device, mode='pretrain')
         return self._model

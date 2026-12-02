@@ -162,6 +162,18 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
     return amp.shape
 
 
+def follow_backbone_normalization(config, build_config):
+    """The inputs are normalised as the backbone was trained (build_config 'normalization', absent = 'trial'): set in
+    config['preprocess_params'] before the dataset and the cache key read it; a run config that asks for another raises."""
+    want = build_config.get('normalization', 'trial'); pp = config['preprocess_params']; have = pp.get('normalization', want)
+    if have != want:
+        raise ValueError(f"preprocess_params.normalization {have!r} but the backbone was trained with {want!r}")
+    if want == 'trial':
+        pp.pop('normalization', None)   # absent = trial: the cache keys of every earlier backbone stay as they were
+    else:
+        pp['normalization'] = want
+
+
 def get_tune_cache(config, dataset_name, subjects, batch_size=64, latent=False):
     """Build any missing or stale per-subject file and return the cache folder. Always extracted on the GPU, whatever
     device the caller trains on: CPU and GPU codes differ in the last bits, which moved closed-form few-shot results by
@@ -172,6 +184,7 @@ def get_tune_cache(config, dataset_name, subjects, batch_size=64, latent=False):
     ckpt = config['training_params']['finetune']['pretrained_checkpoint']
     ckpt_dict = legacy_ckpt(torch.load(ckpt, map_location='cpu', weights_only=False))
     backbone = build_from_checkpoint(ckpt_dict).to(device).eval()
+    follow_backbone_normalization(config, ckpt_dict['build_config'])
     for p in backbone.parameters():
         p.requires_grad_(False)
     run_dir = os.path.dirname(os.path.dirname(ckpt))

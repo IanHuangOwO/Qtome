@@ -7470,6 +7470,7 @@
   },
   "preprocess_params": {
     "canonical_channels": "10-10",
+    "normalization": "recording",
     "window_length": 1000,
     "patch_length": 100,
     "patch_stride": 50,
@@ -7580,7 +7581,7 @@
             0.25,
             0.5
           ],
-          "band_weight": true
+          "band_weight": false
         },
         "spatial_embedding": true
       }

@@ -22,6 +22,7 @@ from panels.shared.tune_readout import _signed_topo
 from panels.shared.eval_windows import batches, eval_windows
 
 PRESETS = {'standard'}
+RECORDING_OK = True      # the held-out pool is read through IO's dataset, which applies the backbone's own normalisation; --label-dataset is not (refused below)
 CLASSES = ('brain', 'muscle', 'eye', 'heart', 'line noise', 'channel noise', 'other')   # mne_icalabel's column order
 CLASS_COLORS = ('#1baf7a', '#eb6834', '#2a78d6', '#9a5fd0', '#eda100', '#888888', '#cccccc')   # one per class, CLASSES order (also the snapshot gallery's bars)
 AGREE_LEVELS = ('window', 'recording', 'dataset', 'seeds')   # the levels of the gallery's agreement columns (across datasets is one pooled number: only in the group figure)
@@ -145,6 +146,8 @@ def _read(ctx, dsname):
     device = ctx.device; model = ctx.model.to(device)                      # backbone_eval leaves the shared model on the CPU
     names64 = resolve_canonical_channels(ctx.config['preprocess_params']['canonical_channels'])
     if dsname:                                                                          # windows of one finetune dataset, its own channels
+        if ctx.config.get('preprocess_params', {}).get('normalization', 'trial') != 'trial':
+            raise NotImplementedError('--label-dataset z-scores each window: not adapted to per-recording backbones (2026-12-02)')
         bb = os.path.dirname(os.path.dirname(os.path.dirname(ctx.checkpoint)))
         slots, n_win, make_batches, rec_of = finetune_batches(bb, dsname, ctx.args.label_recs, ctx.args.label_dataset_windows)
         slots = [i for i in slots if get_standard_coords(names64[i]) is not None]; keep = range(n_win)

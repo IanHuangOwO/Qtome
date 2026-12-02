@@ -8,7 +8,7 @@ from torch.utils.data import Dataset
 from typing import List, Dict, Optional, Tuple, Callable, Any
 
 from IO.channels import NON_EEG_CHANNELS, channel_xyz, get_standard_coords, idw_matrix, resolve_target_channels
-from IO.preprocessing import build_normalizer_from_config, cache_suffix, window_continuous_signal
+from IO.preprocessing import build_normalizer_from_config, cache_suffix, n_windows, window_continuous_signal
 from IO.checks import sanity_check_base, sanity_check_wrapper
 from IO.masking import build_masking_strategy_from_config
 from IO.wrappers import FinetuneDataset, PretrainDataset
@@ -21,11 +21,31 @@ from IO.wrappers import FinetuneDataset, PretrainDataset
 FLAT_RATIO = 0.10
 
 
+def channel_stats(cache_path, data):
+    """Per native channel (n, sum, sum of squares) over every trial and sample of a compiled subject file, float64, stored once in
+    <dataset>/cache_stats/<file>.npz (recomputed when the file's size or mtime changes; written atomically, so parallel jobs are safe). The
+    per-recording z-score combines them over whichever channels it uses, without reading the data again."""
+    d_cache, name = os.path.split(cache_path)                                  # beside the cache folder, not in it: code globs cache/*_fs200*.npz
+    folder = os.path.join(os.path.dirname(d_cache), 'cache_stats'); os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name); st = os.stat(cache_path); key = np.array([st.st_size, st.st_mtime_ns], np.int64)
+    if os.path.exists(path):
+        try:
+            with np.load(path) as z:
+                if np.array_equal(z['key'], key):
+                    return z['n'], z['s'], z['ss']
+        except Exception:
+            pass
+    d = np.asarray(data, np.float64)
+    n = np.full(d.shape[1], d.shape[0] * d.shape[2], np.float64); s = d.sum((0, 2)); ss = np.square(d).sum((0, 2))
+    tmp = f'{path}.{os.getpid()}.tmp.npz'; np.savez(tmp, key=key, n=n, s=s, ss=ss); os.replace(tmp, path)
+    return n, s, ss
+
+
 class EEGDataset(Dataset):
     """
-    Loads EEG data from multiple subjects/datasets into a unified tensor.
-    When assemble_trials=True, flattens each subject's trials into a continuous
-    signal and cuts non-overlapping windows of assembly_params['window_length'].
+    Loads EEG data from multiple subjects/datasets into one tensor on the canonical channel slots. When assemble_trials=True
+    (pretrain), each trial's real content is cut into non-overlapping windows of assembly_params['window_length']
+    (window_continuous_signal), never splicing two trials.
     """
     def __init__(
         self,
@@ -115,66 +135,35 @@ class EEGDataset(Dataset):
         print(f"Loaded {len(self.data)} trials, standardized to length {max_T}. Shape: {tuple(self.data.shape)}")
 
     def _load_task(self, task: Dict[str, Any], desired_channels: List[str]) -> Optional[Dict[str, Any]]:
-        """
-        Loads one subject-dataset task, channel-pads it into self.Nc unified
-        channels, applies the preprocessing transform, and (for pretrain)
-        windows it into fixed-length trials. Returns None if the subject has
-        no data to load.
-        """
-        ds_name = task['dataset_name']
-        subject_id = task['subject_id']
-        transform = task['transform']
-        ds_config = task['dataset_config']
-
+        """One subject-dataset task -> its rows on the self.Nc canonical slots (None if it has no data). Steps, in order:
+        read the compiled cache; pick the rows to keep (pretrain: windows, picked before any processing; analysis panels:
+        trial_fraction); find dead electrodes; interpolate > Nc channels onto the canonical sites; normalise; place on the
+        slots; cut windows (pretrain) or keep trials (finetune); mark valid / named slots and coordinates."""
+        ds_name, subject_id, transform, ds_config = task['dataset_name'], task['subject_id'], task['transform'], task['dataset_config']
         if ds_name not in self._plans:
             self._plans[ds_name] = self._channel_plan(desired_channels, ds_config)
         plan = self._plans[ds_name]
-        ds_indices, target_pos = plan['src'], plan['slots']
+        ds_indices, target_pos, named, coords_np = plan['src'], plan['slots'], plan['named'], plan['coords']
 
-        # Train-time read: compiled cache only (see cache_dataset.py) — dataset-specific
-        # loading code (datas/<Name>/loader.py) never runs at train time. The cached
-        # array holds ALL native channels in metadata.json's index order (compile time
-        # keeps every channel, no target-channel subsetting), so ds_indices indexes
-        # directly into it, no extra mapping needed.
-        dataset_path = ds_config['dataset_params']['dataset_path']
-        cache_path = os.path.join(dataset_path, 'cache', f"{subject_id}_{task['cache_suffix']}.npz")
-        if not os.path.exists(cache_path):
-            raise FileNotFoundError(
-                f"No compiled cache at {cache_path}. Run "
-                f"`python cache_dataset.py --config configs/compile.json` first "
-                f"(and make sure compile.json's sample_freq/bandpass_filter match "
-                f"this config's preprocess_params)."
-            )
-        npz = np.load(cache_path)
+        cache_path, npz = self._read_cache(ds_config, subject_id, task['cache_suffix'])
         data_np = npz['data']
-        # dataset_params.<mode>.<ds>.trial_fraction (analysis panels, whole trials only): keep a fixed random share of the
-        # subject's real trials, so a panel that needs ~1000 trials of a dataset keeps every subject without loading them
-        # whole. Picked here, before the transform and the 64-slot padding, which would otherwise run on every trial.
-        frac = ds_config['dataset_params'].get('trial_fraction', 1.0)
-        keep = None
-        if not self.assemble_trials and frac < 1.0 and len(data_np):
-            keep = np.sort(np.random.default_rng(zlib.crc32(f"{ds_name}/{subject_id}".encode()))
-                           .permutation(len(data_np))[:max(1, int(round(frac * len(data_np))))])
-            data_np = data_np[keep]
+        recording = getattr(transform, 'mode', 'trial') == 'recording'
+        file_stats = channel_stats(cache_path, data_np) if recording or self.assemble_trials else None   # whole file, before any row subset
+        n_all, T_all = data_np.shape[0], data_np.shape[-1]
+        valid_start = npz['valid_start'] if 'valid_start' in npz else np.zeros(n_all, np.int64)   # older caches: every trial fully real
+        valid_end = npz['valid_end'] if 'valid_end' in npz else np.full(n_all, T_all, np.int64)
+
+        rows, sel_windows = self._pick_rows(ds_name, subject_id, ds_config, valid_start, valid_end, T_all)
+        if rows is not None:
+            data_np, valid_start, valid_end = data_np[rows], valid_start[rows], valid_end[rows]
         data_np = data_np[:, ds_indices, :]
         if data_np.shape[0] == 0:
             return None
-        coords_np = plan['coords']
-        src_names = plan['labels']
-
         raw_data = torch.from_numpy(data_np.astype(np.float32))  # (N, C, T)
-        N, _, T = raw_data.shape
-        # Pretrain only: a channel far flatter than the subject's others (std < FLAT_RATIO x the
-        # median channel std, measured BEFORE the per-trial z-score, which would blow its noise
-        # up to unit variance) is a dead electrode or the reference -- treated as padding below.
-        flat = torch.zeros(len(ds_indices), dtype=torch.bool)
-        if self.assemble_trials:
-            ch_std = raw_data.transpose(0, 1).reshape(len(ds_indices), -1).std(dim=1)
-            flat = ch_std < FLAT_RATIO * ch_std.median()
-            if flat.any():
-                print(f"  [{ds_name} S{subject_id}] flat channels -> padding: "
-                      f"{[src_names[i] for i in flat.nonzero().flatten().tolist()]}")
-        named = plan['named']
+        N = raw_data.shape[0]
+
+        flat = self._dead_channels(file_stats, ds_indices, plan['labels'], ds_name, subject_id)
+        flat_native = flat.clone()                                   # over ds_indices; the interpolation below resets flat
         if plan['interp']:
             # > Nc channels: every canonical site, copied where the recording has it (and it is not flat),
             # IDW-interpolated from its good electrodes where not. Dead electrodes are left out of the interpolation.
@@ -182,95 +171,111 @@ class EEGDataset(Dataset):
             raw_data = torch.einsum('sc,nct->nst', torch.from_numpy(W).float(), raw_data)
             target_pos, named = list(range(self.Nc)), [True] * self.Nc
             flat = torch.zeros(self.Nc, dtype=torch.bool)
-        # Per-trial real-content bounds, compiled-rate samples (see cache_dataset.py /
-        # IO/loader.py's get_subject_data) -- 'valid_start'/'valid_end' absent (an older
-        # cache from before this existed) means "every trial fully real", same default
-        # get_subject_data itself uses.
-        cache_valid_start = npz['valid_start'].tolist() if 'valid_start' in npz else [0] * N
-        cache_valid_end = npz['valid_end'].tolist() if 'valid_end' in npz else [T] * N
-        if keep is not None and 'valid_start' in npz:
-            cache_valid_start, cache_valid_end = [cache_valid_start[i] for i in keep], [cache_valid_end[i] for i in keep]
 
-        # Transform (bandpass/resample/normalize) on the REAL channels only, before padding —
-        # normalizing after zero-padding folds the zero-filled missing-channel rows into the
-        # trial's mean/std (see IO/preprocessing.py's per-trial zscore/robust normalize), which
-        # skews scale differently per dataset depending how many channels it's missing relative
-        # to canonical_channels (e.g. BNCI2014001 is ~2/3 zero-padded channels — that's a much
-        # bigger normalization bias than a near-complete dataset like PhysionetMI).
+        # Normalise the REAL channels before padding: zero-filled missing slots would otherwise enter a trial's mean / std,
+        # which would skew scale by how many channels a dataset lacks (BNCI2014001 is ~2/3 padding).
         if transform is not None:
-            # Whole (N, C, T) batch in one call -- Normalizer._normalize reduces
-            # per-trial (its own mean/std/median, never pooled across N), so this is
-            # numerically identical to the old torch.stack([transform(raw_data[i])
-            # for i in range(N)]) loop, just without holding N separately-normalized
-            # tensors in a Python list before the stack copies them into one buffer
-            # (see IO/preprocessing.py's Normalizer docstring).
-            raw_data = transform(raw_data)
-        post_transform_T = raw_data.shape[-1]  # real (non-padded) length for finetune's per-trial mask
+            if recording:   # one mean / std for the recording: the stored sums over its real (non-flat) channels, every trial
+                sel = np.asarray(ds_indices)[~flat_native.numpy()]; n, s, ss = (v[sel].sum() for v in file_stats)
+                mu = s / n; raw_data = transform(raw_data, stats=(mu, np.sqrt(max(ss / n - mu * mu, 0.0))))
+            else:
+                raw_data = transform(raw_data)
+        valid_length = raw_data.shape[-1]  # real (non-padded) length for finetune's per-trial mask
 
-        padded = torch.zeros((N, self.Nc, post_transform_T), dtype=torch.float32)
+        padded = torch.zeros((N, self.Nc, valid_length), dtype=torch.float32)
         padded[:, target_pos, :] = raw_data
-
         if self.assemble_trials:
-            target_L = self.assembly_params.get('window_length', padded.shape[-1])
             padded, labels, row_valid_start, row_valid_end = window_continuous_signal(
-                padded, target_L, ds_name, subject_id,
-                valid_ranges=list(zip(cache_valid_start, cache_valid_end)),
+                padded, self.assembly_params.get('window_length', padded.shape[-1]), ds_name, subject_id,
+                valid_ranges=list(zip(valid_start.tolist(), valid_end.tolist())),
                 min_real_fraction=self.assembly_params.get('window_min_real', 0.5))
-            # preprocess_params.window_fraction (pretrain only): keep this fraction of the
-            # subject's windows -- the first n_keep of one fixed permutation seeded by
-            # (window_fraction_seed, dataset, subject), so every subject stays in the corpus
-            # and, at one seed, a smaller fraction is a subset of a larger one (corpus
-            # sizes tiny 5% < small 20% < medium 50% < large 100%, 2026-09-24). A dataset's own
-            # dataset_params.pretrain.<ds>.window_fraction multiplies in: the corpus builder balances
-            # paradigms by capping windows per subject, never by dropping subjects -- the product
-            # keeps the nesting across corpus sizes.
-            # dataset_params.pretrain.<ds>.max_windows_per_subject (the corpus builder's per-subject time cap) first restricts the
-            # subject to the first that many windows of the same permutation; the fractions then thin what is left.
-            frac = self.assembly_params.get('window_fraction', 1.0) * ds_config['dataset_params'].get('window_fraction', 1.0)
-            max_windows = ds_config['dataset_params'].get('max_windows_per_subject')
-            if (frac < 1.0 or max_windows) and len(padded):
-                seed = zlib.crc32(f"{self.assembly_params.get('window_fraction_seed', 0)}/{ds_name}/{subject_id}".encode())
-                order = np.random.default_rng(seed).permutation(len(padded))
-                if max_windows:
-                    order = order[:max_windows]
-                n_keep = max(1, int(round(frac * len(order))))
-                keep = torch.from_numpy(np.sort(order[:n_keep]))
-                padded, labels = padded[keep], labels[keep]
-                row_valid_start, row_valid_end = row_valid_start[keep], row_valid_end[keep]
-        else:
-            labels = torch.from_numpy(npz['labels'].astype(np.int64) if keep is None else npz['labels'][keep].astype(np.int64))
-            # Every row here is one real, untouched-by-assembly trial -- use the cache's
-            # own per-trial bounds directly (cross-subject max_T padding, applied later in
-            # EEGDataset.__init__, is handled separately via all_valid_length/FinetuneDataset).
-            row_valid_start = torch.tensor(cache_valid_start, dtype=torch.long)
-            row_valid_end = torch.tensor(cache_valid_end, dtype=torch.long)
+            if sel_windows is not None:                       # the windows picked in _pick_rows, among those of the cut trials
+                padded, labels = padded[sel_windows], labels[sel_windows]
+                row_valid_start, row_valid_end = row_valid_start[sel_windows], row_valid_end[sel_windows]
+        else:   # one row per trial, the cache's own bounds (cross-subject max_T padding comes later, via all_valid_length)
+            labels = torch.from_numpy((npz['labels'] if rows is None else npz['labels'][rows]).astype(np.int64))
+            row_valid_start = torch.tensor(valid_start.tolist(), dtype=torch.long)
+            row_valid_end = torch.tensor(valid_end.tolist(), dtype=torch.long)
 
-        task_coords = torch.zeros((self.Nc, 3), dtype=torch.float32)
-        task_coords[target_pos] = torch.from_numpy(coords_np.astype(np.float32))
+        task_coords, valid_channels, named_slots = self._slot_layout(target_pos, named, coords_np, flat)
+        padded[:, [target_pos[i] for i in flat.nonzero().flatten().tolist()]] = 0          # dead electrodes become padding
+        return {'data': padded, 'labels': labels, 'dataset_name': ds_name, 'subject_id': subject_id, 'coords': task_coords,
+                'valid_channels': valid_channels, 'named_slots': named_slots, 'valid_length': valid_length,
+                'row_valid_start': row_valid_start, 'row_valid_end': row_valid_end}
 
-        valid_channels = torch.zeros(self.Nc, dtype=torch.bool)
-        valid_channels[target_pos] = True
+    @staticmethod
+    def _read_cache(ds_config, subject_id, suffix):
+        """The compiled subject file (cache_dataset.py): every native channel in metadata.json's order, so the plan's src
+        indexes it directly. Dataset-specific loading code never runs at train time."""
+        cache_path = os.path.join(ds_config['dataset_params']['dataset_path'], 'cache', f"{subject_id}_{suffix}.npz")
+        if not os.path.exists(cache_path):
+            raise FileNotFoundError(f"No compiled cache at {cache_path}. Run `python cache_dataset.py --config configs/compile.json` first "
+                                    f"(and make sure compile.json's sample_freq/bandpass_filter match this config's preprocess_params).")
+        return cache_path, np.load(cache_path)
+
+    def _pick_rows(self, ds_name, subject_id, ds_config, valid_start, valid_end, T):
+        """-> (trial rows to keep or None = all, window selection or None). Pretrain: the windows to keep, picked BEFORE any processing
+        (which would otherwise run on every window and then drop most: tiny keeps 5%); the window count per trial follows from its
+        real length alone (n_windows). preprocess_params.window_fraction keeps the first n_keep of one fixed permutation seeded by
+        (window_fraction_seed, dataset, subject), so every subject stays and a smaller fraction is a subset of a larger one (tiny 5% <
+        small 20% < medium 50% < large 100%); a dataset's own dataset_params.pretrain.<ds>.window_fraction multiplies in, and
+        max_windows_per_subject (the corpus builder's per-subject cap) first keeps the first that many of the same permutation. The
+        selection indexes the windows that cutting only the kept trials produces. Otherwise dataset_params.<ds>.trial_fraction
+        (analysis panels, whole trials): a fixed random share of the trials."""
+        dp, n_all = ds_config['dataset_params'], len(valid_start)
+        if not n_all:
+            return None, None
+        if not self.assemble_trials:
+            frac = dp.get('trial_fraction', 1.0)
+            if frac >= 1.0:
+                return None, None
+            return np.sort(np.random.default_rng(zlib.crc32(f"{ds_name}/{subject_id}".encode()))
+                           .permutation(n_all)[:max(1, int(round(frac * n_all)))]), None
+        frac = self.assembly_params.get('window_fraction', 1.0) * dp.get('window_fraction', 1.0)
+        max_windows = dp.get('max_windows_per_subject')
+        if not (frac < 1.0 or max_windows):
+            return None, None
+        win = self.assembly_params.get('window_length', T)
+        counts = np.array([n_windows(int(e) - int(s), win, self.assembly_params.get('window_min_real', 0.5))
+                           for s, e in zip(valid_start, valid_end)], dtype=np.int64)
+        if not counts.sum():
+            return None, None
+        order = np.random.default_rng(zlib.crc32(f"{self.assembly_params.get('window_fraction_seed', 0)}/{ds_name}/{subject_id}".encode())
+                                      ).permutation(int(counts.sum()))
+        if max_windows:
+            order = order[:max_windows]
+        kept = np.sort(order[:max(1, int(round(frac * len(order))))])
+        trial_of = np.repeat(np.arange(n_all), counts); first = np.concatenate([[0], np.cumsum(counts)[:-1]])
+        rows = np.unique(trial_of[kept])                                                    # the trials the kept windows come from
+        offset = dict(zip(rows.tolist(), np.concatenate([[0], np.cumsum(counts[rows])[:-1]]).tolist()))   # their windows' start after cutting only them
+        return rows, torch.from_numpy(np.array([offset[t] + g - first[t] for g, t in zip(kept, trial_of[kept])], dtype=np.int64))
+
+    def _dead_channels(self, file_stats, ds_indices, labels, ds_name, subject_id):
+        """Pretrain only: a channel far flatter than the subject's others (std over every trial of the file, from the stored sums,
+        < FLAT_RATIO x the median channel's) is a dead electrode or the reference, treated as padding. [len(ds_indices)] bool."""
+        flat = torch.zeros(len(ds_indices), dtype=torch.bool)
+        if self.assemble_trials:
+            n_, s_, ss_ = (torch.from_numpy(v[np.asarray(ds_indices)]) for v in file_stats)
+            ch_std = (((ss_ - s_ * s_ / n_) / (n_ - 1)).clamp(min=0) ** 0.5).float()                 # unbiased, as torch.std over (trials, samples)
+            flat = ch_std < FLAT_RATIO * ch_std.median()
+            if flat.any():
+                print(f"  [{ds_name} S{subject_id}] flat channels -> padding: {[labels[i] for i in flat.nonzero().flatten().tolist()]}")
+        return flat
+
+    def _slot_layout(self, target_pos, named, coords_np, flat):
+        """-> (coords [Nc, 3], valid_channels [Nc] bool: real and not dead, named_slots [Nc] bool: valid slots that hold the channel
+        their canonical name says; name-based logic, the channel subsampler and backbone_eval's motor-3 -> bci-22, reads only these)."""
+        coords = torch.zeros((self.Nc, 3), dtype=torch.float32)
+        coords[target_pos] = torch.from_numpy(coords_np.astype(np.float32))
+        valid = torch.zeros(self.Nc, dtype=torch.bool)
+        valid[target_pos] = True
         if flat.any():
             dead = [target_pos[i] for i in flat.nonzero().flatten().tolist()]
-            valid_channels[dead] = False
-            padded[:, dead] = 0
-            task_coords[dead] = 0
+            valid[dead] = False
+            coords[dead] = 0
         named_slots = torch.zeros(self.Nc, dtype=torch.bool)
         named_slots[[p for p, n in zip(target_pos, named) if n]] = True
-        named_slots &= valid_channels
-
-        return {
-            'data': padded,
-            'labels': labels,
-            'dataset_name': ds_name,
-            'subject_id': subject_id,
-            'coords': task_coords,
-            'valid_channels': valid_channels,
-            'named_slots': named_slots,
-            'valid_length': post_transform_T,
-            'row_valid_start': row_valid_start,
-            'row_valid_end': row_valid_end,
-        }
+        return coords, valid, named_slots & valid
 
     # Old → canonical label aliases (covers both 10-20 naming conventions)
     _LABEL_ALIASES = {

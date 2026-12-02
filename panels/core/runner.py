@@ -12,6 +12,7 @@ def run(stage, names, ctx):
         print(f'\n=== panel {n} ===', flush=True)
         try:
             m = registry.load(stage, n)
+            ctx.recording_ok = getattr(m, 'RECORDING_OK', False)
             if not ctx.redraw and hasattr(m, 'compute'):
                 m.compute(ctx)
             if hasattr(m, 'draw'):
