@@ -230,6 +230,7 @@ class ChoirPretrain(nn.Module):
             recon=recon,
             h=out.h,
             amp=out.amp,   # [G, C, n_tunes] (G = B*N), for SourceBank.decode
+            waves=out.waves,   # [G, n_tunes, L] unit waves (the continuity term)
             # [B, C, N, S, L] (G = B*N rows split into adjacent B, N): rank-ordered content, the nested loss
             ranked=out.ranked.reshape(B, N, C, *out.ranked.shape[2:]).permute(0, 2, 1, 3, 4),
             ffn_lb_loss=ffn_lb_loss,
@@ -353,9 +354,12 @@ class ChoirPretrain(nn.Module):
     def get_loss(self, x, recon, ranked, bool_masked_pos=None,
                  mse_patch_weight=1.0, unmasked_weight=1.0,
                  ffn_lb_loss=None, ffn_lb_weight=0.01, valid_channels=None,
-                 nested_sizes=None, nested_weights=None, band_weight=False):
+                 nested_sizes=None, nested_weights=None, band_weight=False, amp=None, waves=None, cont_weight=0.0):
         """
         Returns (total, l_masked, l_unmasked).
+
+        cont_weight > 0 (card 2026-12-02-tune-continuity): adds cont_weight x _continuity_loss(amp, waves) -- each tune's two
+        versions of every patch overlap should agree, so a tune is one continuous signal.
 
         Reconstruction term is _recon_loss's nested loss (see its docstring for mse_patch_weight /
         unmasked_weight / nested_*). Dictionary shaping (no near-duplicate tunes) is the nested
@@ -374,9 +378,32 @@ class ChoirPretrain(nn.Module):
             mse_patch_weight=mse_patch_weight, unmasked_weight=unmasked_weight,
             nested_sizes=nested_sizes, nested_weights=nested_weights, band_weight=band_weight)
 
+        if cont_weight:
+            cont = self._continuity_loss(x, amp, waves, valid_channels)
+            total = total + cont_weight * cont
+            self._last_loss_terms['cont'] = cont.item()
         if ffn_lb_loss is not None:
             total = total + ffn_lb_weight * ffn_lb_loss
         return total, l_masked, l_unmasked
+
+    def _continuity_loss(self, x, amp, waves, valid_channels=None):
+        """Tune continuity across the patch overlap (card 2026-12-02-tune-continuity). Patches overlap by L - stride samples, so every
+        tune k writes those samples twice: c[n, k] = a[c, n, k] w[n, k], its second part in patch n and its first part in patch n + 1.
+        Per tune: sum of |c_n[tail] - c_(n+1)[head]|^2 over channels, patch pairs and windows, divided by the sum of both parts' energy
+        (0 = one continuous signal, ~1 = unrelated, 2 = opposite); the mean over tunes, so a quiet tune counts as much as a loud one.
+        Real channels and pairs of real patches only. Nothing detached."""
+        B, C, N, L = x.shape
+        K = amp.shape[-1]; S = self.patch_stride; O = L - S
+        a = amp.float().reshape(B, N, C, K); w = waves.float().reshape(B, N, K, L)          # G = b*N + n: split into adjacent (B, N)
+        tail = torch.einsum('bnck,bnkl->bnckl', a[:, :-1], w[:, :-1, :, S:])                 # [B, N-1, C, K, O]
+        head = torch.einsum('bnck,bnkl->bnckl', a[:, 1:], w[:, 1:, :, :O])
+        real = (x.abs().amax(dim=(1, 3)) > 0).float()                                        # [B, N] real patches (zero tail = time padding)
+        m = (real[:, :-1] * real[:, 1:])[:, :, None]                                         # [B, N-1, 1]
+        m = m * (valid_channels.float()[:, None, :] if valid_channels is not None else 1.0)  # [B, N-1, C]
+        m = m[..., None]                                                                      # [B, N-1, C, 1] over tunes
+        num = ((tail - head).pow(2).sum(-1) * m).sum((0, 1, 2))                              # [K]
+        den = ((tail.pow(2) + head.pow(2)).sum(-1) * m).sum((0, 1, 2))
+        return (num / den.clamp(min=1e-8)).mean()
 
     def get_metrics(self):
         metrics = {}

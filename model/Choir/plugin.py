@@ -61,7 +61,8 @@ class ChoirTrainer(BaseTrainer):
                                valid_channels=out.valid_channels,
                                # nested reconstruction loss (docs/notes/decisions/0018-nested-reconstruction-loss.md); unset = ChoirPretrain.NESTED_* defaults
                                nested_sizes=hparams.get('nested_sizes'), nested_weights=hparams.get('nested_weights'),
-                               band_weight=hparams.get('band_weight', False))
+                               band_weight=hparams.get('band_weight', False),
+                               amp=out.amp, waves=out.waves, cont_weight=hparams.get('cont_weight', 0.0))
 
     @torch.no_grad()
     def epoch_snapshot(self, model):
