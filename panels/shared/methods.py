@@ -45,9 +45,12 @@ def method(name, color='#777777', text='', backbone=True):
     return add
 
 
+HIDDEN = {'refill surprise'}          # run (the detector methods start from its output) but not drawn or tabled (user 2026-12-01)
+
+
 def current(ms):
-    """The methods of saved numbers that are still built in or registered (a removed method's old column is not drawn)."""
-    return [m for m in ms if m in (*ORDER, *EXTRA, 'shuffled labels')]
+    """The methods of saved numbers that are still built in or registered and not HIDDEN (a removed method's old column is not drawn)."""
+    return [m for m in ms if m in (*ORDER, *EXTRA, 'shuffled labels') and m not in HIDDEN]
 
 
 def names(without=()):
@@ -156,3 +159,16 @@ def _dl(name):
 
 method('DeepSeparator', color='#1f78b4', text='DeepSeparator (Yu et al. 2022), trained on EEGdenoiseNet eye + muscle, per channel', backbone=False)(_dl('DeepSeparator'))
 method('1D-ResCNN', color='#e7298a', text='1D-ResCNN (Sun et al. 2020, EEGdenoiseNet benchmark), trained on EEGdenoiseNet eye + muscle, per channel', backbone=False)(_dl('1D-ResCNN'))
+
+
+def _icunet(x, env):
+    """IC-U-Net (panels/shared/icunet.py; user 2026-12-01, for the user's own comparison, not the submission). None when the montage does not fit."""
+    from panels.shared.icunet import ROOT, denoise
+    from panels.shared.ref_cache import memo_array
+    w = os.path.join(ROOT, 'icunet_state_dict.pt')
+    if denoise(x[:1], list(env.chans)) is None:
+        return None
+    return memo_array('icunet', (x,), dict(chans=list(env.chans), weights=os.path.getmtime(w), size=os.path.getsize(w), v=1), lambda: denoise(x, list(env.chans)))
+
+
+method('IC-U-Net', color='#66a61e', text='IC-U-Net (Chuang et al. 2022), pretrained by its authors (30 channels, 256 Hz), missing channels interpolated, 1-50 Hz', backbone=False)(_icunet)

@@ -21,12 +21,13 @@ from panels.core.numbers import save_npz
 from panels.shared import ica_def as D
 from panels.shared.denoise_methods import build
 from panels.shared.methods import names
+from panels.shared.noise import CLASSES
 from panels.shared.task_filter.context import filter_context
 
 PRESETS = set()
 AFTER = names(without=('raw',))      # methods that get the double-ICLabel row (a fresh ICA each)
 AFTER_FIELDS = ('art_soft', 'brain_soft', 'art_share', 'brain_share', 'art_n', 'brain_n', 'art_hard', 'brain_hard', *(f'bin{b}' for b in range(5)), 'art_abs', 'brain_abs', 'total_abs',
-                *(f'soft_{c}' for c in D.CLASS_COLS), *(f'prob_{c}' for c in D.CLASS_COLS), *(f'pbin{b}' for b in range(5)))      # soft_<class>: the fresh ICA's power weighted by ICLabel's probability of that class, as a share of raw's total power (since 2026-11-22)      # bin<b>: the hard artifact power a fresh ICA finds in the b-th fifth of the windows (ranked by raw's soft artifact share), as a share of raw's in that fifth
+                *(f'soft_{c}' for c in D.CLASS_COLS), *(f'prob_{c}' for c in D.CLASS_COLS), *(f'pbin{b}' for b in range(5)), *(f'n_{c}' for c in CLASSES))      # n_<class>: components of the fresh ICA whose hard class is <class> (user 2026-12-01: a count row; 'uncertain' = top class under the threshold)      # soft_<class>: the fresh ICA's power weighted by ICLabel's probability of that class, as a share of raw's total power (since 2026-11-22)      # bin<b>: the hard artifact power a fresh ICA finds in the b-th fifth of the windows (ranked by raw's soft artifact share), as a share of raw's in that fifth
 NB = 5
 
 
@@ -55,7 +56,7 @@ def _after(y, x, chans, ds, thr, total, scale, bin_of, ha0, keep=None, proba=Non
     return ([art.sum() / total, brain.sum() / total, art.sum() / p.sum(), brain.sum() / p.sum(), a.sum(), (cl == 'brain').sum(), p[a].sum() / total, p[cl == 'brain'].sum() / total]
             + [pa[bin_of == b].sum() / (ha0[bin_of == b].sum() / total) for b in range(NB)] + [pr[a].sum(), pr[cl == 'brain'].sum(), f]
             + list(proba.T @ pr.sum(1)) + list(proba.sum(0))
-            + [share[bin_of == b].mean() for b in range(NB)])      # pbin<b>: mean per-window soft artifact share (each window counts once) in the b-th fifth      # prob_<class>: ICLabel probability summed over components (expected component count, power not weighed)
+            + [share[bin_of == b].mean() for b in range(NB)] + [(cl == c).sum() for c in CLASSES])      # pbin<b>: mean per-window soft artifact share (each window counts once) in the b-th fifth      # prob_<class>: ICLabel probability summed over components (expected component count, power not weighed)
 
 
 def compute(ctx):

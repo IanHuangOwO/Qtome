@@ -14,7 +14,7 @@ import numpy as np
 from panels.core.numbers import load_npz
 from panels.shared.methods import current
 from panels.shared.groups import align_methods, describe, load_all, mean_se
-from panels.shared.noise import COLORS
+from panels.shared.noise import COLORS, REPORT_HIDE, REPORT_NAMES, recolor
 
 PRESETS = {'standard'}
 
@@ -44,7 +44,8 @@ def per_seed(v, key, ds):
     return np.array(out) if out else None
 
 
-def draw(ctx):
+def _draw(ctx, report=False):
+    """report=False: the panel figures and the table; report=True: the report versions only (annotation_denoise_<ds>_report.png)."""
     data = {r: align_methods(v, ('auc_loro', 'bin_removed', 'removed', 'score_loro', 'shift', 'det_loro')) for r, v in load_all(ctx.groups, load_npz, 'denoiser_ica_events.npz').items() if v}
     if not data:
         print('  no denoiser_ica_events numbers: run the pretrain panel denoiser_ica_events on each backbone'); return
@@ -114,7 +115,28 @@ def draw(ctx):
                  'to be kept).\nBottom: a detector trained on the raw segments (artifact vs background, other recordings), read on each output: the mean artifact probability of each group\'s '
                  'segments (dashed: raw). Good = lower than raw on the artifact groups, unchanged on background and clinical events.\n* fewer than %d segments per recording in that group. Right of each detector panel: the detector\'s AUC on '
                  'each output (its reliability; raw dashed). Trade-off, targeting and output shift: in the table (denoiser_ica_events.md).' % LOW)
-        fig = FIGS[ds]; fig.suptitle('\n'.join(textwrap.fill(t, 175) for t in cap.split('\n')), fontsize=9)
-        h, l = A[0, r].get_legend_handles_labels(); fig.legend(h, l, fontsize=8, loc='center right')
+        fig = FIGS[ds]; h, l = A[0, r].get_legend_handles_labels()
+        if report:                                                        # report version (user 2026-12-01): short titles, one legend below, no caption or method notes
+          L = 'abcdefghi'[3 * r:3 * r + 3]                                # one letter run across the datasets' figures (user 2026-12-02: TUAR a-c, TUEV d-f)
+          A[0, r].set_title(f'{L[0]}  {ds}: power removed per annotation group (1-45 Hz)', loc='center', fontsize=11)
+          A[1, r].set_title(f'{L[1]}  Artifact probability from a detector trained on raw segments (dashed: raw)', fontsize=10)
+          AU[r].set_title(f'{L[2]}  Detector AUC per output\n(dashed: raw; dotted: chance)', fontsize=10)
+          recolor(fig, order=shown)                                       # the report's palette (Figure 4's colours); the AUC bars follow `shown`
+          fig.legend(h, [REPORT_NAMES.get(x, x) for x in l], fontsize=9, loc='lower center', ncol=len(l), frameon=False)
+          fig.tight_layout(rect=(0, 0.05, 1, 1)); out = ctx.figure('denoise', 'annotations', f'annotation_denoise_{ds}_report.png'); fig.savefig(out, dpi=130); plt.close(fig); print(f'  -> {out}')
+          continue
+        fig.suptitle('\n'.join(textwrap.fill(t, 175) for t in cap.split('\n')), fontsize=9)
+        fig.legend(h, l, fontsize=8, loc='center right')
         fig.tight_layout(rect=describe(fig, shown, top=0.14)[:2] + (0.82, 0.93)); out = ctx.figure('denoise', 'annotations', f'annotation_denoise_{ds}.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
-    open(ctx.numbers('denoise', 'denoiser_ica_events.md'), 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
+    if not report:
+        open(ctx.numbers('denoise', 'denoiser_ica_events.md'), 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
+
+
+def draw(ctx):
+    from panels.shared import methods as M
+    _draw(ctx)
+    hid = set(REPORT_HIDE) - M.HIDDEN; M.HIDDEN |= hid                  # the report versions leave out REPORT_HIDE (user 2026-12-02: Choir recon)
+    try:
+        _draw(ctx, report=True)
+    finally:
+        M.HIDDEN -= hid
