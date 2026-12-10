@@ -46,7 +46,7 @@ def compile_dataset(ds_name: str, ds_args: dict, sample_freq: float, bandpass_fi
     loader_cls = resolve_dataset_loader(dataset_path)
     transform = BandpassResample(
         original_freq=fs_orig, sample_freq=sample_freq,
-        l_freq=bandpass_filter['l_freq'], h_freq=bandpass_filter['h_freq'],
+        l_freq=bandpass_filter['l_freq'], h_freq=bandpass_filter['h_freq'], notch_freq=bandpass_filter.get('notch'),
     )
     suffix = cache_suffix(sample_freq, bandpass_filter, pre_event_seconds, post_event_seconds, continuous_seconds)
     resample_scale = sample_freq / fs_orig  # same ratio BandpassResample.resample uses
@@ -245,7 +245,8 @@ def check_subject(dataset_path, subject_id, data_metadata, data_structure,
         }
         loader = loader_cls(config=loader_config, subject_id=subject_id,
                              desired_channel_indices=list(range(c_expected)))
-        transform = BandpassResample(original_freq=fs_orig, sample_freq=sample_freq, l_freq=l_freq, h_freq=h_freq)
+        transform = BandpassResample(original_freq=fs_orig, sample_freq=sample_freq, l_freq=l_freq, h_freq=h_freq,
+                                     notch_freq=bandpass_filter.get('notch'))
         loader.continuous_transform = transform
         subject_data = loader.get_subject_data()
         if subject_data is None:

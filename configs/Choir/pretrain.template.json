@@ -7477,7 +7477,8 @@
     "sample_freq": 200,
     "bandpass_filter": {
       "l_freq": 0.5,
-      "h_freq": 100.0
+      "h_freq": 100.0,
+      "_notch_comment": "configs/compile.json notches 50 and 60 Hz from 2026-12-09 (user). Once the notched caches (suffix _n50-60) are built, add \"notch\": [50, 60] here so new runs read them; until then this key stays out (a run would find no cache)."
     },
     "pre_event_seconds": 1.0,
     "post_event_seconds": 4.0,

@@ -4,7 +4,9 @@
     "sample_freq": 200,
     "bandpass_filter": {
       "l_freq": 0.5,
-      "h_freq": 100.0
+      "h_freq": 100.0,
+      "notch": [50, 60],
+      "_notch_comment": "User 2026-12-09: line noise notched in every cache built from now on (iirnotch Q 30 at each frequency below the native Nyquist, after the bandpass, before resampling). The cache suffix gets _n50-60, so the old caches stay and a run config reads notched caches only when its preprocess_params.bandpass_filter has the same notch."
     },
     "pre_event_seconds": 1.0,
     "post_event_seconds": 4.0,

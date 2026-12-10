@@ -133,7 +133,9 @@ Key fields (templates show defaults):
   template position for the channel name -- docs/notes/decisions/0023-real-channel-coordinates.md; the 10-10-only `grid` layout and the datasets' own
   `recorded` positions were removed 2026-10-07), `window_length`,
   `window_min_real`, `window_fraction`, `patch_length` 50, `patch_stride` 25 (50% overlap), `sample_freq` 200,
-  `bandpass_filter`, `normalization` (`trial`: one mean / std per window; `recording`: one mean / std per subject file over its real channels, dead
+  `bandpass_filter` (with `notch`: a list of line frequencies notched at compile time, iirnotch Q 30, cache suffix `_n50-60`; `configs/compile.json`
+  notches 50 and 60 Hz since 2026-12-09, user: every cache built from then on is notched; the templates add the key once those caches exist; no key = the
+  old un-notched caches, which every current backbone uses), `normalization` (`trial`: one mean / std per window; `recording`: one mean / std per subject file over its real channels, dead
   electrodes left out; the templates' value since 2026-12-02, user; a missing key = `trial`, every backbone before; the backbone's own value is saved in its
   build_config and the finetune feature cache follows it, a mismatching run config raises; the analysis panels still z-score each window and refuse a
   `recording` backbone until adapted; the 2026-11-28 one-seed test, card 2026-11-27-window-slots, found `recording` worse at 10 epochs), and `mask` (`IO/masking.py`): `masking_strategy` `mixture` (one
