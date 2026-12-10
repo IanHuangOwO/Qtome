@@ -15,7 +15,7 @@ import torch
 from torch.utils.data import Dataset
 
 from IO.channels import get_standard_coords
-from IO.dataset import build_dataset_from_config
+from IO.dataset import apply_spectral, build_dataset_from_config, reference_colour, spectral_gain
 from IO.preprocessing import cache_suffix, num_patches, slice_patches
 from model.Choir.head.extractor import TuneExtractor
 from model.factory import build_from_checkpoint
@@ -106,12 +106,59 @@ def _is_current(path, data_fp):
         return False
 
 
+def euclidean_align(x, valid, vlen, colour=None):
+    """Euclidean alignment (He and Wu 2019) of one subject's trials x [n, C, T] (already normalised): the real channels and length whitened by
+    the subject's mean channel covariance R (x' = R^-1/2 x), then each trial z-scored again over its real channels and samples. colour [k, k]
+    (k real channels): re-coloured instead, x' = colour R^-1/2 x (align 'rc', card 2026-12-10-spectral-at-use)."""
+    v = x[:, valid, :vlen].double()
+    R = torch.einsum('nct,ndt->cd', v, v) / (len(v) * vlen)
+    ev, V = torch.linalg.eigh(R)
+    W = (V / ev.clamp_min(1e-10 * ev.max()).sqrt()) @ V.T
+    v = torch.einsum('cd,ndt->nct', W if colour is None else torch.as_tensor(colour, dtype=W.dtype) @ W, v)
+    return _rezscore(x, v, valid, vlen)
+
+
+def _rezscore(x, v, valid, vlen):
+    v = (v - v.mean((1, 2), keepdim=True)) / (v.std((1, 2), keepdim=True) + 1e-8)
+    out = x.clone()
+    out[:, valid, :vlen] = v.float()
+    return out
+
+
+def spectral_align(x, valid, vlen, fs):
+    """The spectral style step of card 2026-12-10-style-content-decoder at use: each real channel's 8-band shape over the subject's trials taken
+    to the corpus reference (IO.dataset spectral_gain / apply_spectral), then each trial z-scored again."""
+    v = x[:, valid, :vlen].double()
+    return _rezscore(x, apply_spectral(v, spectral_gain(v, fs), fs), valid, vlen)
+
+
+ALIGNS = ('ea', 'rc', 'spec', 'ea_spec')   # rc = EA then the reference colour (C's input at use); spec = spectral step only
+
+
+def _selfcheck_align():
+    g = torch.Generator().manual_seed(0); x = torch.randn(40, 5, 300, generator=g); x[:, 0] *= 4; x[:, 1] += 0.5 * x[:, 0]
+    valid = torch.tensor([True] * 4 + [False]); y = euclidean_align(x, valid, 300)
+    R = torch.einsum('nct,ndt->cd', y[:, :4], y[:, :4]) / (40 * 300)
+    assert torch.allclose(R / R.diagonal().mean(), torch.eye(4), atol=0.05) and torch.equal(y[:, 4], x[:, 4])
+
+
 @torch.no_grad()
 def _build_subject(config, dataset_name, subject, backbone, device, batch_size, path, latent=False):
     sub_cfg = json.loads(json.dumps(config))
     sub_cfg['dataset_params']['finetune'] = {
         dataset_name: {**config['dataset_params']['finetune'][dataset_name], 'subject_to_use': [subject]}}
     base = build_dataset_from_config(sub_cfg, mode='finetune').base_dataset
+    ds_args = config['dataset_params']['finetune'][dataset_name]
+    align = ds_args.get('align')
+    if align:   # cards 2026-12-09-ea-loso-head, 2026-12-10-spectral-at-use; in the dataset dict, so cache_key separates it
+        assert align in ALIGNS, f"unknown align {align!r}"
+        va, vl = base.all_valid_channels[0], int(base.all_valid_length[0])
+        if align in ('ea', 'ea_spec'):
+            base.data = euclidean_align(base.data, va, vl)
+        elif align == 'rc':
+            base.data = euclidean_align(base.data, va, vl, colour=reference_colour(base.all_coords[0][va].double().numpy()))
+        if align.endswith('spec'):
+            base.data = spectral_align(base.data, va, vl, config['preprocess_params'].get('sample_freq', 200))
     pp = config['preprocess_params']
     patch_len = pp.get('patch_length', 100)
     patch_stride = pp.get('patch_stride', patch_len)
@@ -147,6 +194,8 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
             zs.append(z.half().cpu())
         out.append(amp.cpu())
     amp = torch.cat(out)
+    if ds_args.get('subject_scale'):   # each channel x tune gain over its rms across the subject's trials and patches
+        amp = amp / amp.float().pow(2).mean((0, 1), keepdim=True).sqrt().clamp_min(1e-8)
     if not torch.isfinite(amp).all() or amp.abs().max() >= 6e4:
         raise ValueError(f"subject {subject}: tune amplitudes are not finite or exceed the fp16 range "
                          f"(max abs {amp.abs().max().item():.3g})")

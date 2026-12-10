@@ -231,7 +231,38 @@ class LatentLinearEntry(_Entry):
         return torch.cat(parts, 1)
 
 
-ENTRY_TYPES = {'tune_power': TunePowerEntry, 'tune_power_smooth': TunePowerSmoothEntry, 'signed_a': SignedAEntry, 'signed_window': SignedWindowEntry, 'latent_signed': LatentSignedEntry, 'latent_linear': LatentLinearEntry,
+class LatentPowerEntry(_Entry):
+    """tune_power's form on z (card 2026-12-10-z-filter-head): spatially mixed z [B, N', K, D] -> learned (or pca) projection D -> z_dim
+    (0 = all D) -> square -> time pool (time_pool / time_rank as tune_power) -> log."""
+    source = 'latent'
+
+    def __init__(self, e):
+        super().__init__(e)
+        self.m = int(e['z_dim']) or e['latent_dim']
+        if e['latent_proj'] == 'pca' and not e['z_dim']:
+            raise ValueError("latent_power / latent_window with latent_proj 'pca' need z_dim > 0")
+        if e['z_dim']:
+            self.proj = _latent_proj(e, self.m)
+        self.time = _time_pool(e, self.m)
+
+    @staticmethod
+    def dim(e, K):
+        return _pooled_dim(e, K, int(e['z_dim']) or e['latent_dim'])
+
+    def _z(self, z):
+        return self.proj(_window(self.e, z)) if self.e['z_dim'] else _window(self.e, z)
+
+    def forward(self, z):
+        return torch.log(self.time(self._z(z).pow(2)) + 1e-12).flatten(1)
+
+
+class LatentWindowEntry(LatentPowerEntry):
+    """signed_window's form on z: the same projection and time pool, no square, no log."""
+    def forward(self, z):
+        return self.time(self._z(z)).flatten(1)
+
+
+ENTRY_TYPES = {'tune_power': TunePowerEntry, 'tune_power_smooth': TunePowerSmoothEntry, 'signed_a': SignedAEntry, 'signed_window': SignedWindowEntry, 'latent_signed': LatentSignedEntry, 'latent_linear': LatentLinearEntry, 'latent_power': LatentPowerEntry, 'latent_window': LatentWindowEntry,
                'raw_band': RawBandEntry, 'raw_signal': RawSignalEntry}
 
 
