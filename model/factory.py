@@ -1,5 +1,6 @@
 import torch
 from model.Choir.plugin import PLUGIN as CHOIR_PLUGIN
+from model.Split.plugin import PLUGIN as SPLIT_PLUGIN
 from IO.channels import resolve_canonical_channels
 from IO.config import legacy, legacy_ckpt
 
@@ -8,6 +9,7 @@ from IO.config import legacy, legacy_ckpt
 # needs editing.
 MODEL_REGISTRY = {
     'Choir': CHOIR_PLUGIN,
+    'Split': SPLIT_PLUGIN,   # card 2026-12-10-style-content-decoder fork A (working name)
 }
 
 
