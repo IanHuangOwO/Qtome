@@ -27,6 +27,31 @@ def unpack_batch(batch, device):
     return x, coords, time_idx, bool_masked_pos, valid_channels
 
 
+def model_inputs(batch, device, model):
+    """Extra model inputs from the batch dict (trial_easpec2raw: the recording's style, card 2026-12-10-style-encoder-v2), the same channels
+    dropped as unpack_batch (both axes of the correlation), for a model that declares accepts_style; {} otherwise, so Choir is called as before."""
+    if not getattr(model, 'accepts_style', False) or not isinstance(batch[4], dict) or 'style' not in batch[4]:
+        return {}
+    keep = batch[5].any(0)
+    return {'style': batch[4]['style'][:, keep].to(device), 'style_corr': batch[4]['style_corr'][:, keep][:, :, keep].to(device)}
+
+
+def recon_target(batch, x, device):
+    """What the loss reconstructs: the input x, or the dataset's separate target (normalization trial_ea2raw / trial_raw2rc, IO/wrappers.py), the same channels dropped as unpack_batch."""
+    if not isinstance(batch[4], dict):
+        return x
+    return batch[4]['target'][:, batch[5].any(0)].to(device)
+
+
+def noise_targets(batch, device):
+    """The batch's ICA targets of the noise tunes ({} without preprocess_params.noise_targets): {'noise': (target [B, Q, C, N, L], guided [B, Q])}, the same channels dropped as unpack_batch."""
+    if not isinstance(batch[4], (list, tuple)):
+        return {}
+    target, guided = batch[4]
+    keep = batch[5].any(0)
+    return {'noise': (target[:, :, keep].to(device), guided.to(device))}
+
+
 def _ratio_terms(metrics):
     """'<name>_num' / '<name>_den' pairs (epoch means of per-batch sums) -> '<name>' = their ratio, the ratio over
     the whole epoch rather than a mean of per-batch ratios (Choir's per-band recon error)."""
@@ -54,8 +79,8 @@ def train_one_epoch(model, trainer, data_loader, optimizer, scaler, device, epoc
         optimizer.zero_grad()
 
         with torch.amp.autocast(device_type='cuda'):
-            out = model(x, coords, time_idx, bool_masked_pos=bool_masked_pos, valid_channels=valid_channels)
-            l_total, l_masked, l_unmasked = trainer.compute_loss(model, x, out, bool_masked_pos, **loss_hparams)
+            out = model(x, coords, time_idx, bool_masked_pos=bool_masked_pos, valid_channels=valid_channels, **model_inputs(batch, device, model))
+            l_total, l_masked, l_unmasked = trainer.compute_loss(model, recon_target(batch, x, device), out, bool_masked_pos, **loss_hparams, **noise_targets(batch, device))
         # A non-finite loss must never reach backward (see nonfinite_step_report):
         # backwarding a non-finite loss can leave NaN parameters, which nothing recovers
         # from. update_diagnostics is skipped too — it folds `out` into EMA buffers.
@@ -117,8 +142,8 @@ def validate_one_epoch(model, trainer, data_loader, device, masked, **loss_hpara
                 bool_masked_pos = None
 
             with torch.amp.autocast(device_type='cuda'):
-                out = model(x, coords, time_idx, bool_masked_pos=bool_masked_pos, valid_channels=valid_channels)
-                l_total, l_masked, l_unmasked = trainer.compute_loss(model, x, out, bool_masked_pos, **loss_hparams)
+                out = model(x, coords, time_idx, bool_masked_pos=bool_masked_pos, valid_channels=valid_channels, **model_inputs(batch, device, model))
+                l_total, l_masked, l_unmasked = trainer.compute_loss(model, recon_target(batch, x, device), out, bool_masked_pos, **loss_hparams, **noise_targets(batch, device))
             trainer.update_diagnostics(model, out)
 
             totals["loss"]     += l_total.item()

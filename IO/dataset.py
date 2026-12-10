@@ -1,6 +1,7 @@
 import os
 import json
 import random
+import re
 import zlib
 import numpy as np
 import torch
@@ -41,6 +42,171 @@ def channel_stats(cache_path, data):
     return n, s, ss
 
 
+EA_SHRINK = 0.05   # card 2026-12-09-recording-ea: R -> (1 - a) R + a mean-eigenvalue I, so rank-deficient (average-referenced, bridged,
+                   # interpolated) recordings are amplified at most 1 / sqrt(a) ~ 4.5x in their null direction
+
+
+def channel_cov(cache_path, data):
+    """Per native channel (n, sum [C], cross-products [C, C]) over every trial and sample of a compiled subject file, float64, stored once in
+    <dataset>/cache_stats/<file>.cov.npz (same key and atomic write as channel_stats)."""
+    d_cache, name = os.path.split(cache_path)
+    folder = os.path.join(os.path.dirname(d_cache), 'cache_stats'); os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name[:-4] + '.cov.npz'); st = os.stat(cache_path); key = np.array([st.st_size, st.st_mtime_ns], np.int64)
+    if os.path.exists(path):
+        try:
+            with np.load(path) as z:
+                if np.array_equal(z['key'], key):
+                    return float(z['n']), z['s'], z['xx']
+        except Exception:
+            pass
+    d = np.asarray(data, np.float64); n = float(d.shape[0] * d.shape[2])
+    s = d.sum((0, 2)); xx = np.einsum('nct,ndt->cd', d, d)
+    tmp = f'{path}.{os.getpid()}.tmp.npz'; np.savez(tmp, key=key, n=n, s=s, xx=xx); os.replace(tmp, path)
+    return n, s, xx
+
+
+def euclidean_whitener(n, s, xx, A):
+    """Euclidean alignment (He and Wu 2019) for one recording: A [k, C] maps the native channels to the k channels the dataset keeps (a
+    selection, or the > 64-channel interpolation). Returns (mu [k], W [k, k]) with W = R_shrunk^(-1/2), R the covariance of A x."""
+    mu = s / n; C = xx / n - np.outer(mu, mu)
+    R = A @ C @ A.T; R = (1 - EA_SHRINK) * R + EA_SHRINK * np.trace(R) / len(R) * np.eye(len(R))
+    ev, V = np.linalg.eigh(R); ev = np.clip(ev, 1e-12 * ev.max(), None)
+    return A @ mu, (V / np.sqrt(ev)) @ V.T
+
+
+REF_LAMBDA_M = 0.153   # card 2026-12-09-recolour: the corpus mean channel correlation against template distance fits exp(-d / 15.3 cm)
+                       # (46 notched datasets, within 0.03 up to 15 cm; docs/files/2026-12-09-recolour/fit_lambda.py)
+
+
+def reference_colour(coords):
+    """R_ref^(1/2) for channels at coords [k, 3] (m), R_ref = exp(-distance / REF_LAMBDA_M): trial_rc maps every recording to this one
+    covariance (x' = R_ref^(1/2) R^(-1/2) x), so subjects share the corpus' average scalp geometry instead of their own."""
+    D = np.linalg.norm(coords[:, None] - coords[None], axis=-1)
+    ev, V = np.linalg.eigh(np.exp(-D / REF_LAMBDA_M)); ev = np.clip(ev, 0, None)
+    return (V * np.sqrt(ev)) @ V.T
+
+
+SPEC_EDGES = (1, 2, 4, 6, 8, 10, 13, 20, 45)   # card 2026-12-10-style-content-decoder: 8 bands of the spectral style
+SPEC_REF = (0.247, 0.237, 0.082, 0.05, 0.046, 0.066, 0.066, 0.085)   # corpus median 8-band power shape (276 notched pretrain files, raw
+                                                                     # channels; docs/files/2026-12-10-style-content-decoder/prep_checks.md)
+SPEC_CLAMP = 4.0   # gains limited to [1/4, 4]: 0.9% of channel-band gains of the corpus fall outside
+
+
+def spectral_gain(x, fs):
+    """Spectral style of one recording / subject: x [n, C, T] (real channels and samples only) -> per-channel gain g [C, 8] that takes the
+    channel's mean 8-band power shape (each band's power over the 1-45 Hz total) to SPEC_REF, sqrt(ref / own), clamped."""
+    x = torch.as_tensor(x, dtype=torch.float64)
+    f = torch.fft.rfftfreq(x.shape[-1], 1 / fs); P = torch.fft.rfft(x * torch.hann_window(x.shape[-1], dtype=x.dtype), dim=-1).abs().pow(2).mean(0)
+    bp = torch.stack([P[:, (f >= lo) & (f < hi)].sum(-1) for lo, hi in zip(SPEC_EDGES[:-1], SPEC_EDGES[1:])], -1)        # [C, 8]
+    shape = bp / bp.sum(-1, keepdim=True).clamp_min(1e-30)
+    return (torch.tensor(SPEC_REF, dtype=x.dtype) / shape.clamp_min(1e-30)).sqrt().clamp(1 / SPEC_CLAMP, SPEC_CLAMP)
+
+
+def channel_band_cov(cache_path, data, fs):
+    """Per band of SPEC_EDGES the channels' cross-spectrum [8, C, C] (Hann-windowed rfft of every row, summed over the band's bins and the rows),
+    float64, over every row of a compiled subject file; stored once in <dataset>/cache_stats/<file>.bandcov.npz (key and atomic write as
+    channel_cov). diag(M S_b M^T) is band b's power of the mixed channels M x: the spectral style of any spatial transform of the recording."""
+    d_cache, name = os.path.split(cache_path)
+    folder = os.path.join(os.path.dirname(d_cache), 'cache_stats'); os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name[:-4] + '.bandcov.npz'); st = os.stat(cache_path); key = np.array([st.st_size, st.st_mtime_ns], np.int64)
+    if os.path.exists(path):
+        try:
+            with np.load(path) as z:
+                if np.array_equal(z['key'], key):
+                    return z['S']
+        except Exception:
+            pass
+    T = data.shape[-1]; f = np.fft.rfftfreq(T, 1 / fs); S = np.zeros((len(SPEC_EDGES) - 1, data.shape[1], data.shape[1]))
+    for i in range(0, len(data), 64):
+        X = np.fft.rfft(np.asarray(data[i:i + 64], np.float64) * np.hanning(T), axis=-1)
+        for b, (lo, hi) in enumerate(zip(SPEC_EDGES[:-1], SPEC_EDGES[1:])):
+            Xb = X[..., (f >= lo) & (f < hi)]; S[b] += np.einsum('ncf,ndf->cd', Xb, Xb.conj()).real
+    tmp = f'{path}.{os.getpid()}.tmp.npz'; np.savez(tmp, key=key, S=S); os.replace(tmp, path)
+    return S
+
+
+def gain_from_bandpower(bp):
+    """bp [C, 8] band powers -> per-channel gain [C, 8] to SPEC_REF's shape, sqrt(ref / own shape), clamped (spectral_gain's rule)."""
+    bp = np.asarray(bp, np.float64); shape = bp / np.clip(bp.sum(-1, keepdims=True), 1e-30, None)
+    return np.clip(np.sqrt(np.asarray(SPEC_REF) / np.clip(shape, 1e-30, None)), 1 / SPEC_CLAMP, SPEC_CLAMP)
+
+
+def style_features(C, S, ok):
+    """The recording's style per channel (card 2026-12-10-style-encoder-v2): C [k, k] covariance and S [8, k, k] band cross-spectra of the
+    target's channels, ok [k] the non-dead ones -> (features [k, 11], correlation [k, k]). Features: log level relative to the recording's mean
+    channel, the 8-band log shape (log band power minus its log sum), the 1/f slope and relative offset of log band power against log band centre."""
+    d = np.clip(np.diag(C), 1e-30, None); lev = np.log(d); lev = lev - lev[ok].mean()
+    bp = np.log(np.clip(np.einsum('bcc->cb', S), 1e-30, None)); shape = bp - np.log(np.exp(bp).sum(-1, keepdims=True))
+    lc = np.log([(a + b) / 2 for a, b in zip(SPEC_EDGES[:-1], SPEC_EDGES[1:])]); A = np.stack([lc, np.ones_like(lc)], 1)
+    slope, off = np.linalg.lstsq(A, bp.T, rcond=None)[0]; off = off - off[ok].mean()
+    corr = C / np.sqrt(np.outer(d, d))
+    return np.concatenate([lev[:, None], shape, slope[:, None], off[:, None]], 1), corr
+
+
+def apply_spectral(x, g, fs, inverse=False):
+    """x [n, C, T] times each channel's zero-phase gain curve (g [C, 8] at the band centres, linear in between, flat beyond the end bands),
+    1 / curve with inverse; FFT over the trial zero-padded to 2T, so the filter's tail spills into the padding instead of wrapping round."""
+    x = torch.as_tensor(x); T = x.shape[-1]; f = torch.fft.rfftfreq(2 * T, 1 / fs, dtype=torch.float64)
+    mid = torch.tensor([(a + b) / 2 for a, b in zip(SPEC_EDGES[:-1], SPEC_EDGES[1:])], dtype=torch.float64)
+    G = torch.stack([torch.from_numpy(np.interp(f.numpy(), mid.numpy(), gc.numpy())) for gc in torch.as_tensor(g, dtype=torch.float64)])
+    G = 1 / G if inverse else G
+    X = torch.fft.rfft(torch.cat([x.double(), torch.zeros_like(x, dtype=torch.float64)], -1), dim=-1) * G
+    return torch.fft.irfft(X, 2 * T, dim=-1)[..., :T].to(x.dtype)
+
+
+def visible_input(raw, hid, vis, patch_len, patch_stride, span=None):
+    """Card 2026-12-10-remix-decoder: the model input of trial_visspec2raw. raw [Nc, T] the window on the slots (raw, unnormalised); hid [Nc, N]
+    bool the hidden tokens (None = none: then equal to the trial_easpec input); vis = (live slots [k], R [k, k], S [8, k, k], fs) of the
+    recording; span = (start, end) of the window's real samples (EEGDataset.row_valid_start / _end): as in trial_easpec the whole window,
+    zero padding included, is whitened, filtered and z-scored, then the padding is set back to 0 (window_continuous_signal). Per patch, its visible live channels are whitened among themselves over the whole window (R_VV^-1/2, 5% shrinkage), get the
+    spectral step (gains from W S_VV W) and the per-trial z-score over them; that patch's tokens are taken from it. Hidden and padded tokens 0.
+    -> x [Nc, N, L]. Every caller (PretrainDataset, the eval scripts) passes the mask it actually applies."""
+    from IO.preprocessing import slice_patches
+    slots, R, S, fs = vis; Nc, T = raw.shape; a, b = (0, T) if span is None else (int(span[0]), int(span[1]))
+    N = (T - patch_len) // patch_stride + 1
+    x = torch.zeros(Nc, N, patch_len)
+    h = torch.zeros(len(slots), N, dtype=torch.bool) if hid is None else hid[slots].bool()
+    for pat in torch.unique(h.T, dim=0):                                     # one distinct hidden set per group of patches
+        cols = (h.T == pat).all(1); vi = (~pat).nonzero().flatten()
+        if len(vi) == 0:
+            continue
+        Rv = R[vi][:, vi].double().numpy(); _, W = euclidean_whitener(1.0, np.zeros(len(vi)), Rv, np.eye(len(vi)))
+        xw = torch.einsum('cd,dt->ct', torch.from_numpy(W), raw[slots[vi]].double())
+        g = gain_from_bandpower(np.einsum('cd,bde,ce->cb', W, S[:, vi][:, :, vi].double().numpy(), W))
+        xw = apply_spectral(xw[None], g, fs)[0].numpy()
+        full = torch.zeros(len(vi), T); full[:, a:b] = torch.from_numpy((xw - xw.mean()) / (xw.std() + 1e-8))[:, a:b].float()   # Normalizer._normalize
+        p = slice_patches(full, patch_len, patch_stride)[0]                  # [kv, N, L]
+        x[slots[vi][:, None], cols.nonzero().flatten()[None]] = p[:, cols]
+    return x
+
+
+def _selfcheck_spectral():
+    g0 = torch.Generator().manual_seed(0); t = torch.arange(1000) / 200
+    x = torch.randn(30, 3, 1000, generator=g0, dtype=torch.float64) + 3 * torch.sin(2 * np.pi * 10 * t)       # strong alpha on every channel
+    g = spectral_gain(x, 200); y = apply_spectral(x, g, 200)
+    off = lambda s: (spectral_gain(s, 200).log().abs().mean())                                                  # 0 = SPEC_REF's shape
+    assert off(y) < 0.5 * off(x), (off(x), off(y))
+    assert torch.allclose(apply_spectral(x, torch.ones(3, 8), 200), x, atol=1e-10)                             # unit gain = identity
+    back = apply_spectral(y, g, 200, inverse=True)                                                              # edges: tails cut at T
+    err = (back - x).pow(2).mean() / x.pow(2).mean(); mid = (back - x)[..., 200:800].pow(2).mean() / x.pow(2).mean()
+    assert err < 0.02 and mid < 1e-3, (float(err), float(mid))
+
+
+def _selfcheck_whitener():
+    rng = np.random.default_rng(0); x = rng.normal(size=(30, 6, 400)); x[:, 0] *= 5; x[:, 1] += x[:, 0]; x -= x.mean(1, keepdims=True)  # avg ref
+    n, s, xx = float(30 * 400), x.sum((0, 2)), np.einsum('nct,ndt->cd', x, x)
+    mu, W = euclidean_whitener(n, s, xx, np.eye(6)); y = np.einsum('cd,ndt->nct', W, x - mu[:, None])
+    R = np.einsum('nct,ndt->cd', y, y) / n
+    assert np.isfinite(y).all() and np.abs(y).max() < 50 and np.abs(np.diag(R)[:6] - 1).max() < 0.8, np.diag(R)
+    x = np.einsum('cd,ndt->nct', np.eye(6) + 0.3 * rng.normal(size=(6, 6)), rng.normal(size=(30, 6, 400)))   # mixed, well conditioned (shrinkage ~ exact)
+    n, s, xx = float(30 * 400), x.sum((0, 2)), np.einsum('nct,ndt->cd', x, x)
+    coords = rng.normal(size=(6, 3)) * 0.05; Rr = reference_colour(coords)
+    mu, W = euclidean_whitener(n, s, xx, np.eye(6)); y = np.einsum('cd,ndt->nct', Rr @ W, x - mu[:, None])
+    R = np.einsum('nct,ndt->cd', y, y) / n; Rref = Rr @ Rr
+    assert np.allclose(Rref, np.exp(-np.linalg.norm(coords[:, None] - coords[None], axis=-1) / REF_LAMBDA_M), atol=1e-6)
+    assert np.abs(R - Rref).max() < 0.1, np.abs(R - Rref).max()   # re-coloured covariance = the reference (up to the 5% shrinkage)
+
+
 class EEGDataset(Dataset):
     """
     Loads EEG data from multiple subjects/datasets into one tensor on the canonical channel slots. When assemble_trials=True
@@ -66,6 +232,9 @@ class EEGDataset(Dataset):
         self.assembly_params = assembly_params or {}
 
         all_data_chunks: List[torch.Tensor] = []
+        all_target_chunks: List[Optional[torch.Tensor]] = []   # trial_ea2raw / trial_raw2rc only: the reconstruction target, else None
+        self.all_vis: List[Optional[tuple]] = []               # trial_visspec2raw only: per task (live slots [k], R [k, k], S [8, k, k], fs) in the raw channel space
+        self.all_style: List[Optional[tuple]] = []             # trial_easpec2raw only: per task (features [Nc, 11], correlation [Nc, Nc]) of the recording
         all_label_chunks: List[torch.Tensor] = []
         all_subject_chunks: List[torch.Tensor] = []
         all_dataset_names: List[str] = []
@@ -87,6 +256,9 @@ class EEGDataset(Dataset):
                 continue
 
             all_data_chunks.append(result['data'])
+            all_target_chunks.append(result.get('target'))
+            self.all_style.append(result.get('style'))
+            self.all_vis.append(result.get('vis'))
             all_label_chunks.append(result['labels'])
             all_subject_chunks.append(torch.full((len(result['data']),), int(result['subject_id']), dtype=torch.long))
             all_dataset_names.extend([result['dataset_name']] * len(result['data']))
@@ -110,6 +282,9 @@ class EEGDataset(Dataset):
             standardized.append(d)
 
         self.data = torch.cat(standardized)
+        # trial_ea2raw / trial_raw2rc: the signal the pretrain loss reconstructs (raw / re-coloured, per-trial z-scored), row for row with self.data; None otherwise
+        self.target = (torch.cat([torch.nn.functional.pad(d, (0, max_T - d.shape[-1])) for d in all_target_chunks])
+                       if all_target_chunks and all_target_chunks[0] is not None else None)
         self.labels = torch.cat(all_label_chunks)
         self.subject_data = torch.cat(all_subject_chunks)
         self.dataset_names = all_dataset_names
@@ -148,6 +323,15 @@ class EEGDataset(Dataset):
         cache_path, npz = self._read_cache(ds_config, subject_id, task['cache_suffix'])
         data_np = npz['data']
         recording = getattr(transform, 'mode', 'trial') == 'recording'
+        mode = getattr(transform, 'mode', 'trial')
+        if mode == 'trial_visspec2raw' and not self.assemble_trials:   # finetune / per-trial use: no mask, so the trial_easpec input (card 2026-12-10-remix-decoder)
+            mode = 'trial_easpec'
+        vis = mode == 'trial_visspec2raw'   # pretrain: the raw window kept, whitened per visible set after masking (PretrainDataset, visible_input)
+        ea = mode in ('trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw')
+        rc = mode in ('trial_rc', 'trial_raw2rc', 'trial_rcspec')
+        spec = mode in ('trial_easpec', 'trial_rcspec', 'trial_easpec2raw')   # card 2026-12-10-style-content-decoder fork A: then each channel's spectral shape to SPEC_REF
+        two = mode in ('trial_ea2raw', 'trial_raw2rc', 'trial_easpec2raw', 'trial_visspec2raw')   # separate pretrain target: whitened in -> raw out, or raw in -> re-coloured out (card 2026-12-09-raw-to-recolour)
+        file_cov = channel_cov(cache_path, data_np) if ea or vis else None   # whole file, before any row subset
         file_stats = channel_stats(cache_path, data_np) if recording or self.assemble_trials else None   # whole file, before any row subset
         n_all, T_all = data_np.shape[0], data_np.shape[-1]
         valid_start = npz['valid_start'] if 'valid_start' in npz else np.zeros(n_all, np.int64)   # older caches: every trial fully real
@@ -172,25 +356,73 @@ class EEGDataset(Dataset):
             target_pos, named = list(range(self.Nc)), [True] * self.Nc
             flat = torch.zeros(self.Nc, dtype=torch.bool)
 
+        target = raw_data.clone() if two else None
+        style = None
+        if mode in ('trial_easpec2raw', 'trial_visspec2raw'):   # card 2026-12-10-style-encoder-v2: the recording's style, in the target's (raw) channel space
+            fs_ = int(re.search(r'_fs(\d+)_', os.path.basename(cache_path)).group(1)); n_, s_, xx_ = file_cov; idx_ = np.asarray(ds_indices)
+            Wr = W if plan['interp'] else np.eye(len(idx_))                    # native ds_indices -> the target's channels
+            mu_ = s_[idx_] / n_; Cr = Wr @ (xx_[np.ix_(idx_, idx_)] / n_ - np.outer(mu_, mu_)) @ Wr.T
+            Sr = np.einsum('cd,bde,fe->bcf', Wr, channel_band_cov(cache_path, npz['data'], fs_)[:, idx_][:, :, idx_], Wr)
+            style = style_features(Cr, Sr, (~flat).numpy())
+            if vis:
+                ok_ = (~flat).numpy(); vis = (torch.as_tensor(np.asarray(target_pos)[ok_]), torch.from_numpy(Cr[np.ix_(ok_, ok_)]).float(),
+                                              torch.from_numpy(Sr[:, ok_][:, :, ok_]).float(), fs_)
+        if ea:   # whiten the kept channels by the recording's covariance (the dead ones are left out, and become padding below)
+            n_, s_, xx_ = file_cov; idx = np.asarray(ds_indices)
+            if plan['interp']:
+                keep = np.ones(len(W), bool)   # W [Nc, len(ds_indices)]: the interpolation above
+                _, Wh = euclidean_whitener(n_, s_[idx], xx_[np.ix_(idx, idx)], W)
+            else:
+                keep = ~flat.numpy(); sel = idx[keep]
+                _, Wh = euclidean_whitener(n_, s_[sel], xx_[np.ix_(sel, sel)], np.eye(len(sel)))
+            if rc:   # card 2026-12-09-recolour: then to the shared reference covariance at the kept channels' template positions
+                Wh = reference_colour(np.asarray(coords_np, np.float64)[keep]) @ Wh
+            xk = raw_data[:, torch.from_numpy(keep)].double()   # no mean removed (bandpassed, ~0): zero padding inside a trial stays zero
+            xk = torch.einsum('cd,ndt->nct', torch.from_numpy(Wh), xk)
+            if spec:   # gains from the whole file's band cross-spectra through the same Wh; shortcut: applied per row (zero-padded FFT), the
+                       # filter's tail is cut at each row's ends (1% of the power in the self-check), upgrade to whole-run rows when those exist
+                fs = int(re.search(r'_fs(\d+)_', os.path.basename(cache_path)).group(1)); src = idx if plan['interp'] else sel
+                S = channel_band_cov(cache_path, npz['data'], fs)[:, src][:, :, src]
+                M = Wh @ W if plan['interp'] else Wh                      # native kept channels -> output (> 64 channels: through the interpolation W)
+                xk = apply_spectral(xk, gain_from_bandpower(np.einsum('cd,bde,ce->cb', M, S, M)), fs)
+            raw_data[:, torch.from_numpy(keep)] = xk.float()
+        if mode == 'trial_raw2rc':   # the model reads the raw signal and reconstructs the re-coloured one
+            raw_data, target = target, raw_data
+
         # Normalise the REAL channels before padding: zero-filled missing slots would otherwise enter a trial's mean / std,
         # which would skew scale by how many channels a dataset lacks (BNCI2014001 is ~2/3 padding).
+        raw_keep = raw_data.clone() if vis else None   # trial_visspec2raw: the input stays raw (volts) until a mask is drawn; only the target is z-scored
         if transform is not None:
             if recording:   # one mean / std for the recording: the stored sums over its real (non-flat) channels, every trial
                 sel = np.asarray(ds_indices)[~flat_native.numpy()]; n, s, ss = (v[sel].sum() for v in file_stats)
                 mu = s / n; raw_data = transform(raw_data, stats=(mu, np.sqrt(max(ss / n - mu * mu, 0.0))))
-            else:
+            elif not flat.any():
                 raw_data = transform(raw_data)
+                target = transform(target) if target is not None else None
+            else:   # dead electrodes (zeroed below) stay out of the trial's mean / std (card 2026-12-10-style-encoder-v2: LSE_IndiaTanzania, 46 of 60 dead)
+                live = ~flat; raw_data[:, live] = transform(raw_data[:, live])
+                if target is not None:
+                    target[:, live] = transform(target[:, live])
+        if vis:
+            raw_data = raw_keep
         valid_length = raw_data.shape[-1]  # real (non-padded) length for finetune's per-trial mask
 
         padded = torch.zeros((N, self.Nc, valid_length), dtype=torch.float32)
         padded[:, target_pos, :] = raw_data
+        if target is not None:
+            target_padded = torch.zeros_like(padded); target_padded[:, target_pos, :] = target
         if self.assemble_trials:
-            padded, labels, row_valid_start, row_valid_end = window_continuous_signal(
-                padded, self.assembly_params.get('window_length', padded.shape[-1]), ds_name, subject_id,
+            cut = lambda sig: window_continuous_signal(
+                sig, self.assembly_params.get('window_length', sig.shape[-1]), ds_name, subject_id,
                 valid_ranges=list(zip(valid_start.tolist(), valid_end.tolist())),
                 min_real_fraction=self.assembly_params.get('window_min_real', 0.5))
+            padded, labels, row_valid_start, row_valid_end = cut(padded)
+            if target is not None:
+                target_padded = cut(target_padded)[0]                 # the same windows: the cut depends on the shape and bounds only
             if sel_windows is not None:                       # the windows picked in _pick_rows, among those of the cut trials
                 padded, labels = padded[sel_windows], labels[sel_windows]
+                if target is not None:
+                    target_padded = target_padded[sel_windows]
                 row_valid_start, row_valid_end = row_valid_start[sel_windows], row_valid_end[sel_windows]
         else:   # one row per trial, the cache's own bounds (cross-subject max_T padding comes later, via all_valid_length)
             labels = torch.from_numpy((npz['labels'] if rows is None else npz['labels'][rows]).astype(np.int64))
@@ -199,7 +431,14 @@ class EEGDataset(Dataset):
 
         task_coords, valid_channels, named_slots = self._slot_layout(target_pos, named, coords_np, flat)
         padded[:, [target_pos[i] for i in flat.nonzero().flatten().tolist()]] = 0          # dead electrodes become padding
-        return {'data': padded, 'labels': labels, 'dataset_name': ds_name, 'subject_id': subject_id, 'coords': task_coords,
+        if target is not None:
+            target_padded[:, [target_pos[i] for i in flat.nonzero().flatten().tolist()]] = 0
+        if style is not None:                                                  # on the slots; dead electrodes and padding stay 0
+            f_, r_ = style; ok = ~flat.numpy(); pos = np.asarray(target_pos)
+            sf = torch.zeros(self.Nc, f_.shape[1]); sf[pos[ok]] = torch.from_numpy(f_[ok]).float()
+            sc = torch.zeros(self.Nc, self.Nc); sc[np.ix_(pos[ok], pos[ok])] = torch.from_numpy(r_[np.ix_(ok, ok)]).float()
+            style = (sf, sc)
+        return {'vis': vis or None, 'style': style, 'target': target_padded if target is not None else None, 'data': padded, 'labels': labels, 'dataset_name': ds_name, 'subject_id': subject_id, 'coords': task_coords,
                 'valid_channels': valid_channels, 'named_slots': named_slots, 'valid_length': valid_length,
                 'row_valid_start': row_valid_start, 'row_valid_end': row_valid_end}
 
@@ -257,7 +496,7 @@ class EEGDataset(Dataset):
         if self.assemble_trials:
             n_, s_, ss_ = (torch.from_numpy(v[np.asarray(ds_indices)]) for v in file_stats)
             ch_std = (((ss_ - s_ * s_ / n_) / (n_ - 1)).clamp(min=0) ** 0.5).float()                 # unbiased, as torch.std over (trials, samples)
-            flat = ch_std < FLAT_RATIO * ch_std.median()
+            flat = (ch_std == 0) | (ch_std < FLAT_RATIO * ch_std.median())   # == 0: an all-zero channel when most are (LSE_IndiaTanzania: 46 of 60, median 0), card 2026-12-10-style-encoder-v2
             if flat.any():
                 print(f"  [{ds_name} S{subject_id}] flat channels -> padding: {[labels[i] for i in flat.nonzero().flatten().tolist()]}")
         return flat

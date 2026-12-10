@@ -32,9 +32,10 @@ class BandpassResample:
                 sos = scipy.signal.butter(4, [self.l_freq, self.h_freq], btype='bandpass', fs=self.original_freq, output='sos')
             x = scipy.signal.sosfiltfilt(sos, x, axis=-1)
 
-        if self.notch_freq is not None:
-            b, a = scipy.signal.iirnotch(self.notch_freq, 30.0, fs=self.original_freq)
-            x = scipy.signal.filtfilt(b, a, x, axis=-1)
+        for f0 in ([self.notch_freq] if np.isscalar(self.notch_freq) else self.notch_freq or []):   # line noise (compile_params.bandpass_filter.notch, user 2026-12-09)
+            if f0 < self.original_freq / 2:
+                b, a = scipy.signal.iirnotch(f0, 30.0, fs=self.original_freq)
+                x = scipy.signal.filtfilt(b, a, x, axis=-1)
 
         if self.sample_freq != self.original_freq:
             new_num_samples = int(x.shape[-1] * self.sample_freq / self.original_freq)
@@ -59,7 +60,7 @@ class Normalizer:
         whole recording file over its real channels (IO/dataset.py channel_stats), so windows keep their sizes relative to the recording."""
         if isinstance(x, torch.Tensor):
             x = x.cpu().numpy()
-        if self.mode == 'trial':
+        if self.mode in ('trial', 'trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_visspec2raw'):   # trial_ea / trial_rc: the dataset whitened / re-coloured the recording first (IO/dataset.py euclidean_whitener)
             return torch.from_numpy(self._normalize(x)).float()
         if stats is None:
             raise ValueError("'recording' normalisation needs the recording's stats (IO/dataset.py channel_stats)")
@@ -73,12 +74,17 @@ class Normalizer:
         return (x - mean) / (std + 1e-8)
 
 
-NORMALIZATIONS = ('trial', 'recording')
+NORMALIZATIONS = ('trial', 'recording', 'trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_visspec2raw')   # trial_ea: card 2026-12-09-recording-ea; trial_rc: card 2026-12-09-recolour;
+                                                                                  # trial_ea2raw: trial_ea input, the trial-normalised raw signal as the pretrain target (not run);
+                                                                                  # trial_raw2rc: card 2026-12-09-raw-to-recolour, the raw input, trial_rc's signal as the target
+                                                                                  # trial_easpec / trial_rcspec: trial_ea / trial_rc, then each channel's spectral shape to the corpus reference (card 2026-12-10-style-content-decoder);
+                                                                                  # trial_easpec2raw: trial_easpec input, the raw signal as the target, and the recording's style features (card 2026-12-10-style-encoder-v2)
 
 
 def build_normalizer_from_config(config: dict) -> Normalizer:
     """preprocess_params.normalization: 'trial' (default when the key is missing: every backbone up to 2026-12-02) or 'recording'
-    (per subject file, the templates' value since 2026-12-02). Fixed / robust / none were removed 2026-10-07 (never used)."""
+    (per subject file, the templates' value since 2026-12-02) or 'trial_ea' (the file's channels whitened by its covariance, then 'trial') or 'trial_rc' (whitened, then re-coloured to the shared
+    reference correlation exp(-distance / REF_LAMBDA_M) of IO/dataset.py, then 'trial'). Fixed / robust / none were removed 2026-10-07 (never used)."""
     return Normalizer(config.get('preprocess_params', {}).get('normalization', 'trial'))
 
 
@@ -95,6 +101,8 @@ def cache_suffix(sample_freq, bandpass_filter: dict, pre_event_seconds: float = 
     cache_dataset.py / IO/loader.py's cut_event_window)."""
     l_freq, h_freq = bandpass_filter['l_freq'], bandpass_filter['h_freq']
     suffix = f"fs{sample_freq}_bp{l_freq}-{h_freq}"
+    if bandpass_filter.get('notch'):   # notched caches get their own files (user 2026-12-09); no key = the old caches
+        suffix += '_n' + '-'.join(f'{f:g}' for f in bandpass_filter['notch'])
     if continuous_seconds:   # event-free compile: every recording cut into fixed windows, events ignored
         return suffix + f"_cont{continuous_seconds:g}"
     if pre_event_seconds or post_event_seconds:

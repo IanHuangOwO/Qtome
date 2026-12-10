@@ -1,4 +1,7 @@
 """The training-time views of an EEGDataset: PretrainDataset (windows -> patches with masks), FinetuneDataset (trials), and the montage-batching sampler."""
+import os
+
+import numpy as np
 import torch
 from torch.utils.data import Dataset, Sampler
 from typing import List, Dict, Optional, Any
@@ -22,7 +25,7 @@ class PretrainDataset(Dataset):
       coords:         [C, 3]
       mask:           [C * P] bool
       time_indices:   [P]
-      label:          scalar
+      label:          scalar, or (noise targets [Q, C, P, L], guided [Q]) with preprocess_params.noise_targets
       valid_channels: [C] bool, True = real (not zero-padded) channel
     """
     def __init__(
@@ -43,6 +46,7 @@ class PretrainDataset(Dataset):
         # assembled window's zero tail (window_continuous_signal), patches that start past
         # the window's real content. Fixed after construction; every mask is drawn inside it.
         self._valid_masks = self._build_valid_masks()
+        self._noise = self._load_noise_targets(getattr(base_dataset, 'assembly_params', None) or {})
         self.set_masking(masking_strategy or build_masking_strategy_from_config({}))
 
         n = len(base_dataset)
@@ -50,6 +54,36 @@ class PretrainDataset(Dataset):
         print(f"  {n} trials | {self.num_patches} patches/trial (patch_len={self.patch_len}, "
               f"patch_stride={self.patch_stride}) | {self.masking_strategy.describe()}")
         print(f"----------------------------\n")
+
+    def _load_noise_targets(self, pp):
+        """preprocess_params.noise_targets (tools/misc/build_noise_targets.py's folder): per recording (index of all_coords) its class matrices (P [Q, C, C], slots, guided [Q]), None without a file.
+        The label slot of every item then carries (targets [Q, Nc, P, L], guided [Q]) (pretraining labels are unused)."""
+        root = pp.get('noise_targets')
+        if not root:
+            return None
+        if not os.path.isdir(root):
+            raise FileNotFoundError(f'preprocess_params.noise_targets: no folder {root}')
+        bd, out = self.base_dataset, {}
+        for i, t in enumerate(bd.trial_to_coords_idx):
+            if t not in out:
+                f = os.path.join(root, bd.dataset_names[i], f'{int(bd.subject_data[i])}.npz')
+                out[t] = None
+                if os.path.exists(f):
+                    z = np.load(f); slots = torch.from_numpy(z['slots'])
+                    if not torch.equal(slots, bd.all_valid_channels[t].nonzero().flatten()):
+                        raise ValueError(f'{f}: its channels are not the window\'s; rebuild the noise targets')
+                    out[t] = (torch.from_numpy(z['P']), slots, torch.from_numpy(z['guided']))
+        n = sum(out[t] is not None for t in bd.trial_to_coords_idx)
+        print(f'  noise targets: {n} of {len(bd)} windows have class matrices ({sum(v is not None for v in out.values())} of {len(out)} recordings)')
+        return out
+
+    def _noise_item(self, x, coords_idx):
+        Q, rec = 2, self._noise[coords_idx]
+        t, guided = torch.zeros(Q, *x.shape), torch.zeros(Q, dtype=torch.bool)
+        if rec is not None:                                          # on the whole window, before the channel subsampler: a sparse view keeps its full-cap target
+            P, slots, guided = rec
+            t[:, slots] = torch.einsum('qcd,dt->qct', P, x[slots])
+        return slice_patches(t, self.patch_len, self.patch_stride)[0], guided
 
     def _build_valid_masks(self):
         """Per-trial [Nc*num_patches] bool -- True at (channel, patch) positions that are
@@ -116,6 +150,8 @@ class PretrainDataset(Dataset):
 
         x, y = self.base_dataset[trial_idx]
         x_patches, time_indices = slice_patches(x, self.patch_len, self.patch_stride)
+        if self._noise is not None:
+            y = self._noise_item(x, self.base_dataset.trial_to_coords_idx[trial_idx])
 
         coords_idx = self.base_dataset.trial_to_coords_idx[trial_idx]
         coords     = self.base_dataset.all_coords[coords_idx]
@@ -125,6 +161,23 @@ class PretrainDataset(Dataset):
             x_patches = x_patches * keep[:, None, None]
             coords = coords * keep[:, None]
             valid_channels = valid_channels & keep
+        vis = self.base_dataset.all_vis[coords_idx] if getattr(self.base_dataset, 'all_vis', None) else None
+        if vis is not None:                        # trial_visspec2raw (card 2026-12-10-remix-decoder): whiten each patch's visible channels after the mask is drawn
+            hid = mask.view(x_patches.shape[0], -1)
+            if keep is not None:
+                hid = hid | ~keep[:, None]
+            from IO.dataset import visible_input   # local: IO.dataset imports this module
+            bd = self.base_dataset
+            x_patches = visible_input(bd.data[trial_idx], hid, vis, self.patch_len, self.patch_stride, (bd.row_valid_start[trial_idx], bd.row_valid_end[trial_idx]))
+        if getattr(self.base_dataset, 'target', None) is not None:   # trial_ea2raw / trial_raw2rc: a separate reconstruction target (pretrain_loop.recon_target)
+            t_patches = slice_patches(self.base_dataset.target[trial_idx], self.patch_len, self.patch_stride)[0]
+            y = {'target': t_patches * keep[:, None, None] if keep is not None else t_patches}
+            style = self.base_dataset.all_style[coords_idx] if getattr(self.base_dataset, 'all_style', None) else None
+            if style is not None:                  # trial_easpec2raw: the recording's style (card 2026-12-10-style-encoder-v2), subsampled like the window
+                f, r = style
+                if keep is not None:
+                    f, r = f * keep[:, None], r * keep[:, None] * keep[None, :]
+                y['style'], y['style_corr'] = f, r
 
         return x_patches, coords, mask, time_indices, y, valid_channels
 
