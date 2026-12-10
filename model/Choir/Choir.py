@@ -65,6 +65,11 @@ class ChoirPretrain(nn.Module):
         spatial_embedding=True,
         n_tunes=16,
         tune_hidden_width=16,
+        tune_wave_span='patch',
+        tune_window_len=None,
+        noise_tunes=None,
+        noise_attend=False,
+        tune_wave_hidden=None,
         n_routed_ffn_experts=4,
         n_shared_ffn_experts=1,
         ffn_top_k=2,
@@ -99,7 +104,10 @@ class ChoirPretrain(nn.Module):
         self.spatial_bias = RelativeSpatialBias(enc_depth, spatial_heads) if spatial_embedding else None
 
         # K shared waves x per-channel amplitudes (the tunes); the tune dictionary (TuneBank) was removed 2026-11-04
-        self.tunes = SourceBank(embed_dim, patch_len, n_tunes=n_tunes, hidden_width=tune_hidden_width)
+        self.tunes = SourceBank(embed_dim, patch_len, n_tunes=n_tunes, hidden_width=tune_hidden_width,
+                                wave_span=tune_wave_span, patch_stride=self.patch_stride, window_len=tune_window_len, n_noise=sum(noise_tunes or []), noise_attend=noise_attend,
+                                wave_hidden=tune_wave_hidden)
+        self.noise_tunes = list(noise_tunes or [])
         # convenience alias — viz/checker code reads it off the model directly
         self.n_tunes = self.tunes.n_tunes
         self.tunes_frozen = False
@@ -188,7 +196,7 @@ class ChoirPretrain(nn.Module):
         z, _ = self.stage_features(x, coords, time_idx=time_idx, valid_channels=valid_channels)
         z_g = z.permute(0, 2, 1, 3).reshape(B * N, C, -1)
         vc_g = None if valid_channels is None else valid_channels.unsqueeze(1).expand(B, N, C).reshape(B * N, C)
-        return self.tunes(z_g, valid_channels=vc_g)
+        return self.tunes(z_g, valid_channels=vc_g, bn=(B, N))
 
     def forward(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None):
         """
@@ -222,7 +230,7 @@ class ChoirPretrain(nn.Module):
             # [B, C] -> broadcast over N -> [G, C]: real channels only in h.
             vc_g = valid_channels.unsqueeze(1).expand(B, N, C).reshape(G, C)
 
-        out = self.tunes(z_g, valid_channels=vc_g, rank=True)
+        out = self.tunes(z_g, valid_channels=vc_g, rank=True, bn=(B, N))
 
         recon = out.recon.reshape(B, N, C, L).permute(0, 2, 1, 3)  # back to [B, C, N, L]
 
@@ -285,7 +293,7 @@ class ChoirPretrain(nn.Module):
     NESTED_FRACTIONS, NESTED_WEIGHTS = (1 / 8, 1 / 4, 1 / 2, 1), (0.125, 0.125, 0.25, 0.5)
 
     def _recon_loss(self, recon, x, ranked, bool_masked_pos, valid_channels=None,
-                    mse_patch_weight=1.0, unmasked_weight=1.0, nested_sizes=None, nested_weights=None, band_weight=False):
+                    mse_patch_weight=1.0, unmasked_weight=1.0, nested_sizes=None, nested_weights=None, band_weight=False, mp_weight=0.0, noise=None, noise_weight=1.0):
         """Recon loss: the nested reconstruction loss (docs/notes/decisions/0018-nested-reconstruction-loss.md; adopted 2026-10-17 over 3 seeds,
         docs/notes/cards/2026-10-17-nested-loss-retest.md) -- per patch, sum_k w_k * |x - (strongest s_k tunes)|^2,
         tunes ranked per patch by strength (ranked [B, C, N, S, L], SourceBank.forward), nothing detached. The last
@@ -318,6 +326,9 @@ class ChoirPretrain(nn.Module):
             return (wt * err).sum() / s if s > 0 else err.new_zeros(())
 
         K = ranked.shape[3]
+        noise_loss = None
+        if self.noise_tunes:
+            noise_loss, noise_log, ranked = self._noise_loss(x, ranked, valid, noise)
         nested_sizes = list(nested_sizes or [int(K * f) for f in self.NESTED_FRACTIONS])
         nested_weights = list(nested_weights or self.NESTED_WEIGHTS)
         assert nested_sizes == sorted(set(nested_sizes)) and nested_sizes[0] > 0 and nested_sizes[-1] == K, \
@@ -330,12 +341,19 @@ class ChoirPretrain(nn.Module):
         nested_d = prefix - x.unsqueeze(3)                                             # [B, C, N, P, L]
         if band_weight:   # fixed DCT-domain gain (docs/notes/cards/2026-11-13-beta-reconstruction.md, adopted 2026-11-13) sqrt(w_m), w_m = 1 below 13 Hz, m/13 at 13-45 Hz, 1 above
             Bd = self.tunes.B.to(nested_d.dtype); Lp = Bd.shape[0]
-            assert Lp == 100, 'band_weight: DCT index m = m Hz only at patch_len 100, fs 200'
-            m_ = torch.arange(Lp, device=x.device, dtype=nested_d.dtype)
-            g = torch.where((m_ >= 13) & (m_ < 45), m_ / 13, torch.ones_like(m_)).sqrt()
+            f_ = torch.arange(Lp, device=x.device, dtype=nested_d.dtype) * (100 / Lp)        # DCT index m sits at m * fs / (2 L) Hz (fs 200: m Hz at patch 100); shortcut: fs fixed at 200 Hz
+            g = torch.where((f_ >= 13) & (f_ < 45), f_ / 13, torch.ones_like(f_)).sqrt()
             nested_d = ((nested_d @ Bd.T) * g) @ Bd
         nested_err = nested_d.pow(2)                                                   # [B, C, N, P, L]
         total = mse_patch_weight * wmean((nested_err * nw).sum(dim=3), w)
+        mp = None
+        if mp_weight:   # MP residual loss (ADR 0011, brought back 2026-12-03): rank m graded against x minus the stronger ranks' detached contributions
+            rd = ranked.float().detach()
+            mp_err = (ranked.float() - (x.unsqueeze(3) - (rd.cumsum(dim=3) - rd))).pow(2)[:, :, :, sum(self.noise_tunes):].mean(dim=3)   # [B, C, N, L], mean over ranks (the noise tunes stand in front and are not graded: the free tunes' target is x minus them)
+            mp = wmean(mp_err, w)
+            total = total + mp_weight * mp
+        if noise_loss is not None:
+            total = total + noise_weight * noise_loss
 
         patch_err = (recon - x).pow(2)
         with torch.no_grad():
@@ -348,12 +366,40 @@ class ChoirPretrain(nn.Module):
             nested_plain = {f'nested_{k}': wmean(nested_err[:, :, :, i], valid).item() for i, k in enumerate(nested_sizes)}
         # Logged as mse_<name> (train_pretrain.py reads _last_loss_terms; plugin.py matches 'mse_').
         self._last_loss_terms = {'patch': plain_patch.item(), **{f'band_{b}': v for b, v in bands.items()}, **nested_plain}
+        if mp is not None:
+            self._last_loss_terms['mp'] = mp.item()
+        if noise_loss is not None:
+            self._last_loss_terms.update(noise_log, noise=noise_loss.item())
         return total, l_masked, l_unmasked
+
+    def _noise_loss(self, x, ranked, valid, noise):
+        """The noise tunes' ICA term (docs/notes/cards/2026-12-04-noise-tunes.md). ranked [B, C, N, K, L] with the noise tunes in front (SourceBank._order), self.noise_tunes = tunes per class.
+        noise = (target [B, Q, C, N, L], guided [B, Q] bool), Q = classes, or None (no targets in the batch: nothing is guided).
+        Per guided window and class: sum (y - t)^2 / (sum t^2 + 0.05 sum x^2), y = the class's summed tunes, over valid channels and patches, masked or not.
+        Returns (mean over the guided pairs, log sums, ranked with the UNGUIDED classes' tunes detached: there only the reconstruction could train them, and it would pull brain signal in)."""
+        B, Q = x.shape[0], len(self.noise_tunes)
+        if noise is None:
+            target, guided = x.new_zeros(B, Q, *x.shape[1:]), torch.zeros(B, Q, dtype=torch.bool, device=x.device)
+        else:
+            target, guided = noise[0].float(), noise[1]
+        v, parts, terms, log, a = valid.expand_as(x), [], [], {}, 0
+        ex = (x.pow(2) * v).sum((1, 2, 3))                                                             # [B]
+        for q, k in enumerate(self.noise_tunes):
+            part = ranked[:, :, :, a:a + k]; a += k; g = guided[:, q]; y = part.float().sum(3); t = target[:, q]
+            err, et, ey = (((y - t).pow(2) * v).sum((1, 2, 3)), (t.pow(2) * v).sum((1, 2, 3)), (y.pow(2) * v).sum((1, 2, 3)))
+            terms.append((err / (et + 0.05 * ex).clamp(min=1e-6))[g])
+            parts.append(torch.where(g[:, None, None, None, None], part, part.detach()))
+            n = 'eye muscle'.split()[q]                                                                # pooled over the epoch: error and energy against the target (guided), energy share of the EEG where unguided
+            log.update({f'{n}_err_num': err[g].sum().item(), f'{n}_err_den': et[g].sum().item(), f'{n}_energy_num': ey[g].sum().item(), f'{n}_energy_den': et[g].sum().item(),
+                        f'{n}_unguided_num': ey[~g].sum().item(), f'{n}_unguided_den': ex[~g].sum().item(), f'{n}_guided_num': float(g.sum()), f'{n}_guided_den': float(B)})
+        terms = torch.cat(terms)
+        loss = terms.mean() if len(terms) else x.new_zeros(())
+        return loss, log, torch.cat(parts + [ranked[:, :, :, a:]], 3)
 
     def get_loss(self, x, recon, ranked, bool_masked_pos=None,
                  mse_patch_weight=1.0, unmasked_weight=1.0,
                  ffn_lb_loss=None, ffn_lb_weight=0.01, valid_channels=None,
-                 nested_sizes=None, nested_weights=None, band_weight=False):
+                 nested_sizes=None, nested_weights=None, band_weight=False, mp_weight=0.0, noise=None, noise_weight=1.0):
         """
         Returns (total, l_masked, l_unmasked).
 
@@ -372,7 +418,7 @@ class ChoirPretrain(nn.Module):
         total, l_masked, l_unmasked = self._recon_loss(
             recon, x, ranked, bool_masked_pos, valid_channels=valid_channels,
             mse_patch_weight=mse_patch_weight, unmasked_weight=unmasked_weight,
-            nested_sizes=nested_sizes, nested_weights=nested_weights, band_weight=band_weight)
+            nested_sizes=nested_sizes, nested_weights=nested_weights, band_weight=band_weight, mp_weight=mp_weight, noise=noise, noise_weight=noise_weight)
 
         if ffn_lb_loss is not None:
             total = total + ffn_lb_weight * ffn_lb_loss

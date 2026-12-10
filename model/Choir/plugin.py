@@ -47,7 +47,12 @@ def build_model(bp, num_channels):
         fope_train_len=bp.get('fope_train_len'),
         parallel_attention=bp.get('parallel_attention', False),
         mask_position=bp.get('mask_position', False),
-        temporal_position=bp.get('temporal_position', 'fope'),   # 'fope' | 'fope_alibi' | 'alibi' (TSAEncoder); old checkpoints have no key: FoPE
+        temporal_position=bp.get('temporal_position', 'fope'),
+        tune_wave_span=sb.get('wave_span', 'patch'),                # 'spectrum': card 2026-12-03-spectral-tunes
+        tune_wave_hidden=sb.get('wave_hidden'),                     # wave network width, default 2 x embed_dim
+        noise_attend=sb.get('noise_attend', False),                 # the noise tunes' waves read their own channel average (same card)
+        noise_tunes=sb.get('noise_tunes'),                          # [eye, muscle] tune counts, the first tunes of the bank (card 2026-12-04-noise-tunes)
+        tune_window_len=sb.get('window_len'),   # 'fope' | 'fope_alibi' | 'alibi' (TSAEncoder); old checkpoints have no key: FoPE
     )
 
 
@@ -61,7 +66,9 @@ class ChoirTrainer(BaseTrainer):
                                valid_channels=out.valid_channels,
                                # nested reconstruction loss (docs/notes/decisions/0018-nested-reconstruction-loss.md); unset = ChoirPretrain.NESTED_* defaults
                                nested_sizes=hparams.get('nested_sizes'), nested_weights=hparams.get('nested_weights'),
-                               band_weight=hparams.get('band_weight', False))
+                               band_weight=hparams.get('band_weight', False),
+                               mp_weight=hparams.get('mp_weight', 0.0),         # MP residual loss (ADR 0011), 0 = off
+                               noise=hparams.get('noise'), noise_weight=hparams.get('noise_weight', 1.0))   # ICA targets of the noise tunes, from the batch (pretrain_loop.noise_targets)
 
     @torch.no_grad()
     def epoch_snapshot(self, model):
