@@ -5,7 +5,7 @@ if that fails, the part anchor (each class's part of the window, channel x time)
 Per subject (a seeded --fraction of every dataset of the run config's pretrain corpus whose metadata lists >= --min-channels channels):
   1. the subject's windows built exactly as training builds them (IO/dataset.py, mode 'base': same 64-slot layout, flat channels as
      padding, per-trial z-score), all of its cached windows up to --max-windows (not the tiny subset: ICA needs the data);
-  2. extended-infomax ICA (ICLabel's method) on the average-referenced valid channels, C - 1 components; ICLabel on the same data;
+  2. extended-infomax ICA (ICLabel's method) on the average-referenced valid channels, as many components as the data's rank (C - 1 at most); ICLabel on the same data;
   3. saved to <out>/<dataset>/<subject>.npz:
        slots [C] int    the 64-slot index of each valid channel        xyz [C, 3]  their template positions (training's coords)
        mixing [C, n]    x_car = mixing @ sources                       unmix [n, C] sources = unmix @ x_car (both least squares on the fit data)
@@ -75,7 +75,8 @@ def fit_one(job):
         raw = mne.io.RawArray(np.concatenate(list(x), -1) * 1e-5, info)       # z units -> ~10 microvolt scale (ICLabel reads microvolts)
         raw.set_montage(mne.channels.make_dig_montage(dict(zip(names, xyz)), coord_frame='head'))
         raw.set_eeg_reference('average', projection=False)
-        ica = mne.preprocessing.ICA(n_components=len(slots) - 1, method='infomax', fit_params=dict(extended=True), random_state=0).fit(raw)
+        ev = np.linalg.eigvalsh(np.cov(raw.get_data())); rank = int((ev > 1e-9 * ev[-1]).sum())   # below C - 1 when channels are interpolated or derived (PURSUE 29 of 39, LSE 10-16 of 60): more components than the rank come out correlated
+        ica = mne.preprocessing.ICA(n_components=min(len(slots) - 1, rank), method='infomax', fit_params=dict(extended=True), random_state=0).fit(raw)
         probs = iclabel_label_components(raw, ica)
         X = raw.get_data(); S = ica.get_sources(raw).get_data()
         unmix = np.linalg.lstsq(X.T, S.T, rcond=None)[0].T                         # [n, C]: S = unmix @ X
@@ -96,9 +97,12 @@ def main():
     p.add_argument('--fraction', type=float, default=0.1); p.add_argument('--min-channels', type=int, default=19)
     p.add_argument('--max-windows', type=int, default=120); p.add_argument('--workers', type=int, default=8)
     p.add_argument('--limit', type=int, default=0, help='first N subjects only (a test)')
+    p.add_argument('--datasets', nargs='+', help='only these datasets')
     a = p.parse_args()
     cfg = json.load(open(a.config))
     jobs = subjects(cfg, a.fraction, a.min_channels)
+    if a.datasets:
+        jobs = [j for j in jobs if j[0] in a.datasets]
     if a.limit:
         jobs = jobs[:a.limit]
     os.makedirs(a.out, exist_ok=True)

@@ -40,6 +40,7 @@ def eog_map(which, xyz):
 
 
 _EDN = {}
+EDN_SEGMENTS = slice(3000, 3400)                                              # the held-out segments (the panels); the token detector trains on slice(0, 3000) (card 2026-12-07-detector-hilbert)
 
 
 def edn_traces(which, n, T, rng):
@@ -48,7 +49,7 @@ def edn_traces(which, n, T, rng):
     from scipy.signal import resample_poly
     from scipy.signal.windows import hann
     if which not in _EDN:
-        z = np.load(os.path.join(EDN, f'{which}_all_epochs.npy'))[3000:3400].astype(np.float64); z = (z - z.mean(1, keepdims=True)) / z.std(1, keepdims=True)   # stored unscaled: each segment to unit std, as its mixing does
+        z = np.load(os.path.join(EDN, f'{which}_all_epochs.npy'))[EDN_SEGMENTS].astype(np.float64); z = (z - z.mean(1, keepdims=True)) / z.std(1, keepdims=True)   # stored unscaled: each segment to unit std, as its mixing does
         _EDN[which] = resample_poly(z, FS, 256, axis=-1)
     seg = _EDN[which]; L = seg.shape[-1]; w = hann(L, sym=False); out = np.zeros((n, T + 2 * L))
     for k in range(n):

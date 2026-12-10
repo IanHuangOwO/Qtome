@@ -158,19 +158,19 @@ def count_row(ax, z, ds, r, methods, shown):
     a.set_title('by ICLabel class, count: fresh ICA on each output\n(hard class, p >= threshold; artifacts left of the line, raw included)', fontsize=9)
 
 
-def draw_mean(ctx, z, r, methods, dsets):
-    """The report's figure (user 2026-12-01): the mean over the datasets, one column per metric of the fresh ICA read (power, ICLabel probability,
+def draw_mean(ctx, z, r, methods, dsets, ds='mean'):
+    """The report's figure (user 2026-12-01): the mean over the datasets (ds 'mean'), or one dataset in the same layout (user 2026-12-08), one column per metric of the fresh ICA read (power, ICLabel probability,
     component count), the trade-off on top and what is left per ICLabel class below; short titles, one legend, no method notes."""
     shown = [m for m in current(methods) if m != 'raw']
     fig, axs = plt.subplots(2, 3, figsize=(18, 10.5))
     a = axs[0, 0]
     for m in current(methods):
         j = methods.index(m)
-        a.errorbar(z[f'mean__{r}__removed'][j], z[f'mean__{r}__bkept'][j], xerr=z[f'mean__{r}__removed_se'][j], yerr=z[f'mean__{r}__bkept_se'][j], fmt='o', color=COLORS.get(m, '#888888'), ms=7, label=m)
+        a.errorbar(z[f'{ds}__{r}__removed'][j], z[f'{ds}__{r}__bkept'][j], xerr=z[f'{ds}__{r}__removed_se'][j], yerr=z[f'{ds}__{r}__bkept_se'][j], fmt='o', color=COLORS.get(m, '#888888'), ms=7, label=m)
     a.axvline(1, color='k', lw=.6, ls=':'); a.axhline(1, color='k', lw=.6, ls=':')
-    class_panel(axs[1, 0], z, 'mean', r, 'cls_share')
-    prob_row([axs[0, 1], None, axs[1, 1]], z, 'mean', r, methods, shown)
-    count_row([axs[0, 2], None, axs[1, 2]], z, 'mean', r, methods, shown)
+    class_panel(axs[1, 0], z, ds, r, 'cls_share')
+    prob_row([axs[0, 1], None, axs[1, 1]], z, ds, r, methods, shown)
+    count_row([axs[0, 2], None, axs[1, 2]], z, ds, r, methods, shown)
     head = ('Power', 'ICLabel probability', 'Component count')
     xl = ('noise power removed', 'artifact probability removed', 'artifact components removed')
     yl = ('brain power kept', 'brain probability kept', 'brain components kept')      # brain only in every column (user 2026-12-01)
@@ -186,7 +186,9 @@ def draw_mean(ctx, z, r, methods, dsets):
     recolor(fig)                                                                  # the report's palette (Figure 3's colours)
     h, l = axs[1, 2].get_legend_handles_labels()                                  # every bottom panel includes raw: every method once
     fig.legend(h, [REPORT_NAMES.get(x, x) for x in l], loc='lower center', ncol=len(l), fontsize=10, frameon=False)
-    fig.tight_layout(rect=(0, 0.05, 1, 1)); out = ctx.figure('denoise', 'ica', 'ica_denoise_mean.png'); fig.savefig(out, dpi=130); plt.close(fig); print(f'  -> {out}')
+    if ds != 'mean':
+        fig.suptitle(ds, fontsize=15, fontweight='bold')
+    fig.tight_layout(rect=(0, 0.05, 1, 1)); out = ctx.figure('denoise', 'ica', f'ica_denoise_{ds}.png'); fig.savefig(out, dpi=130); plt.close(fig); print(f'  -> {out}')
 
 
 def draw(ctx):
@@ -204,32 +206,12 @@ def draw(ctx):
             draw_mean(ctx, z, recs[0], methods, mean_sets)
         finally:
             M.HIDDEN -= hid
-    for ds in dsets:
-        rd = [r for r in recs if f'{ds}__{r}__removed' in z]
-        if not rd:
-            continue
-        cnt = f'{ds}__{rd[0]}__n_cls' in z
-        nc = 3 if TARGETING else 2
-        fig, axs = plt.subplots(3 if cnt else 2, nc, figsize=(17 if TARGETING else 12, 19.5 if cnt else 13))
-        axs = [list(row) if TARGETING else [row[0], None, row[1]] for row in axs]; ax = axs[0]; r = rd[0]; shown = [m for m in current(methods) if m != 'raw']
-        a = ax[0]
-        for m in current(methods):
-            j = methods.index(m)
-            a.errorbar(z[f'{ds}__{r}__removed'][j], z[f'{ds}__{r}__kept'][j], xerr=z[f'{ds}__{r}__removed_se'][j], yerr=z[f'{ds}__{r}__kept_se'][j], fmt='o', color=COLORS.get(m, '#888888'), ms=7, label=m)
-        a.axvline(1, color='k', lw=.6, ls=':'); a.axhline(1, color='k', lw=.6, ls=':'); a.plot([0, 1], [1, 0], color='#bbbbbb', lw=1, ls='--', zorder=0); a.set_xlabel('noise removed (1 - noise power after / before)'); a.set_ylabel('non-noise power kept (everything outside the noise components, vs raw)'); a.set_title('trade-off: fresh ICA on each output\n(top right = noise out, non-noise in; grey = proportional removal)', fontsize=9)
-        a = ax[1]                                                        # the noise-left bars were dropped 2026-11-24 (user): the trade-off's x axis shows the same
-        for m in (shown if a is not None else []):
-            j = methods.index(m); c = COLORS.get(m, '#888888')
-            a.plot(np.arange(1, 6), z[f'{ds}__{r}__bins'][j], 'o-', color=c, lw=1.2, ms=4, label=m)
-        if a is not None:
-          a.set_xlabel('windows ranked by raw artifact share (1 = lowest, 5 = highest)'); a.set_ylabel('share of the bin\'s artifact power removed'); a.set_title('targeting: fresh ICA on each output', fontsize=9); a.axhline(0, color='k', lw=.6)
-        class_panel(ax[2], z, ds, r, 'cls_share')
-        prob_row(axs[1], z, ds, r, methods, shown)
-        if cnt:
-            count_row(axs[2], z, ds, r, methods, shown)
-        ax[0].legend(fontsize=6, ncol=2, loc='lower left')
-        import textwrap
-        head = f'Mean over the {len(dsets)} datasets ({", ".join(dsets)}; whiskers: SE over the datasets)' if ds == 'mean' else ds
-        if ds != 'mean':                                                 # the mean figure (the report's) carries no in-figure title or method notes (user 2026-12-01)
-          fig.suptitle(textwrap.fill(f'{head}: noise = ICA components ICLabel calls artifact; every output gets its own ICA (fresh fit on that output), power scaled to the output\'s real power; mean over seeds. Grounding: raw = 0 removed, 1 kept; ICLabel = about 1 removed, 1 kept.', 130), fontsize=9)
-        fig.tight_layout(rect=describe(fig, current(methods), 0.18) if ds != 'mean' else None); out = ctx.figure('denoise', 'ica', f'ica_denoise_{ds}.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
+    for ds in dsets:                                                     # same horizontal layout as the mean figure (user 2026-12-08; the vertical one was dropped)
+        rd = [r for r in recs if f'{ds}__{r}__removed' in z and f'{ds}__{r}__n_cls' in z]
+        if rd:
+            from panels.shared import methods as M
+            hid = set(REPORT_HIDE) - M.HIDDEN; M.HIDDEN |= hid
+            try:
+                draw_mean(ctx, z, rd[0], methods, dsets, ds)
+            finally:
+                M.HIDDEN -= hid

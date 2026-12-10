@@ -54,6 +54,16 @@ def select_windows(ctx):
     return ds, keep, common
 
 
+def _gain_map(out):
+    """[G, C, S] per-patch gain map. One-gain bank: a. Hilbert-pair bank ('hilbert' / 'spectrum': (a, b) per channel): the channels'
+    (a, b) points projected on their principal phase axis per patch and tune (the map at the patch's dominant phase)."""
+    if not hasattr(out, 'amp_b'):
+        return out.amp
+    ab = torch.stack([out.amp, out.amp_b], -1)                                                      # [G, C, S, 2]
+    u = torch.linalg.eigh(torch.einsum('gcsi,gcsj->gsij', ab, ab))[1][..., -1]                      # [G, S, 2] principal phase axis
+    return torch.einsum('gcsi,gsi->gcs', ab, u)
+
+
 @torch.no_grad()
 def read_tunes(model, make_batches, slots, device):
     """Two passes over the windows. Pass 1: per tune, the strength-weighted second moment of the signed patch topography over the
@@ -65,7 +75,7 @@ def read_tunes(model, make_batches, slots, device):
     strength, count = torch.zeros(S, dtype=torch.float64), 0
     for ids, x, coords, t, valid in make_batches():
         out = model.encode_tunes(x.to(device), coords.to(device), t.to(device), valid.to(device))
-        topo = _signed_topo(out.amp.transpose(1, 2))[..., slots.to(device)].double().cpu()      # [G, S, C*]
+        topo = _signed_topo(_gain_map(out).transpose(1, 2))[..., slots.to(device)].double().cpu()      # [G, S, C*]
         h = out.h.double().cpu()                                                                    # [G, S]
         cov += torch.einsum('gs,gsc,gsd->scd', h ** 2, topo, topo)
         strength += h.sum(0); count += len(h)
@@ -75,7 +85,10 @@ def read_tunes(model, make_batches, slots, device):
     for ids, x, coords, t, valid in make_batches():
         B, C, N, L = x.shape
         out = model.encode_tunes(x.to(device), coords.to(device), t.to(device), valid.to(device))
-        contrib = model.tunes.decode(out.amp, out.waves)[:, slots.to(device)]                                  # [G, C*, S, L]
+        contrib = model.tunes.decode(out.amp, out.waves)
+        if hasattr(out, 'amp_b'):                                                                   # Hilbert-pair bank: a w + b H(w)
+            contrib = contrib + out.amp_b[..., None] * out.waves_sin[:, None]
+        contrib = contrib[:, slots.to(device)]                                                      # [G, C*, S, L]
         src = torch.einsum('gcsl,sc->gsl', contrib, w.to(device)).reshape(B, N, S, L).permute(0, 2, 1, 3)   # [B, S, N, L]
         sources.append(overlap_add_patches(src, model.patch_stride).cpu())                          # [B, S, T]
     return w.numpy(), torch.cat(sources).numpy(), (strength / count).float().numpy()                 # sources [windows, S, T]

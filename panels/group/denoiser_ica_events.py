@@ -101,10 +101,10 @@ def _draw(ctx, report=False):
             if au is not None:
                 b3 = AU[r]; b3.bar(range(len(shown)), [np.nanmean(au[:, methods.index(m)]) for m in shown], color=[COLORS.get(m, '#888888') for m in shown], yerr=[np.nanstd(au[:, methods.index(m)]) / np.sqrt(len(au)) for m in shown], error_kw=dict(lw=.7))
                 b3.axhline(np.nanmean(au[:, 0]), color='k', lw=1.2, ls='--'); b3.axhline(.5, color='#a61c1c', lw=.8, ls=':'); b3.set_ylim(0, 1); b3.set_xticks([]); b3.set_title(f'detector AUC on each output\n(dashed: raw {np.nanmean(au[:, 0]):.2f}; dotted: chance)', fontsize=8); b3.set_ylabel('AUC, artifact vs background')
-                L += ['', f'AUC of the detector, {ds}, {what} (artifact groups against background; raw = the detector\'s own quality, a method below raw = it took out what told artifact from background): ' + ', '.join(f'{m} {np.nanmean(au[:, methods.index(m)]):.3f}' for m in methods)]
+                L += ['', f'AUC of the detector, {ds}, {what} (artifact groups against background; raw = the detector\'s own quality, a method below raw = it took out what told artifact from background): ' + ', '.join(f'{m} {np.nanmean(au[:, methods.index(m)]):.3f}' for m in current(methods))]
         sh = per_seed(v, 'shift', ds)
         if sh is not None:
-            L += ['', f'Shift of the output from the raw windows in the detector feature space, {ds} (squared Mahalanobis distance / dimension, median over windows; raw on held-out folds = baseline): ' + ', '.join(f'{m} {np.nanmean(sh[:, methods.index(m)]):.2f}' for m in methods)]
+            L += ['', f'Shift of the output from the raw windows in the detector feature space, {ds} (squared Mahalanobis distance / dimension, median over windows; raw on held-out folds = baseline): ' + ', '.join(f'{m} {np.nanmean(sh[:, methods.index(m)]):.2f}' for m in current(methods))]
         L += ['', '']
     for r, ds in enumerate(dsets):
         au = per_seed(v, 'auc_loro', ds)
@@ -125,9 +125,7 @@ def _draw(ctx, report=False):
           fig.legend(h, [REPORT_NAMES.get(x, x) for x in l], fontsize=9, loc='lower center', ncol=len(l), frameon=False)
           fig.tight_layout(rect=(0, 0.05, 1, 1)); out = ctx.figure('denoise', 'annotations', f'annotation_denoise_{ds}_report.png'); fig.savefig(out, dpi=130); plt.close(fig); print(f'  -> {out}')
           continue
-        fig.suptitle('\n'.join(textwrap.fill(t, 175) for t in cap.split('\n')), fontsize=9)
-        fig.legend(h, l, fontsize=8, loc='center right')
-        fig.tight_layout(rect=describe(fig, shown, top=0.14)[:2] + (0.82, 0.93)); out = ctx.figure('denoise', 'annotations', f'annotation_denoise_{ds}.png'); fig.savefig(out, dpi=110); plt.close(fig); print(f'  -> {out}')
+        plt.close(fig)                                                    # user 2026-12-08: only the report versions are drawn (the full figure, annotation_denoise_<ds>.png, dropped)
     if not report:
         open(ctx.numbers('denoise', 'denoiser_ica_events.md'), 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
 

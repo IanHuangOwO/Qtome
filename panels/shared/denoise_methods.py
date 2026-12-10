@@ -34,6 +34,11 @@ def build(tf, ds, thr):
     recording scale (x * scale / rms(scale)), their outputs mapped back per window: the blink removals' size gate is recording-relative (window spread over the recording's), which per-window
     scaling erases (card 2026-11-20-recording-blink-map). Without scale, every method sees x."""
     _, dst_c, sel, encode, _ = _setup(tf, ds); dec = tf.backbone.decode; cache = f'datas/finetune/{ds}/ica_cache'
+    # a backbone trained on per-recording inputs or with the Hilbert bank (card 2026-12-07-detector-hilbert, stage 2): the encoder here z-scores each window and reads
+    # a-only gains, so its backbone methods take the windows on the recording's one scale and build the model input themselves (panels/shared/methods.py direct)
+    import json
+    rec = (json.load(open(f'{tf.bb}/pretrain/artifacts/config.json'))['preprocess_params'].get('normalization', 'trial') != 'trial'
+           or tf.backbone.model.tunes.wave_span == 'hilbert')
 
     def apply(x, keep=None, scale=None):
         T = x.shape[-1]; x32 = x.astype(np.float32) * 1e-5                                    # volts, what the mne tools expect (x is unit-spread)
@@ -46,12 +51,12 @@ def build(tf, ds, thr):
         if run:
             f = np.ones((len(x), 1, 1)) if scale is None else (np.asarray(scale, float) / np.sqrt(np.mean(np.square(scale))))[:, None, None]
             xb = x * f                                                                        # the registered methods' input: one scale per recording
-            enc = []
-            for i in range(0, len(xb) if any(n not in registry.NO_BACKBONE for n in run) else 0, 96):      # no encoding when only backbone-free methods run
+            enc = None if rec else []                                                         # rec: the backbone methods build the model input themselves (methods.py direct)
+            for i in range(0, len(xb) if not rec and any(n not in registry.NO_BACKBONE for n in run) else 0, 96):      # no encoding when only backbone-free methods run
                 xc = xb[i:i + 96]; sd = xc.std((1, 2), keepdims=True); enc.append((xc, sd, encode(xc / sd, True)))
             bsig = {'raw': xb}                                                                # outputs on xb's scale (a later method reads an earlier one's, e.g. the refill)
             env = types.SimpleNamespace(chans=dst_c, x32=xb.astype(np.float32) * 1e-5, enc=enc, sel=sel, dec=dec, keep=keep, sig=bsig, encode=encode, model=tf.backbone.model, bb=tf.bb,
-                                        thr=thr, cache=cache, tf=tf)
+                                        thr=thr, cache=cache, tf=tf, coords64=tf.filt['coords64'])
             for name in run:                                                                  # the methods added in panels/shared/methods.py
                 out = registry.EXTRA[name](xb, env)
                 if out is None:                                                               # the method does not apply here (an ICA row below 3 channels)

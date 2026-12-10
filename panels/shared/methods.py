@@ -45,7 +45,7 @@ def method(name, color='#777777', text='', backbone=True):
     return add
 
 
-HIDDEN = {'refill surprise'}          # run (the detector methods start from its output) but not drawn or tabled (user 2026-12-01)
+HIDDEN = {'refill surprise', 'refill + detector remove'}   # run but not drawn or tabled: refill surprise (the detector methods start from its output; user 2026-12-01), detector remove (user 2026-12-08: show recon only)
 
 
 def current(ms):
@@ -61,6 +61,31 @@ def names(without=()):
 _GPU = {}                                            # id(CPU backbone) -> its GPU copy for the surprise passes
 
 
+def _gpu(model):
+    import torch
+    if not torch.cuda.is_available():
+        return model
+    if id(model) not in _GPU:
+        import copy
+        _GPU[id(model)] = copy.deepcopy(model).cuda().eval()
+    return _GPU[id(model)]
+
+
+def _direct(env):
+    """env.enc is None (panels/shared/denoise_methods.py build, a per-recording or Hilbert backbone): -> (model on the GPU, the recording's mean and std from the raw
+    windows, chunks(y) -> [(slice, model input x [b, 64, T], coords, valid)] of windows y on the raw windows' scale, real channels at env.sel, the rest imputed)."""
+    import torch
+    xr = env.sig['raw']; mu, sd = float(xr.mean()), float(xr.std())
+
+    def chunks(y, bs=32):
+        for i in range(0, len(y), bs):
+            yb = y[i:i + bs]; b = len(yb)
+            x = torch.zeros(b, 64, yb.shape[-1]); x[:, env.sel] = torch.from_numpy((yb - mu) / sd).float()
+            valid = torch.zeros(b, 64, dtype=torch.bool); valid[:, env.sel] = True
+            yield slice(i, i + b), x, torch.as_tensor(env.coords64).float()[None].expand(b, -1, -1).clone(), valid
+    return _gpu(env.model), mu, sd, chunks
+
+
 def refill(x, env):
     """Token refill (card 2026-11-18-token-refill-denoiser): a token (channel, patch) is flagged when its model surprise (panels/shared/surprise.py:
     the error of the backbone's prediction of the masked token from its context) is over the backbone's global cutoff (99th percentile on held-out
@@ -70,6 +95,12 @@ def refill(x, env):
     import torch
     from model.Choir.patches import overlap_add_patches
     from panels.shared.surprise import cutoff, token_surprise
+    if env.enc is None:                              # per-recording / Hilbert backbone: panels/shared/token_gate.py refill on the recording-scale model input
+        from panels.shared import token_gate as TG
+        model, mu, sd, chunks = _direct(env); cut = TG.surprise_cut(model, env.bb); out = np.empty_like(x)
+        for sl, xx, coords, valid in chunks(x):
+            out[sl] = TG.refill(model, xx, coords, valid, cut)[0].cpu().numpy()[:, env.sel].astype(np.float64) * sd + mu
+        return out
     model = env.model
     if torch.cuda.is_available():                    # the surprise passes on a GPU copy (the panels keep the backbone on the CPU; the cutoff was calibrated on the GPU)
         if id(model) not in _GPU:
@@ -107,6 +138,7 @@ def _refill_detector(repair):
         import torch
         from model.Choir.patches import overlap_add_patches
         from panels.shared import token_gate as TG
+        from IO.preprocessing import slice_patches
         det = os.environ.get('QTOME_DETECTOR', 'token_gate')                                            # another checkpoint (a screen), its <name>_select.json
         path = f"{env.bb}/pretrain/analysis/{os.environ.get('QTOME_DETECTOR_SELECT', det + '_select')}.json"; y = env.sig.get('refill surprise')
         dev = 'cuda' if torch.cuda.is_available() else 'cpu'; net = TG.load(env.bb, dev, det)
@@ -115,6 +147,18 @@ def _refill_detector(repair):
         p = json.load(open(path))['best'][repair]
         if p is None:
             return None
+        if env.enc is None:                          # per-recording / Hilbert backbone: the refill output on the recording's scale, no per-window z-score
+            model, mu, sd, chunks = _direct(env); out = np.empty_like(y); T = y.shape[-1]
+            for sl, xx, coords, valid in chunks(y):
+                xp = slice_patches(xx, model.patch_len, model.patch_stride)[0]; L = xp.shape[-1]
+                f = TG.features(model, xp, coords, valid); tok, rho, beta = TG.predict(net, f)
+                OA = lambda q: torch.nn.functional.pad(overlap_add_patches(q.cpu(), model.patch_stride), (0, T))[..., :T].numpy()[:, env.sel] * sd
+                if repair == 'remove':
+                    lam, lam_r = p if isinstance(p, list) else (p, p)
+                    out[sl] = y[sl] - OA(TG.removed_patches(xp, f, beta, rho, lam, lam_r))
+                else:
+                    out[sl] = OA(torch.einsum('bcnk,bnkl->bcnl', f['amp'] - p * beta, f['waves'])) + mu
+            return out
         model = env.model
         if dev == 'cuda':
             if id(model) not in _GPU:
