@@ -6,7 +6,6 @@ scheme runs:
 
     strategy.set_epoch(e)     # e = masked-phase epoch, 1-based; the strategy owns its schedule
     strategy.generate(C, N, valid, coords) -> [C*N] bool, one fresh mask (redrawn every epoch)
-    strategy.subsampler       # ChannelSubsampler or None
     strategy.describe()       # one line for the log
 
 Tokens are channel-major (c * N + n), matching IO/dataset.py's (C, N) layout. valid (bool,
@@ -21,8 +20,9 @@ New mask patterns are new MaskMode classes plus a config entry.
   mixture   modes as configured (the default recipe)
   random    one random_token mode at a fixed ratio (the masking baseline)
 
-ChannelSubsampler (preprocess_params.mask.subsample, enabled: true) is owned by the strategy: it
-REMOVES channels (they become padding, no loss) to imitate sparse caps.
+Sparse caps are trained by cap filling (MontageMask, mode `montage`): channels outside a sparse visible set are hidden targets.
+The channel subsampling step it replaced (channels removed as padding) was deleted 2026-12-11 (user: cap filling is the standard);
+train_pretrain.py refuses a config with preprocess_params.mask.subsample.enabled true.
 """
 import torch
 from abc import ABC, abstractmethod
@@ -66,10 +66,6 @@ def random_token_mask(num_channels: int, num_patches: int, ratio: float, valid: 
 class MaskMode(ABC):
     """One masking pattern: generate(valid [C, N] bool, coords [C, 3], ratio) -> [C, N],
     never True outside valid. ratio is this mode's own fraction (of channels or of time)."""
-    channel_mode = False    # True: hides whole channels -- skipped on an already-subsampled
-                             # window (ChannelSubsampler already did the channel cut there;
-                             # stacking another channel-removal mode on top of e.g. motor-3's
-                             # 3 real channels can leave 1-2 visible)
 
     @abstractmethod
     def generate(self, valid: torch.Tensor, coords: Optional[torch.Tensor], ratio: float) -> torch.Tensor:
@@ -84,7 +80,6 @@ class MaskMode(ABC):
 
 class RandomChannelMask(MaskMode):
     """Whole channels, chosen at random, hidden for the whole window. exact: the count is rounded down."""
-    channel_mode = True
 
     def __init__(self, exact=False):
         self.exact = exact
@@ -105,7 +100,6 @@ class ChannelClusterMask(MaskMode):
     22-channel cap can lose 68% at ratio 0.3), and the mode applies only when it can hide a region of at least two
     channels (floor(ratio x C) >= 2: at ratio 0.3 caps of 7+ channels, at 0.1 of 20+); a single channel is what
     RandomChannelMask already does."""
-    channel_mode = True
 
     def __init__(self, radius_cm=(3.0, 7.0), exact=False):
         self.radius, self.exact = (radius_cm[0] / 100.0, radius_cm[1] / 100.0), exact
@@ -178,14 +172,13 @@ class RandomTokenMask(MaskMode):
 
 class MontageMask(MaskMode):
     """Cap filling: a sparse cap seen, the dense cap predicted. The visible channels are one sparse cap, every other valid channel is hidden for the whole window --
-    hidden, so a target, unlike ChannelSubsampler, which makes them padding. The visible cap is drawn from three sources, with the weights in `sources`:
+    hidden, so a target (the deleted channel subsampler made them padding). The visible cap is drawn from three sources, with the weights in `sources`:
       named   one of `montages` (configs/montages.json names), all equally likely;
       random  n channels of the window at random positions, n uniform in `random_size`;
       caps    the channel set of another pretraining dataset (`cap_idx`, set by the dataset: the distinct real caps of the corpus), intersected with the window's channels;
               used only when it leaves between min_keep and 70% of the window's channels.
     Only windows with >= dense_min_channels valid channels (applicable); a draw that leaves fewer than min_keep visible or fewer than 2 hidden channels = no mask (None),
     and MaskingStrategy draws another mode. The dataset sets montage_idx (each montage as canonical channel indices) and cap_idx before the first draw."""
-    channel_mode = True
 
     def __init__(self, montages: List[str], dense_min_channels: int = 32, min_keep: int = 3,
                  sources: Optional[dict] = None, random_size: Optional[List[int]] = None):
@@ -238,15 +231,12 @@ class MaskingStrategy:
     one ramp: over the first ramp_epochs masked epochs each mode's ratio goes start_ratio -> its
     own max_ratio together (ramp_epochs 0 = at max_ratio from the start). Config:
     preprocess_params.mask.mixture = {start_ratio, ramp_epochs, modes: [{type, prob, max_ratio,
-    ...mode kwargs}]}; 'random' is a preset (PRESETS). subsample (a ChannelSubsampler config) is
-    owned here too, so the training loop and the dataset handle one object."""
-    def __init__(self, modes: List[dict], start_ratio: float = 0.1, ramp_epochs: int = 10,
-                 label: str = 'mixture', subsample: Optional[dict] = None):
+    ...mode kwargs}]}; 'random' is a preset (PRESETS)."""
+    def __init__(self, modes: List[dict], start_ratio: float = 0.1, ramp_epochs: int = 10, label: str = 'mixture'):
         self._epoch = 1
-        self.subsampler = ChannelSubsampler(**subsample) if subsample else None
         sched = ('type', 'prob', 'max_ratio', 'start_epoch', 'ramp_epochs', 'prob_from')
         self.modes = [MASK_MODES[m['type']](**{k: v for k, v in m.items() if k not in sched}) for m in modes]
-        # a mode with start_epoch ramps its prob in like ChannelSubsampler (0 before start_epoch, full after
+        # a mode with start_epoch ramps its prob in (0 before start_epoch, full after
         # ramp_epochs more); until then the rest of its prob goes to the mode named by prob_from (a name, or a list of names that share it equally)
         types = [x['type'] for x in modes]
         frm = lambda m: [types.index(n) for n in ([m['prob_from']] if isinstance(m['prob_from'], str) else m['prob_from'])]   # one mode, or a list that shares it equally
@@ -258,10 +248,8 @@ class MaskingStrategy:
         self.start_ratio, self.ramp_epochs, self.label = start_ratio, max(0, int(ramp_epochs)), label
 
     def set_epoch(self, epoch: int) -> None:
-        """epoch = masked-phase epoch, 1-based; drives the ramp and the subsampler's schedule."""
+        """epoch = masked-phase epoch, 1-based; drives the ratio ramp and the start_epoch modes."""
         self._epoch = epoch
-        if self.subsampler is not None:
-            self.subsampler.set_epoch(epoch)
 
     def progress(self) -> float:
         """Ramp position 0..1."""
@@ -286,20 +274,10 @@ class MaskingStrategy:
         p = self.progress()
         return [self.start_ratio + p * (m - self.start_ratio) for m in self.max_ratio]
 
-    def generate(self, num_channels, num_patches, valid=None, coords=None, subsampled=False):
-        """-> [C*N] bool. subsampled: True when ChannelSubsampler already cut this window's
-        channels -- a channel_mode mode stacked on top of that can leave almost nothing visible
-        (e.g. motor-3's 3 real channels, halved again), so those modes are excluded here and
-        the draw falls back to the remaining (non-channel) modes, renormalized."""
+    def generate(self, num_channels, num_patches, valid=None, coords=None):
+        """-> [C*N] bool."""
         valid = _valid(num_channels, num_patches, valid).view(num_channels, num_patches)
         probs, ratios, modes = self.current_probs(), self.ratios(), self.modes
-        if subsampled and any(m.channel_mode for m in modes):
-            keep = torch.tensor([not m.channel_mode for m in modes])
-            if not keep.any():
-                return torch.zeros(num_channels * num_patches, dtype=torch.bool)
-            probs = probs[keep]
-            modes = [m for m, k in zip(modes, keep.tolist()) if k]
-            ratios = [r for r, k in zip(ratios, keep.tolist()) if k]
         if any(hasattr(m, 'applicable') for m in modes):                 # modes that fit only some windows (MontageMask)
             ok = [not hasattr(m, 'applicable') or m.applicable(valid, r) for m, r in zip(modes, ratios)]
             probs = probs[torch.tensor(ok)]
@@ -314,43 +292,7 @@ class MaskingStrategy:
 
     def describe(self):
         return f'{self.label} ' + ' '.join(
-            f'{n}:{p:.2f}@{r:.2f}' for n, p, r in zip(self.names, self.current_probs().tolist(), self.ratios())) + \
-            (f' | {self.subsampler.describe()}' if self.subsampler is not None else '')
-
-
-class ChannelSubsampler:
-    """Removes channels (not masks them) so pretraining sees sparse caps: a window whose cap
-    has >= dense_min_channels real channels keeps, with probability prob(), only one montage
-    drawn uniformly from `montages` -- names of configs/montages.json entries; the dataset
-    resolves them to channel indices (channels the cap lacks are skipped; fewer than min_keep
-    left = no subsampling). Removed channels become padding: zero signal, not valid, no loss.
-    prob ramps 0 -> prob over ramp_epochs masked epochs from start_epoch."""
-    def __init__(self, montages: List[str], prob: float = 0.2, start_epoch: int = 11,
-                 ramp_epochs: int = 10, dense_min_channels: int = 32, min_keep: int = 3):
-        self.montages = list(montages)
-        self.prob_max, self.start, self.ramp = prob, start_epoch, max(1, ramp_epochs)
-        self.dense_min, self.min_keep, self._epoch = dense_min_channels, min_keep, 1
-
-    def set_epoch(self, epoch: int) -> None:
-        self._epoch = epoch
-
-    def prob(self) -> float:
-        return 0.0 if self._epoch < self.start else \
-            self.prob_max * min(1.0, (self._epoch - self.start + 1) / self.ramp)
-
-    def sample(self, valid_channels: torch.Tensor, montage_idx: List[List[int]]) -> Optional[torch.Tensor]:
-        """montage_idx: self.montages as canonical channel indices. -> keep [C] bool, or None."""
-        if int(valid_channels.sum()) < self.dense_min or float(torch.rand(1)) >= self.prob():
-            return None
-        idx = [i for i in montage_idx[int(torch.randint(len(montage_idx), (1,)))] if valid_channels[i]]
-        if len(idx) < self.min_keep:
-            return None
-        keep = torch.zeros_like(valid_channels, dtype=torch.bool)
-        keep[idx] = True
-        return keep
-
-    def describe(self) -> str:
-        return f'subsample prob={self.prob():.3f} montages={self.montages}'
+            f'{n}:{p:.2f}@{r:.2f}' for n, p, r in zip(self.names, self.current_probs().tolist(), self.ratios()))
 
 
 # Named strategies = MaskingStrategy configs. cfg is preprocess_params.mask.<name>; time_run
@@ -363,7 +305,8 @@ PRESETS = {
 
 def build_masking_strategy_from_config(pp: dict) -> MaskingStrategy:
     """pp = preprocess_params.mask: masking_strategy names a PRESETS entry or 'mixture'
-    (pp['mixture'] as given); subsample runs only with enabled: true."""
+    (pp['mixture'] as given). A `subsample` key (deleted channel subsampling) is ignored here, so saved configs of older backbones
+    still load for analysis; train_pretrain.py refuses it when enabled."""
     name = pp.get('masking_strategy', 'random')
     if name == 'mixture':
         cfg = dict(pp['mixture'])
@@ -371,5 +314,4 @@ def build_masking_strategy_from_config(pp: dict) -> MaskingStrategy:
         cfg = dict(PRESETS[name](pp.get(name, {})), label=name)
     cfg['modes'] = [dict({'time_run': pp.get('time_run', 1)}, **m) if m['type'] == 'random_token' else m
                     for m in cfg['modes']]
-    sub = dict(pp.get('subsample') or {})
-    return MaskingStrategy(**cfg, subsample=sub if sub.pop('enabled', False) else None)
+    return MaskingStrategy(**cfg)

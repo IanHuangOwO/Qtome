@@ -7494,7 +7494,7 @@
         "modes": [
           {
             "type": "channel_cluster",
-            "prob": 0.35,
+            "prob": 0.3,
             "max_ratio": 0.3,
             "radius_cm": [
               3.0,
@@ -7504,7 +7504,7 @@
           },
           {
             "type": "random_channel",
-            "prob": 0.35,
+            "prob": 0.3,
             "max_ratio": 0.3,
             "exact": true
           },
@@ -7522,29 +7522,44 @@
             "type": "random_token",
             "prob": 0.2,
             "max_ratio": 0.4
+          },
+          {
+            "type": "montage",
+            "prob": 0.1,
+            "max_ratio": 0.3,
+            "start_epoch": 21,
+            "ramp_epochs": 10,
+            "prob_from": [
+              "random_channel",
+              "channel_cluster"
+            ],
+            "montages": [
+              "motor-3",
+              "p300-8",
+              "motor-13",
+              "p300-16",
+              "10-20",
+              "bci-22"
+            ],
+            "dense_min_channels": 32,
+            "min_keep": 3,
+            "sources": {
+              "named": 1,
+              "random": 1,
+              "caps": 1
+            },
+            "random_size": [
+              3,
+              22
+            ]
           }
         ]
-      },
-      "subsample": {
-        "enabled": true,
-        "montages": [
-          "motor-3",
-          "p300-8",
-          "motor-13",
-          "p300-16",
-          "10-20",
-          "bci-22"
-        ],
-        "prob": 0.1,
-        "start_epoch": 21,
-        "ramp_epochs": 10,
-        "dense_min_channels": 32,
-        "min_keep": 3
       }
     },
     "continuous_seconds": 5.0,
     "window_fraction": 1.0,
-    "window_fraction_seed": 0
+    "window_fraction_seed": 0,
+    "min_recording_seconds": 60
   },
   "model_params": {
     "Choir": {

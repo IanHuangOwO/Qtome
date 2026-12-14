@@ -6525,22 +6525,6 @@
             "max_ratio": 0.4
           }
         ]
-      },
-      "subsample": {
-        "enabled": true,
-        "montages": [
-          "motor-3",
-          "p300-8",
-          "motor-13",
-          "p300-16",
-          "10-20",
-          "bci-22"
-        ],
-        "prob": 0.1,
-        "start_epoch": 21,
-        "ramp_epochs": 10,
-        "dense_min_channels": 32,
-        "min_keep": 3
       }
     },
     "continuous_seconds": 5.0,

@@ -149,11 +149,12 @@ def main():
     mask_pp     = config.get('preprocess_params', {}).get('mask', {})
     loss_params = config.get('model_params', {}).get(model_type, {}).get('pretrain', {}).get('loss', {})
     loss_hparams = dict(loss_params)
-    # IO/masking.py: the strategy (with its optional channel subsampler) owns its schedule;
-    # this loop only tells it the masked-phase epoch and redraws every masked epoch.
+    # IO/masking.py: the strategy owns its schedule; this loop only tells it the masked-phase epoch and redraws every masked epoch.
+    if (mask_pp.get('subsample') or {}).get('enabled'):
+        raise ValueError("preprocess_params.mask.subsample: channel subsampling was removed 2026-12-11; sparse caps are trained by cap "
+                         "filling (mask mode 'montage', see configs/Choir/pretrain.template.json). Delete the subsample key.")
     mask_strategy = build_masking_strategy_from_config(mask_pp)
-    logger.info(f"model_type={model_type}  masking={mask_pp.get('masking_strategy', 'random')}  "
-                f"subsample={'on' if mask_strategy.subsampler else 'off'}  loss_hparams={loss_hparams}")
+    logger.info(f"model_type={model_type}  masking={mask_pp.get('masking_strategy', 'random')}  loss_hparams={loss_hparams}")
 
     best_val_loss = float('inf')  # reset at the phase boundary: masked loss isn't comparable
     logger.info(f"Starting {model_type} Pretraining ({total_epochs} epochs)")

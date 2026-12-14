@@ -80,7 +80,7 @@ class PretrainDataset(Dataset):
     def _noise_item(self, x, coords_idx):
         Q, rec = 2, self._noise[coords_idx]
         t, guided = torch.zeros(Q, *x.shape), torch.zeros(Q, dtype=torch.bool)
-        if rec is not None:                                          # on the whole window, before the channel subsampler: a sparse view keeps its full-cap target
+        if rec is not None:                                          # on the whole window
             P, slots, guided = rec
             t[:, slots] = torch.einsum('qcd,dt->qct', P, x[slots])
         return slice_patches(t, self.patch_len, self.patch_stride)[0], guided
@@ -109,38 +109,21 @@ class PretrainDataset(Dataset):
         """(Re)draw every trial's mask ([C*N] bool) from the strategy's current epoch (the
         training loop calls this every masked epoch, see train_pretrain.py). Any DataLoader
         built on this dataset must be rebuilt afterwards (with persistent_workers, workers hold
-        their own copy of the dataset from spawn time).
-
-        masking_strategy.subsampler (ChannelSubsampler, optional): per trial, a sparse montage
-        to keep; removed channels leave the valid set BEFORE the mask is drawn, and
-        __getitem__ turns them into padding (zero signal, not valid, no loss)."""
+        their own copy of the dataset from spawn time)."""
         self.masking_strategy = masking_strategy
-        subsampler = masking_strategy.subsampler
         bd = self.base_dataset
         norm = bd._normalize_label
         name_to_idx = {norm(n): i for i, n in enumerate(bd.channel_names)}
         to_idx = lambda montages: [[name_to_idx[norm(n)] for n in load_montage_channels(m) if norm(n) in name_to_idx]
                                    for m in montages]
-        if subsampler is not None and not hasattr(self, '_montage_idx'):
-            self._montage_idx = to_idx(subsampler.montages)
         for mode in masking_strategy.modes:                                 # MontageMask: the same channel lookup
             if hasattr(mode, 'montage_idx') and mode.montage_idx is None:
                 mode.montage_idx = to_idx(mode.montages)
             if hasattr(mode, 'cap_idx') and mode.cap_idx is None:           # the distinct real caps of the corpus (valid channel sets)
                 mode.cap_idx = sorted({tuple(v.nonzero().flatten().tolist()) for v in bd.all_valid_channels if int(v.sum()) >= mode.min_keep})
                 mode.cap_idx = [list(c) for c in mode.cap_idx]
-        self._keep, self._masks = [], []
-        for i in range(len(bd)):
-            valid, keep = self._valid_masks[i], None
-            if subsampler is not None:
-                ti = bd.trial_to_coords_idx[i]
-                keep = subsampler.sample(bd.all_valid_channels[ti] & bd.all_named_slots[ti], self._montage_idx)
-                if keep is not None:
-                    valid = valid & keep.repeat_interleave(self.num_patches)
-            self._keep.append(keep)
-            coords = bd.all_coords[bd.trial_to_coords_idx[i]]
-            self._masks.append(masking_strategy.generate(bd.Nc, self.num_patches, valid, coords,
-                                                          subsampled=keep is not None))
+        self._masks = [masking_strategy.generate(bd.Nc, self.num_patches, self._valid_masks[i], bd.all_coords[bd.trial_to_coords_idx[i]])
+                       for i in range(len(bd))]
 
     def __len__(self):
         return len(self.base_dataset)
@@ -156,28 +139,18 @@ class PretrainDataset(Dataset):
         coords_idx = self.base_dataset.trial_to_coords_idx[trial_idx]
         coords     = self.base_dataset.all_coords[coords_idx]
         valid_channels = self.base_dataset.all_valid_channels[coords_idx]
-        keep = self._keep[trial_idx]
-        if keep is not None:                       # subsampled window: removed channels become padding
-            x_patches = x_patches * keep[:, None, None]
-            coords = coords * keep[:, None]
-            valid_channels = valid_channels & keep
         vis = self.base_dataset.all_vis[coords_idx] if getattr(self.base_dataset, 'all_vis', None) else None
         if vis is not None:                        # trial_visspec2raw (card 2026-12-10-remix-decoder): whiten each patch's visible channels after the mask is drawn
             hid = mask.view(x_patches.shape[0], -1)
-            if keep is not None:
-                hid = hid | ~keep[:, None]
             from IO.dataset import visible_input   # local: IO.dataset imports this module
             bd = self.base_dataset
             x_patches = visible_input(bd.data[trial_idx], hid, vis, self.patch_len, self.patch_stride, (bd.row_valid_start[trial_idx], bd.row_valid_end[trial_idx]))
         if getattr(self.base_dataset, 'target', None) is not None:   # trial_ea2raw / trial_raw2rc: a separate reconstruction target (pretrain_loop.recon_target)
             t_patches = slice_patches(self.base_dataset.target[trial_idx], self.patch_len, self.patch_stride)[0]
-            y = {'target': t_patches * keep[:, None, None] if keep is not None else t_patches}
+            y = {'target': t_patches}
             style = self.base_dataset.all_style[coords_idx] if getattr(self.base_dataset, 'all_style', None) else None
-            if style is not None:                  # trial_easpec2raw: the recording's style (card 2026-12-10-style-encoder-v2), subsampled like the window
-                f, r = style
-                if keep is not None:
-                    f, r = f * keep[:, None], r * keep[:, None] * keep[None, :]
-                y['style'], y['style_corr'] = f, r
+            if style is not None:                  # trial_easpec2raw: the recording's style (card 2026-12-10-style-encoder-v2)
+                y['style'], y['style_corr'] = style
 
         return x_patches, coords, mask, time_indices, y, valid_channels
 

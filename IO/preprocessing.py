@@ -60,7 +60,7 @@ class Normalizer:
         whole recording file over its real channels (IO/dataset.py channel_stats), so windows keep their sizes relative to the recording."""
         if isinstance(x, torch.Tensor):
             x = x.cpu().numpy()
-        if self.mode in ('trial', 'trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_visspec2raw'):   # trial_ea / trial_rc: the dataset whitened / re-coloured the recording first (IO/dataset.py euclidean_whitener)
+        if self.mode in ('trial', 'trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_visspec2raw', 'trial_eacmn', 'trial_viscmn2raw'):   # trial_ea / trial_rc: the dataset whitened / re-coloured the recording first (IO/dataset.py euclidean_whitener)
             return torch.from_numpy(self._normalize(x)).float()
         if stats is None:
             raise ValueError("'recording' normalisation needs the recording's stats (IO/dataset.py channel_stats)")
@@ -74,11 +74,12 @@ class Normalizer:
         return (x - mean) / (std + 1e-8)
 
 
-NORMALIZATIONS = ('trial', 'recording', 'trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_visspec2raw')   # trial_ea: card 2026-12-09-recording-ea; trial_rc: card 2026-12-09-recolour;
+NORMALIZATIONS = ('trial', 'recording', 'trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_visspec2raw', 'trial_eacmn', 'trial_viscmn2raw')   # trial_ea: card 2026-12-09-recording-ea; trial_rc: card 2026-12-09-recolour;
                                                                                   # trial_ea2raw: trial_ea input, the trial-normalised raw signal as the pretrain target (not run);
                                                                                   # trial_raw2rc: card 2026-12-09-raw-to-recolour, the raw input, trial_rc's signal as the target
                                                                                   # trial_easpec / trial_rcspec: trial_ea / trial_rc, then each channel's spectral shape to the corpus reference (card 2026-12-10-style-content-decoder);
                                                                                   # trial_easpec2raw: trial_easpec input, the raw signal as the target, and the recording's style features (card 2026-12-10-style-encoder-v2)
+                                                                                  # trial_viscmn2raw / trial_eacmn: trial_visspec2raw / trial_easpec with cepstral mean normalisation in place of the 8-band step (card 2026-12-12-split-v6-cmn)
 
 
 def build_normalizer_from_config(config: dict) -> Normalizer:

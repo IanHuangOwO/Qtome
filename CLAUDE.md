@@ -144,19 +144,24 @@ Key fields (templates show defaults):
   masks runs of 2 patches per channel (a lone patch leaks through the overlap; 2 hide 0.25 s fully; 3 before 2026-10-13); `time_block` one hole of 3-4 patches
   (`max_ratio` 0.2, `run_patches` [3, 4], `max_blocks` 1; templates since 2026-11-17, the user's choice as the more logical mask: one seed,
   short-hole MSE -1.4..0%, long time block +3.2%, other masks 0..-1.8%, probes level, docs/notes/cards/2026-11-16-short-time-blocks.md;
-  before: `max_blocks` 2, 1-2 holes of >= 3 patches splitting a ratio up to 0.4, backbones up to `choir_abl_band_original_s1-3`, archived 2026-11-18; the current backbones are `choir_abl_band_s1-3`); `subsample` removes channels down to a
-  `montages.json` sub-montage for part of the dense-cap windows (`prob` 0.1 in the templates since 2026-10-06, the
-  user's choice without a test; earlier backbones used 0.2). Draw probabilities of the four masking methods (adopted
+  before: `max_blocks` 2, 1-2 holes of >= 3 patches splitting a ratio up to 0.4, backbones up to `choir_abl_band_original_s1-3`, archived 2026-11-18; the current backbones are `choir_abl_band_s1-3`); cap filling (mask mode `montage`, decided 2026-11-11 in
+  docs/notes/cards/2026-11-11-ablation-plan.md: a sparse visible set from a named montage, a random 3-22 channel subset or another
+  dataset's cap, 1/3 each, every other channel a target; probability 0 until epoch 20, 0.10 from epoch 30, paid by random
+  channels and clusters, 0.30 each at the end) replaced the `subsample` step (channels removed down to a sub-montage as padding);
+  the template only got it on 2026-12-11 (commit ede4636 had left it out), so the tiny runs of 2026-12-09..11 (`choir_tiny_notch*`,
+  `split_tiny_*`) trained with subsampling, `choir_tiny_notchfill_s1` is A with cap filling. Cap filling is the standard (user 2026-12-11): the
+  subsampling code is deleted (masks bit-identical without it), and train_pretrain.py refuses `mask.subsample.enabled: true`; old saved configs
+  still load for analysis (the key is ignored). Draw probabilities of the four masking methods (adopted
   2026-10-13 on 3 flat seeds, docs/notes/cards/2026-10-12-token-runs-plus-time-block.md: token-run MSE -18%, channel masks -2%,
   time holes +1 to +4%, loso level): channel cluster 0.35, random channels 0.35, token runs (`random_token`) 0.20, time
   blocks 0.10; maximum ratios 0.3 / 0.3 / 0.4 (token runs) / 0.2 (time blocks; 0.4 before 2026-11-17). Before: time blocks 0.30 and no token runs (cluster ratio 0.2
   before 2026-10-06). Channel modes take `exact` (templates since 2026-10-15): the count is rounded down, and the
   cluster stops at it (it used to overshoot, up to 68% of BCI-22 at ratio 0.3) and applies only when it can hide >= 2
   channels (floor(ratio x C) >= 2). Mode
-  `montage` (MontageMask, not in the template, never evaluated, card closed 2026-10-18): channels outside a sparse
-  montage hidden as targets, replacing the padding subsampling (docs/notes/cards/2026-10-15-sparse-montage-mask.md).
+  `montage` (MontageMask; first card 2026-10-15-sparse-montage-mask, closed unevaluated; it is the cap filling above): channels outside a sparse
+  montage hidden as targets.
 - `training_params.pretrain`: `model_name`, `output_path`, `epochs`, `tokenizer_epochs` (0 = one phase, adopted 2026-10-21 on 3 small seeds: masked MSE
-  level, finetune level, 30-45 Hz coding worse, docs/notes/cards/2026-10-19-one-phase.md; the mask ramp is 20 epochs, subsampling from epoch 21), `freeze_tunes`,
+  level, finetune level, 30-45 Hz coding worse, docs/notes/cards/2026-10-19-one-phase.md; the mask ramp is 20 epochs, cap filling from epoch 21), `freeze_tunes`,
   `warmup_epochs`, `batch_size`, LR fields, `train_val_split`, `seed`.
 - `model_params.Choir.finetune` (the head, validated at build): `features` = a list of `{"type": <entry>,
   <per-entry keys>}`; entries are classes in `model/Choir/head/entries.py`'s `ENTRY_TYPES` (`tune_power`, `signed_window`, `signed_a`,
@@ -203,6 +208,12 @@ cards 2026-11-20-eye-injection, 2026-11-22-muscle-injection.
 
 A new pretrained backbone follows `docs/agents/adding-a-model.md` (plugin); a new from-scratch baseline is
 `model/<Name>/<Name>.py` + a line in `train_baseline.py`'s `BASELINES` + `configs/<Name>/settings.json`.
+
+## Split (style-split model, the current direction)
+
+`model/Split/plugin.py` (model_type Split; placeholder name kept through redesigns, runs `split_v<k>_<size>_s<seed>`): Choir's encoder on a
+whitened, spectrally flattened input (`normalization: trial_visspec2raw`), a style encoder on the recording's per-channel level / spectrum and
+channel correlation, a style mixer, raw target. Base since 2026-12-12 (user): **v6** `split_v6_tiny_s1` = v5 (`style.decoder: linear`: FiLM of the style on z, one Linear per token, plain MSE, `band_weight` off; the code default `bank` only rebuilds v2 / v3; card docs/notes/cards/2026-12-11-simple-decoder.md) with cepstral mean normalisation in place of the 8-band step (`normalization: trial_viscmn2raw`, finetune `trial_eacmn`; per recording after whitening: log power on 1 Hz bins from the stored `<file>.xspec.npz` minus the dataset's reference `cache_stats/cmnref_<suffix>.npz`, level unbounded, shape lifted to 34 DCT coefficients over 1-95 Hz and clipped to [1/4, 4]; `IO/dataset.py` cmn_gain; pretraining files under 60 s dropped, `preprocess_params.min_recording_seconds`), card docs/notes/cards/2026-12-12-split-v6-cmn.md: loso +2.1 over v5, but z holds as much of the recording as v5's. Base since 2026-12-13 (user): **v10** `split_v10_tiny_s1` = v8 with `loss.unmasked_weight` 1.0 (visible tokens weigh as masked ones), card docs/notes/cards/2026-12-12-split-v10-equal-weight.md: z style leakage 0.264 -> 0.184, unmasked MSE -33%, masked MSE level, loso 74.7 vs 75.1; removing the patch overlap as well (v9) cleaned the split further but cost 2.5 loso points, not adopted. Before: v8 (2026-12-12 evening): **v8** `split_v8_tiny_s1` = v6 with the style input matched to the CMN step (`preprocess_params.style_cmn: true`, `style.n_style: 46`: the 11 v5 features plus `IO/dataset.py cmn_style`, the CMN deviation's level and 34 DCT shape coefficients of the whitened channels), card docs/notes/cards/2026-12-12-split-v8-cmn-style.md: swap ratio 1.254 -> 1.374, z style leakage 0.289 -> 0.264, masked MSE -4..-5%, loso level (75.1 vs 75.4). An adversarial recording head on z (v7, card docs/notes/cards/2026-12-12-split-v7-adversary.md) was rejected: the adversary never read the recording and reconstruction lost 8-10%. Subject in z is measured with `docs/files/2026-12-12-split-metrics/condition2.py` (dataset share, recording share inside a dataset, leave-one-out recording 1-NN): the old single subject share was mostly the dataset. then a style-guided diffusion decoder (draft in docs/files/2026-12-11-diffusion-draft/).
 
 ## Architecture
 

@@ -5,7 +5,7 @@ Grouped by owner: shared configs at the top, model-specific ones in `configs/<Mo
 | File / folder | Owner | What |
 |---|---|---|
 | `compile.json` | shared | Compile settings and the dataset list (`cache_dataset.py`). |
-| `montages.json` | shared | Named channel montages: the canonical one and the sub-montages channel subsampling uses. |
+| `montages.json` | shared | Named channel montages: the canonical one and the sub-montages cap filling (mask mode `montage`) draws from. |
 | `finetune_protocols.json` | shared | Evaluation protocols: name -> split block (`IO/splits.py`), plus `_dataset_split` per-dataset settings (Compass sessions, few-shot fractions). Every model's cells use them. |
 | `Choir/pretrain.template.json` | Choir | Starting point for a backbone's pretrain config: the corpus and the default recipe. One template for every corpus size (`window_fraction` sets the size). |
 | `Choir/finetune.template.json` | Choir | Starting point for a finetune cell (a complete config). |

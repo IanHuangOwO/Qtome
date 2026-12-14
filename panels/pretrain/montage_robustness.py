@@ -1,7 +1,7 @@
 """montage_robustness: how much each layer of a kept channel changes when the other channels are removed -> pretrain/analysis/
 montage_robustness.npz (numbers only; the group panel representation draws). Held-out pretrain windows (panels/shared/eval_windows.py)
 with >= --mr-min-channels real channels; per window and --mr-keep fraction, a seeded random subset of its real channels is kept and the
-rest removed as training's ChannelSubsampler removes them (zero signal, not valid). Both inputs go through the backbone
+rest removed as the deleted channel subsampler removed them (zero signal, not valid). Both inputs go through the backbone
 (panels/shared/layers.py); on --rep-tokens sampled (kept channel, real patch) tokens per window, per layer:
   cka      linear CKA between the full-cap and the reduced-cap tokens (1 = the same up to a rotation and a global scale).
   rel_err  ||reduced - full||_F / ||full - mean(full)||_F: the change against the spread of the tokens (0 = unchanged; CKA forgives a

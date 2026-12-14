@@ -102,6 +102,17 @@ def spectral_gain(x, fs):
     return (torch.tensor(SPEC_REF, dtype=x.dtype) / shape.clamp_min(1e-30)).sqrt().clamp(1 / SPEC_CLAMP, SPEC_CLAMP)
 
 
+def sandwich(M, S):
+    """M [k, k'], S [..., k', k'] -> M S M^T [..., k, k] (matmul: a three-operand np.einsum runs as one naive loop, ~k^4 per slice; it was
+    98% of the dataset build, docs/files/2026-12-12-load-profile/profile.txt)."""
+    return M @ S @ M.T
+
+
+def diag_sandwich(M, S):
+    """M [k, k'], S [F, k', k'] -> diag(M S_f M^T) per f, as [k, F] (einsum 'cd,fde,ce->cf' by matmul)."""
+    return ((M @ S) * M).sum(-1).T
+
+
 def channel_band_cov(cache_path, data, fs):
     """Per band of SPEC_EDGES the channels' cross-spectrum [8, C, C] (Hann-windowed rfft of every row, summed over the band's bins and the rows),
     float64, over every row of a compiled subject file; stored once in <dataset>/cache_stats/<file>.bandcov.npz (key and atomic write as
@@ -131,6 +142,99 @@ def gain_from_bandpower(bp):
     return np.clip(np.sqrt(np.asarray(SPEC_REF) / np.clip(shape, 1e-30, None)), 1 / SPEC_CLAMP, SPEC_CLAMP)
 
 
+CMN_L, CMN_CAP, CMN_HI = 34, 4.0, 95   # card 2026-12-12-split-v6-cmn (option A of 2026-12-11-cepstral-norm): lifter 34 DCT coefficients over
+CMN_FREQS = np.arange(CMN_HI + 1, dtype=np.float64)   # 1-95 Hz, the shape gain clipped to [1/4, 4], the level gain unbounded; 1 Hz bins 0-95
+
+
+def channel_xspec(cache_path, data, fs):
+    """Cepstral mean normalisation's spectrum: the channels' cross-spectrum on 1 Hz bins 0-95 Hz [96, C, C] (real part; Hann rfft of every row,
+    bins summed to the nearest whole Hz), each row weighted by 1 / its total 1-95 Hz power over the channels and the sum divided by the weights:
+    diag(M S M^T) is the weighted mean power of the mixed channels M x, for any M. Stored once in <dataset>/cache_stats/<file>.xspec.npz
+    (key and atomic write as channel_cov). shortcut: the weights come from the raw rows, not the whitened ones (cmn_v6.py's test)."""
+    d_cache, name = os.path.split(cache_path)
+    folder = os.path.join(os.path.dirname(d_cache), 'cache_stats'); os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name[:-4] + '.xspec.npz'); st = os.stat(cache_path); key = np.array([st.st_size, st.st_mtime_ns], np.int64)
+    if os.path.exists(path):
+        try:
+            with np.load(path) as z:
+                if np.array_equal(z['key'], key):
+                    return z['S'].astype(np.float64)
+        except Exception:
+            pass
+    T = data.shape[-1]; k = np.round(np.fft.rfftfreq(T, 1 / fs)).astype(int); band = (k >= 1) & (k <= CMN_HI)
+    S = np.zeros((CMN_HI + 1, data.shape[1], data.shape[1])); wsum = 0.0
+    for i in range(0, len(data), 64):
+        X = np.fft.rfft(np.asarray(data[i:i + 64], np.float64) * np.hanning(T), axis=-1)
+        tot = (np.abs(X[..., band]) ** 2).sum((1, 2)); w = np.where(tot > 0, 1 / np.where(tot > 0, tot, 1), 0.0); wsum += w.sum()
+        for b in range(CMN_HI + 1):
+            Xb = X[..., k == b]; S[b] += np.einsum('ncf,ndf->cd', Xb * w[:, None, None], Xb.conj()).real
+    S /= max(wsum, 1e-300)
+    tmp = f'{path}.{os.getpid()}.tmp.npz'; np.savez(tmp, key=key, S=S.astype(np.float32)); os.replace(tmp, path)
+    return S.astype(np.float32).astype(np.float64)   # the value a later load returns
+
+
+def cmn_gain(logp, ref):
+    """logp [C, 96] log power of whitened channels on CMN_FREQS, ref [96] the dataset's reference -> zero-phase gain [C, 96] on CMN_FREQS:
+    d = logp - ref, its level (mean over 1-95 Hz) taken out unbounded, the shape kept to its first CMN_L DCT coefficients and clipped."""
+    from scipy.fft import dct, idct
+    d = logp[:, 1:] - ref[1:]; lvl = d.mean(-1, keepdims=True)
+    c = dct(d - lvl, type=2, norm='ortho', axis=-1); c[:, CMN_L:] = 0
+    g = np.empty_like(logp, dtype=np.float64)
+    g[:, 1:] = np.clip(np.exp(-idct(c, type=2, norm='ortho', axis=-1) / 2), 1 / CMN_CAP, CMN_CAP) * np.exp(-lvl / 2)
+    g[:, 0] = g[:, 1]   # held flat below 1 Hz (apply_spectral holds it beyond 95)
+    return g
+
+
+def whitened_logpower(W, S):
+    """W [k, k'] a whitener, S [96, k', k'] a cross-spectrum -> log power [k, 96] of W x."""
+    return np.log(np.clip(diag_sandwich(W, S), 1e-30, None))
+
+
+def cmn_style(C, S, ref, ok):
+    """v8 style (card 2026-12-12-split-v8-cmn-style): what the CMN input step removes, per channel. C [k, k] covariance, S [96, k, k] CMN
+    cross-spectrum (target channels), ref [96] the dataset's reference, ok [k] live channels -> [k, 1 + CMN_L]: the CMN deviation's level and
+    its first CMN_L DCT shape coefficients (unclipped) for the live channels whitened among themselves (R^-1/2, as visible_input); dead rows 0."""
+    from scipy.fft import dct
+    out = np.zeros((len(ok), 1 + CMN_L))
+    _, W = euclidean_whitener(1.0, np.zeros(int(ok.sum())), C[np.ix_(ok, ok)], np.eye(int(ok.sum())))
+    d = whitened_logpower(W, S[:, ok][:, :, ok])[:, 1:] - ref[1:]; lvl = d.mean(-1, keepdims=True)
+    out[ok, 0] = lvl[:, 0]; out[ok, 1:] = dct(d - lvl, type=2, norm='ortho', axis=-1)[:, :CMN_L]
+    return out
+
+
+_CMN_REF = {}
+
+
+def cmn_reference(cache_path, suffix, fs):
+    """The dataset's CMN reference [96]: the median over every compiled file of the dataset with this cache suffix and over their live channels
+    (std >= 0.1 x the file's median channel std) of the log power of the channels whitened among themselves. Built from the files, not from a
+    run's subjects, so train / val / test use one curve; stored in <dataset>/cache_stats/cmnref_<suffix>.npz, keyed by the files' sizes and
+    times. shortcut: a dataset with > 64 channels gets the reference of its native channels, not of the 64 interpolated sites."""
+    d_cache = os.path.dirname(cache_path)
+    path = os.path.join(os.path.dirname(d_cache), 'cache_stats', f'cmnref_{suffix}.npz')
+    if path in _CMN_REF:   # checked once per process: the key below stats every file of the dataset
+        return _CMN_REF[path]
+    files = sorted(f for f in os.listdir(d_cache) if f.endswith('_' + suffix + '.npz'))
+    key = np.array([v for f in files for v in (os.stat(os.path.join(d_cache, f)).st_size, os.stat(os.path.join(d_cache, f)).st_mtime_ns)], np.int64)
+    if os.path.exists(path):
+        with np.load(path) as z:
+            if np.array_equal(z['key'], key):
+                _CMN_REF[path] = z['ref']; return z['ref']
+    rows = []
+    for f in files:
+        fp = os.path.join(d_cache, f); data = np.load(fp)['data']
+        n, s, xx = channel_cov(fp, data); sd = np.sqrt(np.clip(np.diag(xx / n) - (s / n) ** 2, 0, None))
+        live = np.flatnonzero(sd >= 0.1 * np.median(sd[sd > 0])) if (sd > 0).any() else np.array([], int)
+        if len(live) < 2:
+            continue
+        _, W = euclidean_whitener(n, s[live], xx[np.ix_(live, live)], np.eye(len(live)))
+        rows.append(whitened_logpower(W, channel_xspec(fp, data, fs)[:, live][:, :, live]))
+    ref = np.median(np.concatenate(rows), 0)
+    os.makedirs(os.path.dirname(path), exist_ok=True); tmp = f'{path}.{os.getpid()}.tmp.npz'; np.savez(tmp, key=key, ref=ref); os.replace(tmp, path)
+    _CMN_REF[path] = ref
+    return ref
+
+
 def style_features(C, S, ok):
     """The recording's style per channel (card 2026-12-10-style-encoder-v2): C [k, k] covariance and S [8, k, k] band cross-spectra of the
     target's channels, ok [k] the non-dead ones -> (features [k, 11], correlation [k, k]). Features: log level relative to the recording's mean
@@ -143,11 +247,11 @@ def style_features(C, S, ok):
     return np.concatenate([lev[:, None], shape, slope[:, None], off[:, None]], 1), corr
 
 
-def apply_spectral(x, g, fs, inverse=False):
-    """x [n, C, T] times each channel's zero-phase gain curve (g [C, 8] at the band centres, linear in between, flat beyond the end bands),
-    1 / curve with inverse; FFT over the trial zero-padded to 2T, so the filter's tail spills into the padding instead of wrapping round."""
+def apply_spectral(x, g, fs, inverse=False, freqs=None):
+    """x [n, C, T] times each channel's zero-phase gain curve (g [C, 8] at the band centres, or [C, len(freqs)] at freqs, linear in between,
+    flat beyond the end points), 1 / curve with inverse; FFT over the trial zero-padded to 2T, so the filter's tail spills into the padding instead of wrapping round."""
     x = torch.as_tensor(x); T = x.shape[-1]; f = torch.fft.rfftfreq(2 * T, 1 / fs, dtype=torch.float64)
-    mid = torch.tensor([(a + b) / 2 for a, b in zip(SPEC_EDGES[:-1], SPEC_EDGES[1:])], dtype=torch.float64)
+    mid = torch.tensor([(a + b) / 2 for a, b in zip(SPEC_EDGES[:-1], SPEC_EDGES[1:])] if freqs is None else freqs, dtype=torch.float64)
     G = torch.stack([torch.from_numpy(np.interp(f.numpy(), mid.numpy(), gc.numpy())) for gc in torch.as_tensor(g, dtype=torch.float64)])
     G = 1 / G if inverse else G
     X = torch.fft.rfft(torch.cat([x.double(), torch.zeros_like(x, dtype=torch.float64)], -1), dim=-1) * G
@@ -157,12 +261,12 @@ def apply_spectral(x, g, fs, inverse=False):
 def visible_input(raw, hid, vis, patch_len, patch_stride, span=None):
     """Card 2026-12-10-remix-decoder: the model input of trial_visspec2raw. raw [Nc, T] the window on the slots (raw, unnormalised); hid [Nc, N]
     bool the hidden tokens (None = none: then equal to the trial_easpec input); vis = (live slots [k], R [k, k], S [8, k, k], fs) of the
-    recording; span = (start, end) of the window's real samples (EEGDataset.row_valid_start / _end): as in trial_easpec the whole window,
+    recording (trial_viscmn2raw: S [96, k, k] the CMN cross-spectrum, and a fifth item, the dataset's CMN reference [96]); span = (start, end) of the window's real samples (EEGDataset.row_valid_start / _end): as in trial_easpec the whole window,
     zero padding included, is whitened, filtered and z-scored, then the padding is set back to 0 (window_continuous_signal). Per patch, its visible live channels are whitened among themselves over the whole window (R_VV^-1/2, 5% shrinkage), get the
     spectral step (gains from W S_VV W) and the per-trial z-score over them; that patch's tokens are taken from it. Hidden and padded tokens 0.
     -> x [Nc, N, L]. Every caller (PretrainDataset, the eval scripts) passes the mask it actually applies."""
     from IO.preprocessing import slice_patches
-    slots, R, S, fs = vis; Nc, T = raw.shape; a, b = (0, T) if span is None else (int(span[0]), int(span[1]))
+    slots, R, S, fs = vis[:4]; ref = vis[4] if len(vis) > 4 else None; Nc, T = raw.shape; a, b = (0, T) if span is None else (int(span[0]), int(span[1]))
     N = (T - patch_len) // patch_stride + 1
     x = torch.zeros(Nc, N, patch_len)
     h = torch.zeros(len(slots), N, dtype=torch.bool) if hid is None else hid[slots].bool()
@@ -172,8 +276,11 @@ def visible_input(raw, hid, vis, patch_len, patch_stride, span=None):
             continue
         Rv = R[vi][:, vi].double().numpy(); _, W = euclidean_whitener(1.0, np.zeros(len(vi)), Rv, np.eye(len(vi)))
         xw = torch.einsum('cd,dt->ct', torch.from_numpy(W), raw[slots[vi]].double())
-        g = gain_from_bandpower(np.einsum('cd,bde,ce->cb', W, S[:, vi][:, :, vi].double().numpy(), W))
-        xw = apply_spectral(xw[None], g, fs)[0].numpy()
+        Sv = S[:, vi][:, :, vi].double().numpy()
+        if ref is None:
+            xw = apply_spectral(xw[None], gain_from_bandpower(diag_sandwich(W, Sv)), fs)[0].numpy()
+        else:   # card 2026-12-12-split-v6-cmn
+            xw = apply_spectral(xw[None], cmn_gain(whitened_logpower(W, Sv), ref), fs, freqs=CMN_FREQS)[0].numpy()
         full = torch.zeros(len(vi), T); full[:, a:b] = torch.from_numpy((xw - xw.mean()) / (xw.std() + 1e-8))[:, a:b].float()   # Normalizer._normalize
         p = slice_patches(full, patch_len, patch_stride)[0]                  # [kv, N, L]
         x[slots[vi][:, None], cols.nonzero().flatten()[None]] = p[:, cols]
@@ -192,6 +299,21 @@ def _selfcheck_spectral():
     assert err < 0.02 and mid < 1e-3, (float(err), float(mid))
 
 
+def _selfcheck_cmn():
+    rng = np.random.default_rng(0); f = CMN_FREQS
+    ref = -np.log1p(f / 10); logp = np.stack([ref, ref + 0.5, ref - 0.3 * np.log1p(f)])          # same / level only / tilted
+    g = cmn_gain(logp, ref)
+    assert np.allclose(g[0], 1) and np.allclose(g[1], np.exp(-0.25)), g[:2, :3]                  # level only: one unbounded factor
+    res = logp[2, 1:] + 2 * np.log(g[2, 1:]) - ref[1:]; assert res.std() < 0.05, res.std()                 # tilt flattened
+    x = rng.normal(size=(40, 3, 1000)); x[:, 1] *= 3
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, 'cache')); fp = os.path.join(d, 'cache', 's1_fs200_x.npz'); np.savez(fp, data=x)
+        S = channel_xspec(fp, x, 200); assert np.allclose(S, channel_xspec(fp, x, 200))           # stored == computed
+        P = np.einsum('fcc->cf', S); assert 7 < P[1, 1:].mean() / P[0, 1:].mean() < 11              # channel 1 has 9x the power
+        r = cmn_reference(fp, 'fs200_x', 200); assert r.shape == (96,) and np.isfinite(r).all()
+
+
 def _selfcheck_whitener():
     rng = np.random.default_rng(0); x = rng.normal(size=(30, 6, 400)); x[:, 0] *= 5; x[:, 1] += x[:, 0]; x -= x.mean(1, keepdims=True)  # avg ref
     n, s, xx = float(30 * 400), x.sum((0, 2)), np.einsum('nct,ndt->cd', x, x)
@@ -205,6 +327,31 @@ def _selfcheck_whitener():
     R = np.einsum('nct,ndt->cd', y, y) / n; Rref = Rr @ Rr
     assert np.allclose(Rref, np.exp(-np.linalg.norm(coords[:, None] - coords[None], axis=-1) / REF_LAMBDA_M), atol=1e-6)
     assert np.abs(R - Rref).max() < 0.1, np.abs(R - Rref).max()   # re-coloured covariance = the reference (up to the 5% shrinkage)
+
+
+class _MappedNpz:
+    """A compiled subject file with its 'data' array memory-mapped when the .npz stores it uncompressed (cache_dataset.py's np.savez): indexing
+    the rows a run keeps reads only those rows (tiny keeps 5%), the per-file stats come from cache_stats. Other arrays load normally; a
+    compressed member falls back to np.load."""
+    def __init__(self, path):
+        import zipfile
+        self._z = np.load(path); self.data = None
+        with zipfile.ZipFile(path) as zf:
+            info = zf.getinfo('data.npy')
+            if info.compress_type == zipfile.ZIP_STORED:
+                with open(path, 'rb') as f:
+                    f.seek(info.header_offset); h = f.read(30)
+                    start = info.header_offset + 30 + int.from_bytes(h[26:28], 'little') + int.from_bytes(h[28:30], 'little')
+                    f.seek(start); version = np.lib.format.read_magic(f)
+                    shape, fortran, dtype = np.lib.format._read_array_header(f, version)
+                    if not fortran:
+                        self.data = np.memmap(path, dtype=dtype, mode='r', offset=f.tell(), shape=shape)
+
+    def __getitem__(self, k):
+        return self.data if k == 'data' and self.data is not None else self._z[k]
+
+    def __contains__(self, k):
+        return k in self._z.files
 
 
 class EEGDataset(Dataset):
@@ -321,21 +468,28 @@ class EEGDataset(Dataset):
         ds_indices, target_pos, named, coords_np = plan['src'], plan['slots'], plan['named'], plan['coords']
 
         cache_path, npz = self._read_cache(ds_config, subject_id, task['cache_suffix'])
-        data_np = npz['data']
+        data_np = file_data = npz['data']   # every npz['data'] access re-reads the whole file: the stats below reuse this one
         recording = getattr(transform, 'mode', 'trial') == 'recording'
         mode = getattr(transform, 'mode', 'trial')
         if mode == 'trial_visspec2raw' and not self.assemble_trials:   # finetune / per-trial use: no mask, so the trial_easpec input (card 2026-12-10-remix-decoder)
             mode = 'trial_easpec'
-        vis = mode == 'trial_visspec2raw'   # pretrain: the raw window kept, whitened per visible set after masking (PretrainDataset, visible_input)
-        ea = mode in ('trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw')
+        if mode == 'trial_viscmn2raw' and not self.assemble_trials and not self.assembly_params.get('vis_trials'):   # the same for v6's CMN input (card 2026-12-12-split-v6-cmn);
+            # preprocess_params.vis_trials (analysis only, card 2026-12-12-split-diffusion): per-trial rows keep the raw target, the style and the vis tuple
+            mode = 'trial_eacmn'
+        cmn = mode in ('trial_eacmn', 'trial_viscmn2raw')
+        vis = mode in ('trial_visspec2raw', 'trial_viscmn2raw')   # pretrain: the raw window kept, whitened per visible set after masking (PretrainDataset, visible_input)
+        ea = mode in ('trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_eacmn')
         rc = mode in ('trial_rc', 'trial_raw2rc', 'trial_rcspec')
         spec = mode in ('trial_easpec', 'trial_rcspec', 'trial_easpec2raw')   # card 2026-12-10-style-content-decoder fork A: then each channel's spectral shape to SPEC_REF
-        two = mode in ('trial_ea2raw', 'trial_raw2rc', 'trial_easpec2raw', 'trial_visspec2raw')   # separate pretrain target: whitened in -> raw out, or raw in -> re-coloured out (card 2026-12-09-raw-to-recolour)
+        two = mode in ('trial_ea2raw', 'trial_raw2rc', 'trial_easpec2raw', 'trial_visspec2raw', 'trial_viscmn2raw')   # separate pretrain target: whitened in -> raw out, or raw in -> re-coloured out (card 2026-12-09-raw-to-recolour)
         file_cov = channel_cov(cache_path, data_np) if ea or vis else None   # whole file, before any row subset
         file_stats = channel_stats(cache_path, data_np) if recording or self.assemble_trials else None   # whole file, before any row subset
         n_all, T_all = data_np.shape[0], data_np.shape[-1]
         valid_start = npz['valid_start'] if 'valid_start' in npz else np.zeros(n_all, np.int64)   # older caches: every trial fully real
         valid_end = npz['valid_end'] if 'valid_end' in npz else np.full(n_all, T_all, np.int64)
+        min_s = self.assembly_params.get('min_recording_seconds', 0) if self.assemble_trials else 0   # pretrain only (user 2026-12-12: 60 s;
+        if min_s and (valid_end - valid_start).sum() < min_s * self.assembly_params['sample_freq']:   # the file's covariance / spectrum too noisy)
+            return None
 
         rows, sel_windows = self._pick_rows(ds_name, subject_id, ds_config, valid_start, valid_end, T_all)
         if rows is not None:
@@ -358,15 +512,20 @@ class EEGDataset(Dataset):
 
         target = raw_data.clone() if two else None
         style = None
-        if mode in ('trial_easpec2raw', 'trial_visspec2raw'):   # card 2026-12-10-style-encoder-v2: the recording's style, in the target's (raw) channel space
+        if mode in ('trial_easpec2raw', 'trial_visspec2raw', 'trial_viscmn2raw'):   # card 2026-12-10-style-encoder-v2: the recording's style, in the target's (raw) channel space
             fs_ = int(re.search(r'_fs(\d+)_', os.path.basename(cache_path)).group(1)); n_, s_, xx_ = file_cov; idx_ = np.asarray(ds_indices)
             Wr = W if plan['interp'] else np.eye(len(idx_))                    # native ds_indices -> the target's channels
             mu_ = s_[idx_] / n_; Cr = Wr @ (xx_[np.ix_(idx_, idx_)] / n_ - np.outer(mu_, mu_)) @ Wr.T
-            Sr = np.einsum('cd,bde,fe->bcf', Wr, channel_band_cov(cache_path, npz['data'], fs_)[:, idx_][:, :, idx_], Wr)
+            Sr = sandwich(Wr, channel_band_cov(cache_path, file_data, fs_)[:, idx_][:, :, idx_])
             style = style_features(Cr, Sr, (~flat).numpy())
             if vis:
-                ok_ = (~flat).numpy(); vis = (torch.as_tensor(np.asarray(target_pos)[ok_]), torch.from_numpy(Cr[np.ix_(ok_, ok_)]).float(),
-                                              torch.from_numpy(Sr[:, ok_][:, :, ok_]).float(), fs_)
+                ok_ = (~flat).numpy()
+                if cmn:   # the CMN cross-spectrum in the target's channels, and the dataset's reference
+                    Sr = sandwich(Wr, channel_xspec(cache_path, file_data, fs_)[:, idx_][:, :, idx_])
+                vis = (torch.as_tensor(np.asarray(target_pos)[ok_]), torch.from_numpy(Cr[np.ix_(ok_, ok_)]).float(),
+                       torch.from_numpy(Sr[:, ok_][:, :, ok_]).float(), fs_) + ((cmn_reference(cache_path, task['cache_suffix'], fs_),) if cmn else ())
+                if cmn and self.assembly_params.get('style_cmn'):   # v8: the 11 raw features + what CMN removes (card 2026-12-12-split-v8-cmn-style)
+                    style = (np.concatenate([style[0], cmn_style(Cr, Sr, vis[4].numpy() if torch.is_tensor(vis[4]) else vis[4], ok_)], 1), style[1])
         if ea:   # whiten the kept channels by the recording's covariance (the dead ones are left out, and become padding below)
             n_, s_, xx_ = file_cov; idx = np.asarray(ds_indices)
             if plan['interp']:
@@ -379,12 +538,16 @@ class EEGDataset(Dataset):
                 Wh = reference_colour(np.asarray(coords_np, np.float64)[keep]) @ Wh
             xk = raw_data[:, torch.from_numpy(keep)].double()   # no mean removed (bandpassed, ~0): zero padding inside a trial stays zero
             xk = torch.einsum('cd,ndt->nct', torch.from_numpy(Wh), xk)
-            if spec:   # gains from the whole file's band cross-spectra through the same Wh; shortcut: applied per row (zero-padded FFT), the
+            if spec or cmn:   # gains from the whole file's band cross-spectra through the same Wh; shortcut: applied per row (zero-padded FFT), the
                        # filter's tail is cut at each row's ends (1% of the power in the self-check), upgrade to whole-run rows when those exist
                 fs = int(re.search(r'_fs(\d+)_', os.path.basename(cache_path)).group(1)); src = idx if plan['interp'] else sel
-                S = channel_band_cov(cache_path, npz['data'], fs)[:, src][:, :, src]
                 M = Wh @ W if plan['interp'] else Wh                      # native kept channels -> output (> 64 channels: through the interpolation W)
-                xk = apply_spectral(xk, gain_from_bandpower(np.einsum('cd,bde,ce->cb', M, S, M)), fs)
+                if cmn:   # card 2026-12-12-split-v6-cmn
+                    S = channel_xspec(cache_path, file_data, fs)[:, src][:, :, src]
+                    xk = apply_spectral(xk, cmn_gain(whitened_logpower(M, S), cmn_reference(cache_path, task['cache_suffix'], fs)), fs, freqs=CMN_FREQS)
+                else:
+                    S = channel_band_cov(cache_path, file_data, fs)[:, src][:, :, src]
+                    xk = apply_spectral(xk, gain_from_bandpower(diag_sandwich(M, S)), fs)
             raw_data[:, torch.from_numpy(keep)] = xk.float()
         if mode == 'trial_raw2rc':   # the model reads the raw signal and reconstructs the re-coloured one
             raw_data, target = target, raw_data
@@ -450,7 +613,7 @@ class EEGDataset(Dataset):
         if not os.path.exists(cache_path):
             raise FileNotFoundError(f"No compiled cache at {cache_path}. Run `python cache_dataset.py --config configs/compile.json` first "
                                     f"(and make sure compile.json's sample_freq/bandpass_filter match this config's preprocess_params).")
-        return cache_path, np.load(cache_path)
+        return cache_path, _MappedNpz(cache_path)
 
     def _pick_rows(self, ds_name, subject_id, ds_config, valid_start, valid_end, T):
         """-> (trial rows to keep or None = all, window selection or None). Pretrain: the windows to keep, picked BEFORE any processing
