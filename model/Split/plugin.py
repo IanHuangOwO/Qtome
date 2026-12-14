@@ -12,10 +12,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from model.Choir.Choir import ChoirPretrain
-from model.Choir.embeddings import FOURIER_DIM, RelativeSpatialBias, fourier_features
-from model.Choir.plugin import ChoirTrainer, _check_removed
-from model.Choir.source_bank import SourceBank
+from model.Split.backbone import MaskedBackbone
+from model.Split.embeddings import FOURIER_DIM, RelativeSpatialBias, fourier_features
+from model.Split.backbone import MaskedTrainer, _check_removed
+from model.Split.source_bank import SourceBank
 from model.base_plugin import BasePlugin
 
 N_STYLE = 11   # IO/dataset.py style_features: relative level, 8-band shape, 1/f slope, relative offset
@@ -100,56 +100,31 @@ class StyleMixer(nn.Module):
         return z + self.out(h)
 
 
-class StyleBank(SourceBank):
-    """SourceBank whose amplitudes are multiplied by a per-channel, per-tune style gain set for one forward (amp_gain [G, C, K]); None = 1."""
-    amp_gain = None
-
-    def _amp(self, zn, m):
-        a = super()._amp(zn, m)
-        return a if self.amp_gain is None else a * self.amp_gain.to(a.dtype)
-
-
-class SplitPretrain(ChoirPretrain):
+class SplitPretrain(MaskedBackbone):
     accepts_style = True                                                    # model/pretrain_loop.py model_inputs
 
-    def __init__(self, d_style=64, d_s=32, style_heads=4, style_depth=2, decoder='bank', n_style=N_STYLE, style_encoder='network', **choir_kw):
+    def __init__(self, d_style=64, d_s=32, style_heads=4, style_depth=2, decoder='linear', n_style=N_STYLE, style_encoder='network', **choir_kw):
         super().__init__(**choir_kw)
-        assert decoder in ('bank', 'linear'), f'style.decoder {decoder!r}: bank or linear'
+        if decoder != 'linear':                                             # the bank decoder (v2 / v3) was removed 2026-12-14
+            raise ValueError(f"style.decoder {decoder!r}: only 'linear' (the bank decoder of v2 / v3 was removed 2026-12-14)")
         self.decoder = decoder
-        old = self.tunes
-        self.tunes = StyleBank(self.head_dim, self.patch_len, n_tunes=old.n_tunes, hidden_width=choir_kw.get('tune_hidden_width', 16),
-                               patch_stride=self.patch_stride)
         assert style_encoder in ('network', 'raw'), f'style.encoder {style_encoder!r}: network or raw'
         raw = style_encoder == 'raw'
         self.style_enc = RawStyle(d_s, n_style) if raw else StyleEncoder(d_style, d_s, style_heads, style_depth, n_style)
         self.mixer = StyleMixer(self.head_dim, d_s, choir_kw.get('spatial_heads', 8), corr_bias=raw)
-        self.gain = nn.Linear(d_s, self.n_tunes)
-        nn.init.zeros_(self.gain.weight); nn.init.zeros_(self.gain.bias)
-        if decoder == 'linear':   # card 2026-12-11-simple-decoder: FiLM of s_ch on the mixed z, then one Linear per token; plain MSE (SplitTrainer)
-            del self.gain
-            self.film = nn.Linear(d_s, 2 * self.head_dim)
-            nn.init.zeros_(self.film.weight); nn.init.zeros_(self.film.bias)
-            self.head = nn.Linear(self.head_dim, self.patch_len)
-            for p in self.tunes.parameters():   # shortcut: bank kept, frozen and unused in training, only so TuneExtractor's amp path runs (the zfilter head reads z); drop it if a z-only extractor is added
-                p.requires_grad_(False)
+        # card 2026-12-11-simple-decoder: FiLM of s_ch on the mixed z, then one Linear per token; plain MSE (SplitTrainer)
+        self.film = nn.Linear(d_s, 2 * self.head_dim)
+        nn.init.zeros_(self.film.weight); nn.init.zeros_(self.film.bias)
+        self.head = nn.Linear(self.head_dim, self.patch_len)
+        for p in self.tunes.parameters():   # shortcut: bank kept, frozen and unused in training, only so TuneExtractor's amp path runs (the zfilter head reads z); drop it if a z-only extractor is added
+            p.requires_grad_(False)
 
     def _decode(self, z, s_ch, s_glob, coords, vc, valid_channels, corr=None):
         B, C, N, _ = z.shape
         zs = self.mixer(z, s_ch, s_glob, coords, vc, corr)
-        if self.decoder == 'linear':
-            g, b = self.film(s_ch)[:, :, None].chunk(2, -1)                   # [B, C, 1, D] each, zero at the start
-            recon = self.head(zs * (1 + g) + b)                               # [B, C, N, L]
-            return SimpleNamespace(h=None, amp=None), recon, recon.unsqueeze(3)   # ranked [B, C, N, 1, L]: nested sizes [1] = plain MSE
-        G = B * N
-        z_g = zs.permute(0, 2, 1, 3).reshape(G, C, -1)                       # Choir.forward's layout: row b * N + n
-        vc_g = None if valid_channels is None else valid_channels.unsqueeze(1).expand(B, N, C).reshape(G, C)
-        self.tunes.amp_gain = (1 + self.gain(s_ch))[:, None].expand(B, N, C, -1).reshape(G, C, -1)
-        try:
-            out = self.tunes(z_g, valid_channels=vc_g, rank=True, bn=(B, N))
-        finally:
-            self.tunes.amp_gain = None                                      # dense_amp (feature cache) never sees a stale gain
-        L = out.recon.shape[-1]
-        return out, out.recon.reshape(B, N, C, L).permute(0, 2, 1, 3), out.ranked.reshape(B, N, C, *out.ranked.shape[2:]).permute(0, 2, 1, 3, 4)
+        g, b = self.film(s_ch)[:, :, None].chunk(2, -1)                       # [B, C, 1, D] each, zero at the start
+        recon = self.head(zs * (1 + g) + b)                                   # [B, C, N, L]
+        return SimpleNamespace(h=None, amp=None), recon, recon.unsqueeze(3)   # ranked [B, C, N, 1, L]: nested sizes [1] = plain MSE
 
     def forward(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None, style=None, style_corr=None):
         B, C, N, L = x.shape
@@ -176,7 +151,7 @@ def build_model(bp, num_channels):
     _check_removed(bp)
     moe, sb, st = bp.get('moe_ffn', {}), bp.get('tune_bank', {}), bp.get('style', {})
     return SplitPretrain(
-        d_style=st.get('d', 64), d_s=st.get('d_s', 32), style_heads=st.get('heads', 4), style_depth=st.get('depth', 2), decoder=st.get('decoder', 'bank'), n_style=st.get('n_style', N_STYLE), style_encoder=st.get('encoder', 'network'),   # 46 for v8 (preprocess_params.style_cmn)
+        d_style=st.get('d', 64), d_s=st.get('d_s', 32), style_heads=st.get('heads', 4), style_depth=st.get('depth', 2), decoder=st.get('decoder', 'linear'), n_style=st.get('n_style', N_STYLE), style_encoder=st.get('encoder', 'network'),   # 46 for v8 (preprocess_params.style_cmn)
         embed_dim=bp.get('embed_dim', 100), enc_depth=bp.get('enc_depth', 12), mlp_ratio=moe.get('mlp_ratio', 4.0), patch_len=bp.get('patch_len', 20),
         spatial_heads=bp.get('spatial_heads', 8), dropout=bp.get('dropout', 0.0), num_channels=num_channels,
         spatial_embedding=bp.get('spatial_embedding', True), n_tunes=sb.get('n_tunes', 16), tune_hidden_width=sb.get('hidden_width', 16),
@@ -184,7 +159,7 @@ def build_model(bp, num_channels):
         patch_stride=bp.get('patch_stride'), fope_train_len=bp.get('fope_train_len'), temporal_position=bp.get('temporal_position', 'fope'))
 
 
-class SplitTrainer(ChoirTrainer):
+class SplitTrainer(MaskedTrainer):
     """Choir's loss; in validation also the swap test's masked MSE (own style vs another recording's), summed over the epoch and reported as
     swap_ratio by epoch_metrics."""
     def __init__(self, *a, **k):
@@ -192,9 +167,8 @@ class SplitTrainer(ChoirTrainer):
         self._swap = [0.0, 0.0]
 
     def compute_loss(self, model, x, out, mp, **hparams):
-        if getattr(model, 'decoder', 'bank') == 'linear':   # plain MSE: one 'tune' (the whole patch), no band weighting
-            assert not hparams.get('band_weight'), 'style.decoder linear: set loss.band_weight false (plain MSE)'
-            hparams = dict(hparams, nested_sizes=[1], nested_weights=[1.0])
+        assert not hparams.get('band_weight'), 'the linear decoder: set loss.band_weight false (plain MSE)'
+        hparams = dict(hparams, nested_sizes=[1], nested_weights=[1.0])         # plain MSE: one 'tune' (the whole patch)
         res = super().compute_loss(model, x, out, mp, **hparams)
         if getattr(out, 'recon_swap', None) is not None and mp is not None:
             with torch.no_grad():
@@ -217,27 +191,18 @@ def _selfcheck():
     torch.manual_seed(0)
     bp = {'embed_dim': 32, 'enc_depth': 2, 'patch_len': 20, 'patch_stride': 10, 'spatial_heads': 4, 'tune_bank': {'n_tunes': 6, 'hidden_width': 4},
           'style': {'d': 16, 'd_s': 8, 'heads': 2, 'depth': 2}}
-    m = build_model(bp, 6); m.enter_masked_phase(freeze_tunes=False)
     B, C, N = 3, 6, 5
     x = torch.randn(B, C, N, 20); coords = torch.randn(B, C, 3) * 0.05; valid = torch.ones(B, C, dtype=torch.bool); valid[1, 5] = False; x[1, 5] = 0
     st, sc = torch.randn(B, C, N_STYLE), torch.rand(B, C, C); mp = torch.zeros(B, C, N, dtype=torch.bool); mp[:, 0, 1:3] = True
-    out = m(x, coords, bool_masked_pos=mp, valid_channels=valid, style=st, style_corr=sc)
-    assert out.recon.shape == x.shape and out.ranked.shape[:3] == (B, C, N)
-    tr = SplitTrainer(); tot, _, _ = tr.compute_loss(m, x, out, mp, nested_sizes=[1, 6], nested_weights=[0.5, 0.5]); tot.backward()
-    assert torch.isfinite(tot) and m.style_enc.inp[0].weight.grad is not None and m.mixer.out.weight.grad is not None
-    # zero-initialised mixer and gain: the decoder starts as Choir's bank on z, whatever the style
-    with torch.no_grad():
-        o2 = m(x, coords, bool_masked_pos=mp, valid_channels=valid, style=torch.randn(B, C, N_STYLE), style_corr=sc)
-    assert torch.allclose(out.recon, o2.recon, atol=1e-5)
-    m.eval(); ev = m(x, coords, bool_masked_pos=mp, valid_channels=valid, style=st, style_corr=sc)
-    assert ev.recon_swap.shape == x.shape and ev.swap_ok.all()
-    tr.compute_loss(m, x, ev, mp, nested_sizes=[1, 6], nested_weights=[0.5, 0.5]); assert 'swap_ratio' in tr.epoch_metrics(m, ev)
-    assert m.tunes.amp_gain is None
-    from model.Choir.head.extractor import TuneExtractor
+    try:
+        build_model({**bp, 'style': {**bp['style'], 'decoder': 'bank'}}, 6); raise AssertionError('bank decoder should raise')
+    except ValueError:
+        pass
+    torch.manual_seed(0); m = build_model(bp, 6); m.enter_masked_phase(freeze_tunes=False)
+    from model.Split.head.extractor import TuneExtractor
     amp, z = TuneExtractor(m, list(range(C))).eval()(x, coords, valid_channels=valid, return_z=True)
-    assert z.shape == (B, N, C, 32)
+    assert z.shape == (B, N, C, 32) and amp.shape[-1] == 6
     # linear decoder: plain MSE equals the masked / visible weighted patch MSE, FiLM starts neutral, swap test runs
-    bp['style']['decoder'] = 'linear'; torch.manual_seed(0); m = build_model(bp, 6); m.enter_masked_phase(freeze_tunes=False)
     out = m(x, coords, bool_masked_pos=mp, valid_channels=valid, style=st, style_corr=sc)
     tr = SplitTrainer(); tot, _, _ = tr.compute_loss(m, x, out, mp, unmasked_weight=0.1, ffn_lb_weight=0.0)
     _, w, _ = m._position_weights(x, mp, valid, 0.1)                       # Choir's sample-level masked / visible weights
@@ -267,4 +232,4 @@ def _selfcheck():
 PLUGIN = BasePlugin(build=build_model, trainer_cls=SplitTrainer)
 
 if __name__ == '__main__':
-    _selfcheck(); print('Split (v2) selfcheck ok')
+    _selfcheck(); print('Split selfcheck ok')

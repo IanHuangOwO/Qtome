@@ -1,6 +1,6 @@
-"""Finetune a FeatureHead on a frozen Choir backbone.
+"""Finetune a FeatureHead on a frozen backbone.
 
-The backbone never trains: tune features come from the amplitude cache (model/Choir/finetune/feature_cache.py), raw
+The backbone never trains: tune features come from the amplitude cache (model/Split/finetune/feature_cache.py), raw
 features from the compiled dataset; only the head is optimised (fp32, batches indexed from RAM).
 training_params.finetune.split picks a split type (SPLITS: loso, subject_kfold, eval_subjects,
 kfold, blocked_kfold, fewshot). Every run writes artifacts/group_eval.json: per-subject tail (mean of the last 10
@@ -12,9 +12,9 @@ import torch.optim as optim
 
 from IO.config import apply_overrides, load_config, model_output_root, setup_logger
 from IO.splits import SPLITS, all_subjects, load_sessions, make_runs, resolve_subjects
-from model.Choir.finetune.fit import build_head_factory, run_closed_form, run_one
-from model.Choir.finetune.protocol import apply_protocol
-from model.Choir.finetune.sources import make_source
+from model.Split.finetune.fit import build_head_factory, run_closed_form, run_one
+from model.Split.finetune.protocol import apply_protocol
+from model.Split.finetune.sources import make_source
 
 
 
@@ -34,8 +34,8 @@ def env_tune():
 
 
 def main():
-    ap = argparse.ArgumentParser(description='Finetune a FeatureHead on a frozen Choir backbone')
-    ap.add_argument('--config', default='configs/Choir/finetune.template.json')
+    ap = argparse.ArgumentParser(description='Finetune a FeatureHead on a frozen backbone')
+    ap.add_argument('--config', default='configs/Split/finetune.template.json')
     ap.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
                     help='override a config value, dotted path, JSON value '
                          '(repeatable), e.g. --set training_params.finetune.learning_rate=0.003')
@@ -47,7 +47,7 @@ def main():
         torch.set_num_threads(int(tp['num_threads']))
     if 'split' not in tp:
         raise ValueError(f"training_params.finetune.split is required (type: one of {sorted(SPLITS)})")
-    # output_path: where this run writes under output/Choir/ -- separate from model_name (a
+    # output_path: where this run writes under output/Split/ -- separate from model_name (a
     # clean identity string), same split as train_pretrain.py's. Falls back to
     # model_name for configs that don't set it.
     base = os.path.join(model_output_root(config, 'finetune'), tp.get('output_path', tp.get('model_name', 'default_finetune_run')))

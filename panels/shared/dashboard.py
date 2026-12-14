@@ -1,5 +1,5 @@
 """The training-curve dashboard: rendered generically from a declarative list of panel specs (Dashboard.render), with the Choir
-pretrain and finetune layouts (ChoirDashboard). Shared by the pretrain and finetune training_dashboard panels."""
+pretrain and finetune layouts (SplitDashboard). Shared by the pretrain and finetune training_dashboard panels."""
 
 import os
 import math
@@ -177,7 +177,7 @@ class Dashboard:
         raise NotImplementedError
 
 
-class ChoirDashboard(Dashboard):
+class SplitDashboard(Dashboard):
     def plot_pretrain(self, filename='training_dashboard.png'):
         # Grouped: loss/reconstruction -> FFN routing -> architecture diagnostics. Order is the only grouping lever
         # `render`'s flat ncols grid gives us — no row breaks/section labels, so panels of a

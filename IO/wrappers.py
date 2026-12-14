@@ -1,7 +1,4 @@
 """The training-time views of an EEGDataset: PretrainDataset (windows -> patches with masks), FinetuneDataset (trials), and the montage-batching sampler."""
-import os
-
-import numpy as np
 import torch
 from torch.utils.data import Dataset, Sampler
 from typing import List, Dict, Optional, Any
@@ -12,7 +9,7 @@ from IO.preprocessing import num_patches, slice_patches, window_continuous_signa
 
 
 def _resolve_default_patch_len(base_dataset: 'EEGDataset') -> int:
-    model_type = base_dataset.config.get('training_params', {}).get('pretrain', {}).get('model_type', 'Choir')
+    model_type = base_dataset.config.get('training_params', {}).get('pretrain', {}).get('model_type', 'Split')
     preprocess = base_dataset.config.get('model_params', {}).get(model_type, {}).get('preprocess', {})
     return preprocess.get('patch_length', 200)
 
@@ -25,7 +22,7 @@ class PretrainDataset(Dataset):
       coords:         [C, 3]
       mask:           [C * P] bool
       time_indices:   [P]
-      label:          scalar, or (noise targets [Q, C, P, L], guided [Q]) with preprocess_params.noise_targets
+      label:          scalar
       valid_channels: [C] bool, True = real (not zero-padded) channel
     """
     def __init__(
@@ -46,7 +43,6 @@ class PretrainDataset(Dataset):
         # assembled window's zero tail (window_continuous_signal), patches that start past
         # the window's real content. Fixed after construction; every mask is drawn inside it.
         self._valid_masks = self._build_valid_masks()
-        self._noise = self._load_noise_targets(getattr(base_dataset, 'assembly_params', None) or {})
         self.set_masking(masking_strategy or build_masking_strategy_from_config({}))
 
         n = len(base_dataset)
@@ -54,36 +50,6 @@ class PretrainDataset(Dataset):
         print(f"  {n} trials | {self.num_patches} patches/trial (patch_len={self.patch_len}, "
               f"patch_stride={self.patch_stride}) | {self.masking_strategy.describe()}")
         print(f"----------------------------\n")
-
-    def _load_noise_targets(self, pp):
-        """preprocess_params.noise_targets (tools/misc/build_noise_targets.py's folder): per recording (index of all_coords) its class matrices (P [Q, C, C], slots, guided [Q]), None without a file.
-        The label slot of every item then carries (targets [Q, Nc, P, L], guided [Q]) (pretraining labels are unused)."""
-        root = pp.get('noise_targets')
-        if not root:
-            return None
-        if not os.path.isdir(root):
-            raise FileNotFoundError(f'preprocess_params.noise_targets: no folder {root}')
-        bd, out = self.base_dataset, {}
-        for i, t in enumerate(bd.trial_to_coords_idx):
-            if t not in out:
-                f = os.path.join(root, bd.dataset_names[i], f'{int(bd.subject_data[i])}.npz')
-                out[t] = None
-                if os.path.exists(f):
-                    z = np.load(f); slots = torch.from_numpy(z['slots'])
-                    if not torch.equal(slots, bd.all_valid_channels[t].nonzero().flatten()):
-                        raise ValueError(f'{f}: its channels are not the window\'s; rebuild the noise targets')
-                    out[t] = (torch.from_numpy(z['P']), slots, torch.from_numpy(z['guided']))
-        n = sum(out[t] is not None for t in bd.trial_to_coords_idx)
-        print(f'  noise targets: {n} of {len(bd)} windows have class matrices ({sum(v is not None for v in out.values())} of {len(out)} recordings)')
-        return out
-
-    def _noise_item(self, x, coords_idx):
-        Q, rec = 2, self._noise[coords_idx]
-        t, guided = torch.zeros(Q, *x.shape), torch.zeros(Q, dtype=torch.bool)
-        if rec is not None:                                          # on the whole window
-            P, slots, guided = rec
-            t[:, slots] = torch.einsum('qcd,dt->qct', P, x[slots])
-        return slice_patches(t, self.patch_len, self.patch_stride)[0], guided
 
     def _build_valid_masks(self):
         """Per-trial [Nc*num_patches] bool -- True at (channel, patch) positions that are
@@ -133,8 +99,6 @@ class PretrainDataset(Dataset):
 
         x, y = self.base_dataset[trial_idx]
         x_patches, time_indices = slice_patches(x, self.patch_len, self.patch_stride)
-        if self._noise is not None:
-            y = self._noise_item(x, self.base_dataset.trial_to_coords_idx[trial_idx])
 
         coords_idx = self.base_dataset.trial_to_coords_idx[trial_idx]
         coords     = self.base_dataset.all_coords[coords_idx]

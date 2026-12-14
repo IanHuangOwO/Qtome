@@ -23,7 +23,7 @@ def loso_cell(config, checkpoint, ds, proto):
     """A Compass loso cell on a finetune dataset -> (config with the protocol applied, dataset args, sessions used, subjects)."""
     import copy
     import json
-    from model.Choir.finetune.protocol import apply_protocol
+    from model.Split.finetune.protocol import apply_protocol
     ds_args = {'dataset_path': f'datas/finetune/{ds}', 'subject_to_use': ['all'], 'channels_to_use': ['all']}
     cfg = copy.deepcopy(config)
     cfg['dataset_params']['finetune'] = {ds: ds_args}

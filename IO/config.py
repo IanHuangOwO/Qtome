@@ -37,8 +37,13 @@ def legacy(x):
 
 
 def legacy_names(cfg: dict) -> dict:
-    """A config written before the renames, in today's names (see legacy)."""
-    return legacy(cfg)
+    """A config written before the renames, in today's names (see legacy); model_params.Choir -> model_params.Split (2026-12-14: Split is the
+    only model, its finetune configs kept Choir's key until then)."""
+    cfg = legacy(cfg)
+    mp = cfg.get('model_params')
+    if isinstance(mp, dict) and 'Choir' in mp and 'Split' not in mp:
+        mp['Split'] = mp.pop('Choir')
+    return cfg
 
 
 def legacy_ckpt(ck):
@@ -63,7 +68,7 @@ def load_config(path: str) -> dict:
 def apply_overrides(cfg: dict, sets) -> dict:
     """In place: each 'dotted.key.path=value' in sets. value is parsed as JSON (numbers, true,
     null, lists, objects) and falls back to a plain string; a numeric path segment indexes a
-    list (model_params.Choir.finetune.features.0.time_rank=1). Missing dict keys are created,
+    list (model_params.Split.finetune.features.0.time_rank=1). Missing dict keys are created,
     so a typo adds a key rather than failing -- check the config.json snapshot a run writes."""
     for item in sets or []:
         key, sep, raw = item.partition('=')
@@ -84,12 +89,12 @@ def apply_overrides(cfg: dict, sets) -> dict:
     return cfg
 
 
-CHOIR_OUTPUT = 'output/Choir'   # every Choir run (backbones, their finetune heads, archive); tools resolve backbones here
+SPLIT_OUTPUT = 'output/Split'   # every Split run (backbones and their finetune heads); tools resolve backbones here
 
 
 def model_output_root(config: dict, mode: str = 'pretrain') -> str:
-    """output/<model_type>: each model's runs live in their own folder (output/Choir/, output/EEGNet/, ...)."""
-    return os.path.join('output', config['training_params'][mode].get('model_type', 'Choir'))
+    """output/<model_type>: each model's runs live in their own folder (output/Split/, output/EEGNet/, ...)."""
+    return os.path.join('output', config['training_params'][mode].get('model_type', 'Split'))
 
 
 def resolve_output_path(config: dict, mode: str = 'pretrain') -> str:

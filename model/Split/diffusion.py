@@ -23,8 +23,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from model.Choir.embeddings import FOURIER_DIM, fourier_features
-from model.Choir.patches import overlap_add_patches
+from model.Split.embeddings import FOURIER_DIM, fourier_features
+from model.Split.patches import overlap_add_patches
 
 T_STEPS = 1000
 

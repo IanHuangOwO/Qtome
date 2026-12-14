@@ -50,9 +50,9 @@ def _run_info(config, model, train_dataset, val_dataset, device):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Choir pretraining, one run, two phases: unmasked tokenizer phase '
+    parser = argparse.ArgumentParser(description='Split pretraining, one run, two phases: unmasked tokenizer phase '
                                                    '(training_params.pretrain.tokenizer_epochs), then masked phase.')
-    parser.add_argument('--config', type=str, default='configs/Choir/pretrain.template.json')
+    parser.add_argument('--config', type=str, default='configs/Split/pretrain.template.json')
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
                         help='override a config value, dotted path, JSON value (repeatable), '
                              'e.g. --set training_params.pretrain.seed=2')
@@ -110,7 +110,7 @@ def main():
     train_loader = _make_loader(train_dataset, shuffle=True)
     val_loader   = _make_loader(val_dataset,   shuffle=False)
 
-    model_type = train_params.get('model_type', 'Choir')
+    model_type = train_params.get('model_type', 'Split')
     entry      = MODEL_REGISTRY[model_type]
     trainer    = entry.trainer_cls()
 
@@ -152,7 +152,7 @@ def main():
     # IO/masking.py: the strategy owns its schedule; this loop only tells it the masked-phase epoch and redraws every masked epoch.
     if (mask_pp.get('subsample') or {}).get('enabled'):
         raise ValueError("preprocess_params.mask.subsample: channel subsampling was removed 2026-12-11; sparse caps are trained by cap "
-                         "filling (mask mode 'montage', see configs/Choir/pretrain.template.json). Delete the subsample key.")
+                         "filling (mask mode 'montage', see configs/Split/pretrain.template.json). Delete the subsample key.")
     mask_strategy = build_masking_strategy_from_config(mask_pp)
     logger.info(f"model_type={model_type}  masking={mask_pp.get('masking_strategy', 'random')}  loss_hparams={loss_hparams}")
 

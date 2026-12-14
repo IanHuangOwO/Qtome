@@ -43,15 +43,6 @@ def recon_target(batch, x, device):
     return batch[4]['target'][:, batch[5].any(0)].to(device)
 
 
-def noise_targets(batch, device):
-    """The batch's ICA targets of the noise tunes ({} without preprocess_params.noise_targets): {'noise': (target [B, Q, C, N, L], guided [B, Q])}, the same channels dropped as unpack_batch."""
-    if not isinstance(batch[4], (list, tuple)):
-        return {}
-    target, guided = batch[4]
-    keep = batch[5].any(0)
-    return {'noise': (target[:, :, keep].to(device), guided.to(device))}
-
-
 def _ratio_terms(metrics):
     """'<name>_num' / '<name>_den' pairs (epoch means of per-batch sums) -> '<name>' = their ratio, the ratio over
     the whole epoch rather than a mean of per-batch ratios (Choir's per-band recon error)."""
@@ -80,7 +71,7 @@ def train_one_epoch(model, trainer, data_loader, optimizer, scaler, device, epoc
 
         with torch.amp.autocast(device_type='cuda'):
             out = model(x, coords, time_idx, bool_masked_pos=bool_masked_pos, valid_channels=valid_channels, **model_inputs(batch, device, model))
-            l_total, l_masked, l_unmasked = trainer.compute_loss(model, recon_target(batch, x, device), out, bool_masked_pos, **loss_hparams, **noise_targets(batch, device))
+            l_total, l_masked, l_unmasked = trainer.compute_loss(model, recon_target(batch, x, device), out, bool_masked_pos, **loss_hparams)
         # A non-finite loss must never reach backward (see nonfinite_step_report):
         # backwarding a non-finite loss can leave NaN parameters, which nothing recovers
         # from. update_diagnostics is skipped too — it folds `out` into EMA buffers.
@@ -143,7 +134,7 @@ def validate_one_epoch(model, trainer, data_loader, device, masked, **loss_hpara
 
             with torch.amp.autocast(device_type='cuda'):
                 out = model(x, coords, time_idx, bool_masked_pos=bool_masked_pos, valid_channels=valid_channels, **model_inputs(batch, device, model))
-                l_total, l_masked, l_unmasked = trainer.compute_loss(model, recon_target(batch, x, device), out, bool_masked_pos, **loss_hparams, **noise_targets(batch, device))
+                l_total, l_masked, l_unmasked = trainer.compute_loss(model, recon_target(batch, x, device), out, bool_masked_pos, **loss_hparams)
             trainer.update_diagnostics(model, out)
 
             totals["loss"]     += l_total.item()

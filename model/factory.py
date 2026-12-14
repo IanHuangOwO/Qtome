@@ -1,5 +1,4 @@
 import torch
-from model.Choir.plugin import PLUGIN as CHOIR_PLUGIN
 from model.Split.plugin import PLUGIN as SPLIT_PLUGIN
 from IO.channels import resolve_canonical_channels
 from IO.config import legacy, legacy_ckpt
@@ -8,8 +7,7 @@ from IO.config import legacy, legacy_ckpt
 # bundled into a BasePlugin) and register the PLUGIN instance here. No other shared file
 # needs editing.
 MODEL_REGISTRY = {
-    'Choir': CHOIR_PLUGIN,
-    'Split': SPLIT_PLUGIN,   # card 2026-12-10-style-content-decoder fork A (working name)
+    'Split': SPLIT_PLUGIN,   # the only model since 2026-12-14 (Choir removed; its backbones are archived on the Expansion drive)
 }
 
 
@@ -17,7 +15,7 @@ def checkpoint_build_config(config, mode='pretrain'):
     """Everything that decides the backbone's architecture, saved inside every pretrain checkpoint:
     a trained backbone is always rebuilt from its own checkpoint, never from a config file that
     may have been edited since it was trained."""
-    model_type = config['training_params'][mode].get('model_type', 'Choir')
+    model_type = config['training_params'][mode].get('model_type', 'Split')
     if model_type not in MODEL_REGISTRY:
         raise ValueError(f"Unknown model type: {model_type}")
     canonical_channels = config.get('preprocess_params', {}).get('canonical_channels')
@@ -39,16 +37,15 @@ def build_pretrain_from_config(config, mode='pretrain'):
 
 def build_from_checkpoint(ckpt):
     """The backbone exactly as trained: built from ckpt['build_config'], weights loaded (the load
-    restores its phase flags, Choir _restore_phase)."""
+    restores its phase flags, backbone _restore_phase)."""
     if 'build_config' not in ckpt:
         raise ValueError("checkpoint has no build_config: trained before the 2026-09-26 encoder redesign, "
                          "the current code cannot rebuild it")
     ckpt = legacy_ckpt(ckpt)                                           # names from before the 2026-10-27 / 2026-12-01 renames
     bc = dict(ckpt['build_config'])
     sd = ckpt['model_state_dict']
-    if bc['model_type'] == 'Choir' and ('tunes.coef0' not in sd or not any(k.endswith('ffn.router.bias') for k in sd) or any('.norm_time.' in k for k in sd)):
-        raise ValueError("this Choir backbone has the tune dictionary (TuneBank), pre-norms or the softmax-GELU MoE FFN, all removed 2026-11-04/05: only the SourceBank / no-pre-norm / DeepSeek-V3 FFN design can be rebuilt "
-                         "(results of the older backbones stay in their output dirs)")
+    if bc['model_type'] not in MODEL_REGISTRY:
+        raise ValueError(f"model_type {bc['model_type']!r} can no longer be rebuilt: Split is the only model since 2026-12-14 (Choir backbones are archived)")
     model = MODEL_REGISTRY[bc['model_type']].build(bc['model_params'], bc['num_channels'])
     model.load_state_dict(sd)
     return model
@@ -87,7 +84,7 @@ def legacy_path(path):
 def load_finetune_checkpoint(config, path, device):
     """Rebuild a finetune model from a head checkpoint: backbone from ckpt['backbone_checkpoint'],
     head from ckpt['head_config'] (no shape inference)."""
-    from model.Choir.Choir import FinetuneModel
+    from model.Split.backbone import FinetuneModel
     ckpt = torch.load(path, map_location='cpu', weights_only=False)
     backbone = load_backbone(config, legacy_path(ckpt['backbone_checkpoint']))
     return FinetuneModel.from_checkpoint(backbone, ckpt).to(device).eval()
