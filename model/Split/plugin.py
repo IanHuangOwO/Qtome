@@ -282,10 +282,52 @@ class StyleMixer(nn.Module):
         return z + self.out(h)
 
 
+class SourcePool(nn.Module):
+    """Channel-axis bottleneck (card 2026-12-21-split-source-bottleneck), per patch: K learned queries attend over the channel tokens
+    (z + the electrode's coordinate embedding; padded channels masked as keys), then an MLP -> K source tokens [B*N, K, D], b outer."""
+    def __init__(self, D, K, heads):
+        super().__init__()
+        self.q = nn.Parameter(torch.randn(K, D) * 0.02)
+        self.coord = nn.Sequential(nn.Linear(FOURIER_DIM, D), nn.GELU(), nn.Linear(D, D))
+        self.nk, self.n2 = nn.LayerNorm(D), nn.LayerNorm(D)
+        self.attn = nn.MultiheadAttention(D, heads, batch_first=True)
+        self.mlp = nn.Sequential(nn.Linear(D, 2 * D), nn.GELU(), nn.Linear(2 * D, D))
+
+    def forward(self, z, coords, valid):                                     # z [B, C, N, D], valid [B, C]
+        B, C, N, D = z.shape
+        kv = self.nk(z) + self.coord(fourier_features(coords.float()))[:, :, None].to(z.dtype)
+        kv = kv.permute(0, 2, 1, 3).reshape(B * N, C, D)                     # (B, N) adjacent after the permute: one row per patch, b outer
+        q = self.q[None].expand(B * N, -1, -1).to(kv.dtype)
+        u = q + self.attn(q, kv, kv, key_padding_mask=(~valid).repeat_interleave(N, 0), need_weights=False)[0]
+        return u + self.mlp(self.n2(u))
+
+
+class SourceExpand(nn.Module):
+    """Back to one token per channel from the K sources only: the queries are the electrode's coordinate embedding (no s, no encoder token),
+    one single-head cross-attention (linear in the values; several heads would mix the sources differently and give rank up to heads x K),
+    so per patch z_ch - q_c lies in the span of K vectors. The readers (feature cache, panels)
+    and the style decoder both get this tensor."""
+    def __init__(self, D):
+        super().__init__()
+        self.coord = nn.Sequential(nn.Linear(FOURIER_DIM, D), nn.GELU(), nn.Linear(D, D))
+        self.nk = nn.LayerNorm(D)
+        self.attn = nn.MultiheadAttention(D, 1, batch_first=True)
+
+    def queries(self, coords):                                               # [B, C, D]
+        return self.coord(fourier_features(coords.float()))
+
+    def forward(self, u, coords, B, N):                                      # u [B*N, K, D] -> [B, C, N, D]
+        qc = self.queries(coords).to(u.dtype); C, D = qc.shape[1], qc.shape[2]
+        q = qc.repeat_interleave(N, 0)                                       # [B*N, C, D], b outer
+        k = self.nk(u)
+        h = q + self.attn(q, k, k, need_weights=False)[0]
+        return h.reshape(B, N, C, D).permute(0, 2, 1, 3)
+
+
 class SplitPretrain(MaskedBackbone):
     accepts_style = True                                                    # model/pretrain_loop.py model_inputs
 
-    def __init__(self, d_style=64, d_s=32, style_heads=4, style_depth=2, decoder='linear', n_style=N_STYLE, style_encoder='network', norm_warmup=0, norm_ramp=0, **choir_kw):
+    def __init__(self, d_style=64, d_s=32, style_heads=4, style_depth=2, decoder='linear', n_style=N_STYLE, style_encoder='network', norm_warmup=0, norm_ramp=0, bottleneck_sources=0, **choir_kw):
         super().__init__(**choir_kw)
         if decoder != 'linear':                                             # the bank decoder (v2 / v3) was removed 2026-12-14
             raise ValueError(f"style.decoder {decoder!r}: only 'linear' (the bank decoder of v2 / v3 was removed 2026-12-14)")
@@ -316,8 +358,23 @@ class SplitPretrain(MaskedBackbone):
             self.register_buffer('inv_std_ref', torch.zeros(self.head_dim), persistent=False)      # the first INV_STAT_BATCHES training batches (the loaded FM's z)
             self.register_buffer('inv_std_n', torch.zeros(()), persistent=False)
             self.register_buffer('inv_std_corr_ref', torch.zeros(()), persistent=False)           # D2b: the mean squared off-diagonal correlation of z at the start
+        self.bottleneck_sources = int(bottleneck_sources)
+        if self.bottleneck_sources:   # card 2026-12-21-split-source-bottleneck: built last, so K = 0 draws the same initial weights as before
+            assert style_encoder == 'xspec_dec', 'style.bottleneck_sources needs style.encoder xspec_dec (s outside the FM)'
+            self.src_pool = SourcePool(self.head_dim, self.bottleneck_sources, choir_kw.get('spatial_heads', 8))
+            self.src_expand = SourceExpand(self.head_dim)
         for p in self.tunes.parameters():   # shortcut: bank kept, frozen and unused in training, only so TuneExtractor's amp path runs (the zfilter head reads z); drop it if a z-only extractor is added
             p.requires_grad_(False)
+
+    def stage_features(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None, block_hook=None):
+        """The encoder's z; with style.bottleneck_sources K, z through the K-source pool and back to channels from the sources and the
+        coordinates only (card 2026-12-21-split-source-bottleneck), so every reader and the decoder see the bottlenecked z."""
+        z, lb = super().stage_features(x, coords, time_idx=time_idx, bool_masked_pos=bool_masked_pos, valid_channels=valid_channels, block_hook=block_hook)
+        if not self.bottleneck_sources:
+            return z, lb
+        B, C, N, _ = z.shape
+        vc = valid_channels if valid_channels is not None else torch.ones(B, C, dtype=torch.bool, device=z.device)
+        return self.src_expand(self.src_pool(z, coords, vc), coords, B, N), lb
 
     frozen_prefixes = ()   # option 1b: set by train_pretrain (training_params.pretrain.freeze); those modules stay in eval mode
 
@@ -612,7 +669,7 @@ def build_model(bp, num_channels):
     _check_removed(bp)
     moe, sb, st = bp.get('moe_ffn', {}), bp.get('tune_bank', {}), bp.get('style', {})
     return SplitPretrain(
-        d_style=st.get('d', 64), d_s=st.get('d_s', 32), style_heads=st.get('heads', 4), style_depth=st.get('depth', 2), decoder=st.get('decoder', 'linear'), n_style=st.get('n_style', N_STYLE), style_encoder=st.get('encoder', 'network'), norm_warmup=st.get('norm_warmup_epochs', 0), norm_ramp=st.get('norm_ramp_epochs', 0),   # 46 for v8 (preprocess_params.style_cmn)
+        d_style=st.get('d', 64), d_s=st.get('d_s', 32), style_heads=st.get('heads', 4), style_depth=st.get('depth', 2), decoder=st.get('decoder', 'linear'), n_style=st.get('n_style', N_STYLE), style_encoder=st.get('encoder', 'network'), bottleneck_sources=st.get('bottleneck_sources', 0), norm_warmup=st.get('norm_warmup_epochs', 0), norm_ramp=st.get('norm_ramp_epochs', 0),   # 46 for v8 (preprocess_params.style_cmn)
         embed_dim=bp.get('embed_dim', 100), enc_depth=bp.get('enc_depth', 12), mlp_ratio=moe.get('mlp_ratio', 4.0), patch_len=bp.get('patch_len', 20),
         spatial_heads=bp.get('spatial_heads', 8), dropout=bp.get('dropout', 0.0), num_channels=num_channels,
         spatial_embedding=bp.get('spatial_embedding', True), n_tunes=sb.get('n_tunes', 16), tune_hidden_width=sb.get('hidden_width', 16),
@@ -779,6 +836,26 @@ def _selfcheck():
         a = torch.randn(50, 8); b = a + 0.1 * torch.randn(50, 8)
         f = lambda a, b: (((a - b) ** 2) / torch.cat([a, b]).var(0)).mean()
         assert torch.allclose(f(a, b), f(3 * a, 3 * b))
+    # card 2026-12-21-split-source-bottleneck: K = 0 is the plain xspec_dec model; adding K keeps every existing initial weight; the readers'
+    # z minus the coordinate queries has rank <= K per patch; padded channels do not reach the sources; the new modules get gradients
+    bp = {**bp, 'style': {**bp['style'], 'encoder': 'xspec_dec'}}
+    torch.manual_seed(0); m0 = build_model(bp, 6)
+    torch.manual_seed(0); m1 = build_model({**bp, 'style': {**bp['style'], 'bottleneck_sources': 0}}, 6)
+    assert list(m0.state_dict()) == list(m1.state_dict()) and all(torch.equal(a, b) for a, b in zip(m0.state_dict().values(), m1.state_dict().values()))
+    K = 3; torch.manual_seed(0); mk = build_model({**bp, 'style': {**bp['style'], 'bottleneck_sources': K}}, 6)
+    assert all(torch.equal(a, mk.state_dict()[k]) for k, a in m0.state_dict().items())
+    mk.enter_masked_phase(freeze_tunes=False); mk.eval()
+    with torch.no_grad():
+        zk = mk.stage_features(x, coords, bool_masked_pos=mp, valid_channels=valid)[0]
+        r = zk - mk.src_expand.queries(coords)[:, :, None]
+        assert zk.shape == (B, C, N, bp['embed_dim'])
+        assert max(int(torch.linalg.matrix_rank(r[b, :, n].double(), rtol=1e-6)) for b in range(B) for n in range(N)) <= K
+        zz = torch.randn(B, C, N, bp['embed_dim']); u1 = mk.src_pool(zz, coords, valid); zz[1, 5] += 5.0
+        assert torch.allclose(u1, mk.src_pool(zz, coords, valid), atol=1e-5)
+    mk.train(); out = mk(x, coords, bool_masked_pos=mp, valid_channels=valid, xs_logp=lp, xs_coh=coh, xs_keep=keep)
+    tot, _, _ = SplitTrainer().compute_loss(mk, x, out, mp, unmasked_weight=1.0, ffn_lb_weight=0.0); tot.backward()
+    assert torch.isfinite(tot) and mk.src_pool.q.grad.abs().sum() > 0 and mk.src_expand.coord[0].weight.grad.abs().sum() > 0
+    assert mk.encoder.blocks[0].parameters().__next__().grad is not None
 
 
 
