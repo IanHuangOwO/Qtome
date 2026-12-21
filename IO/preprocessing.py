@@ -70,12 +70,13 @@ class Normalizer:
         return (x - mean) / (std + 1e-8)
 
 
-NORMALIZATIONS = ('trial', 'trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_visspec2raw', 'trial_eacmn', 'trial_viscmn2raw')   # trial_ea: card 2026-12-09-recording-ea; trial_rc: card 2026-12-09-recolour;
+NORMALIZATIONS = ('trial', 'trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_visspec2raw', 'trial_eacmn', 'trial_viscmn2raw', 'trial_rccmn')   # trial_ea: card 2026-12-09-recording-ea; trial_rc: card 2026-12-09-recolour;
                                                                                   # trial_ea2raw: trial_ea input, the trial-normalised raw signal as the pretrain target (not run);
                                                                                   # trial_raw2rc: card 2026-12-09-raw-to-recolour, the raw input, trial_rc's signal as the target
                                                                                   # trial_easpec / trial_rcspec: trial_ea / trial_rc, then each channel's spectral shape to the corpus reference (card 2026-12-10-style-content-decoder);
                                                                                   # trial_easpec2raw: trial_easpec input, the raw signal as the target, and the recording's style features (card 2026-12-10-style-encoder-v2)
                                                                                   # trial_viscmn2raw / trial_eacmn: trial_visspec2raw / trial_easpec with cepstral mean normalisation in place of the 8-band step (card 2026-12-12-split-v6-cmn)
+                                                                                  # trial_rccmn: trial_rc then CMN, input = target (the clean-in clean-out teacher, card 2026-12-21-split-teacher-distill)
 
 
 def build_normalizer_from_config(config: dict) -> Normalizer:

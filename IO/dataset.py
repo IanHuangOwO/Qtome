@@ -620,10 +620,10 @@ class EEGDataset(Dataset):
             mode = 'trial_easpec'
         if mode == 'trial_viscmn2raw' and not self.assemble_trials:   # the same for v6's CMN input (card 2026-12-12-split-v6-cmn)
             mode = 'trial_eacmn'
-        cmn = mode in ('trial_eacmn', 'trial_viscmn2raw')
+        cmn = mode in ('trial_eacmn', 'trial_viscmn2raw', 'trial_rccmn')
         vis = mode in ('trial_visspec2raw', 'trial_viscmn2raw')   # pretrain: the raw window kept, whitened per visible set after masking (PretrainDataset, visible_input)
-        ea = mode in ('trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_eacmn')
-        rc = mode in ('trial_rc', 'trial_raw2rc', 'trial_rcspec')
+        ea = mode in ('trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_eacmn', 'trial_rccmn')
+        rc = mode in ('trial_rc', 'trial_raw2rc', 'trial_rcspec', 'trial_rccmn')
         spec = mode in ('trial_easpec', 'trial_rcspec', 'trial_easpec2raw')   # card 2026-12-10-style-content-decoder fork A: then each channel's spectral shape to SPEC_REF
         two = mode in ('trial_ea2raw', 'trial_raw2rc', 'trial_easpec2raw', 'trial_visspec2raw', 'trial_viscmn2raw')   # separate pretrain target: whitened in -> raw out, or raw in -> re-coloured out (card 2026-12-09-raw-to-recolour)
         file_cov = channel_cov(cache_path, file_data) if ea or vis else None   # whole file, before any row subset

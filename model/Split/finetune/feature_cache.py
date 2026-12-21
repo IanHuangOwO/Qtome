@@ -132,7 +132,47 @@ def spectral_align(x, valid, vlen, fs):
     return _rezscore(x, apply_spectral(v, spectral_gain(v, fs), fs), valid, vlen)
 
 
-ALIGNS = ('ea', 'rc', 'spec', 'ea_spec')   # rc = EA then the reference colour (C's input at use); spec = spectral step only
+BAND_EDGES = ((0.5, 4), (4, 8), (8, 13), (13, 20), (20, 30), (30, 45), (45, 95))
+GLOBAL_REF = 'docs/files/2026-12-16-split-style-perturbation/global_ref.npz'   # the median corpus CMN shape, log power at 1-95 Hz
+
+
+def band_align(x, valid, vlen, fs, global_shape=False):
+    """Per-band Euclidean alignment (card 2026-12-16-split-content-style-rethink, fingerprints step 5): each band of the real channels
+    (zero-phase Butterworth, BAND_EDGES) whitened by the subject's own mean band covariance, bands summed, each trial z-scored again.
+    Every band leaves with unit power per channel (a flat staircase spectrum); global_shape scales band b by the square root of the global
+    reference's power in it (sum of exp(shape) over its 1 Hz bins), so the spectrum follows that shape at band resolution."""
+    from scipy.signal import butter, sosfiltfilt
+    v = x[:, valid, :vlen].double().numpy(); y = np.zeros_like(v)
+    g = np.exp(np.load(GLOBAL_REF)['shape']) if global_shape else None          # [95]: 1 .. 95 Hz
+    for lo, hi in BAND_EDGES:
+        vb = sosfiltfilt(butter(4, (lo, hi), 'bandpass', fs=fs, output='sos'), v, axis=-1)
+        C = np.einsum('nct,ndt->cd', vb, vb) / (len(vb) * vlen); ev, V = np.linalg.eigh(C)
+        W = (V / np.sqrt(np.clip(ev, 1e-10 * ev.max(), None))) @ V.T
+        if g is not None:
+            f = np.arange(1, 96); W = W * np.sqrt(g[(f >= lo) & (f < hi)].sum())
+        y += np.einsum('cd,ndt->nct', W, vb)
+    return _rezscore(x, torch.from_numpy(y), valid, vlen)
+
+
+def ea_band_partial(x, valid, vlen, fs, alpha):
+    """Broadband Euclidean alignment, then a partial per-band spatial correction (card 2026-12-16-split-content-style-rethink, fingerprints
+    step 6): with v the whitened trials and v_b its band b (BAND_EDGES), C_b the subject's mean covariance of v_b over its mean power tau_b,
+    y = v + sum_b (C_b^(-alpha/2) - I) v_b, each trial z-scored again. The band powers stay as Euclidean alignment leaves them; alpha 0 is
+    Euclidean alignment, alpha 1 whitens each band's spatial shape fully."""
+    from scipy.signal import butter, sosfiltfilt
+    v = x[:, valid, :vlen].double()
+    R = torch.einsum('nct,ndt->cd', v, v) / (len(v) * vlen); ev, V = torch.linalg.eigh(R)
+    v = torch.einsum('cd,ndt->nct', (V / ev.clamp_min(1e-10 * ev.max()).sqrt()) @ V.T, v).numpy(); y = v.copy()
+    for lo, hi in BAND_EDGES:
+        vb = sosfiltfilt(butter(4, (lo, hi), 'bandpass', fs=fs, output='sos'), v, axis=-1)
+        C = np.einsum('nct,ndt->cd', vb, vb) / (len(vb) * vlen); C = C / (np.trace(C) / len(C)); e, U = np.linalg.eigh(C)
+        y += np.einsum('cd,ndt->nct', (U * np.clip(e, 1e-10 * e.max(), None) ** (-alpha / 2)) @ U.T - np.eye(len(C)), vb)
+    return _rezscore(x, torch.from_numpy(y), valid, vlen)
+
+
+ALIGNS = ('ea', 'rc', 'spec', 'ea_spec', 'band_ea', 'band_ea_g', 'ea_bandp25', 'ea_bandp50', 'ea_bandp100')   # rc = EA then the reference colour (C's input at use); spec = spectral step only;
+                                                                   # band_ea(_g) = per-band Euclidean alignment (flat / global-shape staircase);
+                                                                   # ea_bandp<100 alpha> = Euclidean alignment + partial per-band spatial correction
 
 
 def _selfcheck_align():
@@ -140,6 +180,12 @@ def _selfcheck_align():
     valid = torch.tensor([True] * 4 + [False]); y = euclidean_align(x, valid, 300)
     R = torch.einsum('nct,ndt->cd', y[:, :4], y[:, :4]) / (40 * 300)
     assert torch.allclose(R / R.diagonal().mean(), torch.eye(4), atol=0.05) and torch.equal(y[:, 4], x[:, 4])
+    xb = torch.randn(40, 5, 800, generator=g); xb[:, 1] += 0.8 * xb[:, 0]; yb = band_align(xb, valid, 800, 200)
+    from scipy.signal import butter, sosfiltfilt
+    v = sosfiltfilt(butter(4, (8, 13), 'bandpass', fs=200, output='sos'), yb[:, :4].double().numpy(), axis=-1)
+    C = np.einsum('nct,ndt->cd', v, v); C = C / np.diag(C).mean()
+    assert np.abs(C - np.eye(4)).max() < 0.15 and torch.equal(yb[:, 4], xb[:, 4]), C   # each band leaves spatially white
+    assert torch.allclose(ea_band_partial(xb, valid, 800, 200, 0.0), euclidean_align(xb, valid, 800), atol=1e-5)   # alpha 0 = Euclidean alignment
 
 
 @torch.no_grad()
@@ -157,6 +203,10 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
             base.data = euclidean_align(base.data, va, vl)
         elif align == 'rc':
             base.data = euclidean_align(base.data, va, vl, colour=reference_colour(base.all_coords[0][va].double().numpy()))
+        elif align in ('band_ea', 'band_ea_g'):
+            base.data = band_align(base.data, va, vl, config['preprocess_params'].get('sample_freq', 200), global_shape=align == 'band_ea_g')
+        elif align.startswith('ea_bandp'):
+            base.data = ea_band_partial(base.data, va, vl, config['preprocess_params'].get('sample_freq', 200), int(align[8:]) / 100)
         if align.endswith('spec'):
             base.data = spectral_align(base.data, va, vl, config['preprocess_params'].get('sample_freq', 200))
     pp = config['preprocess_params']

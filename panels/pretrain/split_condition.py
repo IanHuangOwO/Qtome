@@ -91,6 +91,16 @@ def compute(ctx):
                 x = visible_input(b.data[i], None, vis, ds.patch_len, ds.patch_stride, (b.row_valid_start[i], b.row_valid_end[i]))
             x, coords = torch.as_tensor(x).float()[None][:, v].to(ctx.device), torch.as_tensor(coords).float()[None][:, v].to(ctx.device)
             hook = None
+            if getattr(M, 'style_encoder', None) == 'xspec_align':           # option 1b (card 2026-12-16-split-content-style-rethink): AlignNet from the recording's S
+                S_, pos = b.all_xspec[b.trial_to_coords_idx[i]]; Nc = len(valid)
+                Sf = torch.zeros(S_.shape[0], Nc, Nc); Sf[:, torch.as_tensor(pos)[:, None], torch.as_tensor(pos)] = torch.as_tensor(S_).float()
+                Sv = Sf[:, v][:, :, v][None].to(ctx.device)
+                x = M.align(x, Sv, torch.ones(1, x.shape[1], dtype=torch.bool, device=ctx.device), None)[0]
+                if not (isinstance(y, dict) and 'style' in y):               # the 11 style features from S (as v15's, from the power on its diagonal)
+                    from IO.dataset import style_features, SPEC_EDGES
+                    P = np.einsum('fcc->cf', Sf[:, v][:, :, v].double().numpy())
+                    Sb = np.stack([np.diag(P[:, lo:hi].sum(1)) for lo, hi in zip(SPEC_EDGES[:-1], SPEC_EDGES[1:])])
+                    f_align = style_features(np.diag(P[:, 1:].sum(1)), Sb, np.ones(len(P), bool))[0]
             if getattr(M, 'style_encoder', None) == 'xspec':                 # v15: the FM normalised by the statistics predicted from S(f), unmasked read
                 from IO.dataset import xspec_inputs
                 from model.Split.plugin import _predicted_norm
@@ -116,6 +126,8 @@ def compute(ctx):
                 f11 = style_features(np.diag(P[:, 1:].sum(1)), Sb, np.ones(len(P), bool))[0]
                 zc.append(zt); fc.append(f11); cc.append(fourier_features(coords[0]).cpu().numpy()); gch += [rec] * len(zt)
                 zcr.append(z0[0].mean(1).float().cpu().numpy())
+            if getattr(M, 'style_encoder', None) == 'xspec_align' and not (isinstance(y, dict) and 'style' in y):
+                zc.append(zt); fc.append(f_align); cc.append(fourier_features(coords[0]).cpu().numpy()); gch += [rec] * len(zt)
             if isinstance(y, dict) and 'style' in y:
                 zc.append(zt); fc.append(y['style'][v][:, :11].numpy()); cc.append(fourier_features(coords[0]).cpu().numpy()); gch += [rec] * len(zt)
                 st, sc = y['style'][v][None].float().to(ctx.device), y['style_corr'][v][:, v][None].float().to(ctx.device)
