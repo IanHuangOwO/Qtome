@@ -40,7 +40,7 @@ def _mne_version():
 
 _CODE_FILES = ('model/Split/backbone.py', 'model/Split/patches.py', 'model/Split/embeddings.py', 'model/Split/ffn.py',
                'model/Split/encoder.py', 'model/Split/source_bank.py', 'model/Split/head/extractor.py',
-               'model/Split/finetune/feature_cache.py')
+               'model/Split/finetune/feature_cache.py', 'model/Split/plugin.py')
 
 
 def _code_hash():
@@ -180,15 +180,40 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
         coords = transform_coords(coords, tf, seed=int(subject))
     channel_idx = list(range(len(valid))) if impute else torch.nonzero(valid).flatten().tolist()
     extractor = TuneExtractor(backbone, channel_idx).to(device).eval()
+    s_ch = S_slots = None
+    if getattr(backbone, 'style_encoder', None) == 'xspec_align':   # option 1b (card 2026-12-16-split-content-style-rethink): the subject's
+        from IO.dataset import xspec_of                              # cross-spectrum (unlabelled trials) drives the learned alignment
+        vi = torch.nonzero(valid).flatten()
+        X = base.data[:, vi, :vlen].numpy()
+        K = config['dataset_params']['finetune'][dataset_name].get('align_trials')   # diagnostic: S from K seeded random trials (cache_key has it)
+        if K:
+            X = X[np.random.default_rng(int(subject)).choice(len(X), min(int(K), len(X)), replace=False)]
+        S = torch.as_tensor(xspec_of(X, pp.get('sample_freq', 200)), dtype=torch.float32)
+        S_slots = torch.zeros(S.shape[0], len(valid), len(valid)); S_slots[:, vi[:, None], vi] = S
+    if getattr(backbone, 'style_encoder', None) in ('xspec', 'xspec_film'):   # v15 (card 2026-12-15-split-v15-predicted-norm) / option 1 (card
+        # 2026-12-16-split-style-perturbation): style from the subject's trials, unlabelled
+        from IO.dataset import xspec_of, xspec_style, xspec_inputs
+        vi = torch.nonzero(valid).flatten().numpy()
+        S = xspec_of(base.data[:, vi, :vlen].numpy(), pp.get('sample_freq', 200))
+        P, coh = xspec_style(S, np.ones(len(vi), bool), vi, len(valid))
+        lp, ch = xspec_inputs(torch.as_tensor(P), torch.as_tensor(coh), valid.clone())
+        # impute: a missing channel is a slot hidden at every patch, as in pretraining (no style input; its statistics from position and neighbours)
+        slots = torch.ones_like(valid) if impute else valid
+        with torch.no_grad():
+            s_ch = backbone.style_enc(lp[None].to(device), ch[None].to(device), valid[None].to(device), coords[None].to(device),
+                                      slots[None].to(device))[0]   # [1, C, d_s]
     out, zs = [], []
     for i in range(0, len(base.data), batch_size):
         x = base.data[i:i + batch_size]                                   # [b, C, T]
         xp, _ = slice_patches(x, patch_len, patch_stride)                 # [b, C, N', L]
         b, P = xp.shape[0], xp.shape[2]
+        if S_slots is not None:   # imputed slots: no signal, so W leaves them out (dead in the alignment); the backbone imputes them as before
+            xp = backbone.align(xp.to(device), S_slots[None].expand(b, -1, -1, -1).to(device), valid[None].expand(b, -1).to(device))[0].cpu()
         amp = extractor(xp.to(device), coords.unsqueeze(0).expand(b, -1, -1).to(device),
                         torch.arange(P, device=device).unsqueeze(0).expand(b, P),
                         valid.unsqueeze(0).expand(b, -1).to(device), impute_missing=impute,
-                        return_z=latent)                                  # [b, N', Cv, S] fp32 (+ z)
+                        return_z=latent, block_hook=_film_hook(backbone, s_ch, valid, impute, device, xp.shape[0])
+                        if getattr(backbone, 'style_encoder', None) == 'xspec_film' else _v15_hook(backbone, s_ch, xp, valid, impute, device))                                  # [b, N', Cv, S] fp32 (+ z)
         if latent:
             amp, z = amp
             zs.append(z.half().cpu())
@@ -211,10 +236,32 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
     return amp.shape
 
 
+def _film_hook(backbone, s_ch, valid, impute, device, b):
+    """Option 1 (xspec_film): the per-block FiLM of the recording's s_ch, as SplitPretrain.film_features applies it (padded channels untouched)."""
+    vf = (torch.ones_like(valid) if impute else valid)[None, :, None, None].to(device)
+    gb = [f(s_ch.expand(b, -1, -1))[:, :, None].chunk(2, -1) for f in backbone.block_film]
+    return lambda i, h: h + (h * gb[i][0].to(h.dtype) + gb[i][1].to(h.dtype)) * vf.to(h.dtype)
+
+
+def _v15_hook(backbone, s_ch, xp, valid, impute, device):
+    """v15: the predicted normalisation after every FM block, every real token visible (no mask at use; imputed channels count as slots,
+    not as visible); None for other backbones."""
+    if s_ch is None:
+        return None
+    from model.Split.plugin import _predicted_norm
+    b, C, P = xp.shape[:3]
+    vc = (torch.ones_like(valid) if impute else valid)[None].expand(b, -1).to(device)
+    vis = valid[None].expand(b, -1).to(device)[:, :, None] & (xp.abs().amax(dim=(1, 3)) > 0)[:, None, :].to(device)
+    s = s_ch.expand(b, -1, -1)
+    return lambda i, h: _predicted_norm(backbone.style_enc, s, h, vis, vc, i, None)[0]
+
+
 def follow_backbone_normalization(config, build_config):
     """The inputs are normalised as the backbone was trained (build_config 'normalization', absent = 'trial'): set in
     config['preprocess_params'] before the dataset and the cache key read it; a run config that asks for another raises."""
-    want = build_config.get('normalization', 'trial'); pp = config['preprocess_params']; have = pp.get('normalization', want)
+    want = build_config.get('normalization', 'trial'); pp = config['preprocess_params']
+    want = pp.get('input_override') or want   # test only: feed another input step than the backbone's (card 2026-12-14-split-raw-input)
+    have = pp.get('normalization', want)
     if have != want:
         raise ValueError(f"preprocess_params.normalization {have!r} but the backbone was trained with {want!r}")
     if want == 'trial':

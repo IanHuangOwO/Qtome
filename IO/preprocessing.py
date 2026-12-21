@@ -49,22 +49,18 @@ class BandpassResample:
 
 class Normalizer:
     """Train-time input normalisation (bandpass / resample are baked into the compiled cache). Batched over one subject file's trials
-    (N, C, T): 'trial' z-scores each trial on its own; 'recording' uses one mean / std for the whole file, given by the caller."""
+    (N, C, T): every mode z-scores each trial on its own (the modes differ in the alignment IO/dataset.py applies before). The
+    per-recording z-score ('recording') was removed 2026-12-14 (user): tested once on Choir (card 2026-11-27-window-slots), worse."""
     def __init__(self, mode='trial'):
         if mode not in NORMALIZATIONS:
             raise ValueError(f"preprocess_params.normalization must be one of {NORMALIZATIONS}, got {mode!r}")
         self.mode = mode
 
-    def __call__(self, x, stats=None):
-        """x (N, C, T). 'trial': each trial its own mean / std over (C, T). 'recording' (2026-12-02, user): stats = (mean, std) of the
-        whole recording file over its real channels (IO/dataset.py channel_stats), so windows keep their sizes relative to the recording."""
+    def __call__(self, x):
+        """x (N, C, T) -> each trial its own mean / std over (C, T)."""
         if isinstance(x, torch.Tensor):
             x = x.cpu().numpy()
-        if self.mode in ('trial', 'trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_visspec2raw', 'trial_eacmn', 'trial_viscmn2raw'):   # trial_ea / trial_rc: the dataset whitened / re-coloured the recording first (IO/dataset.py euclidean_whitener)
-            return torch.from_numpy(self._normalize(x)).float()
-        if stats is None:
-            raise ValueError("'recording' normalisation needs the recording's stats (IO/dataset.py channel_stats)")
-        return torch.from_numpy((x - stats[0]) / (stats[1] + 1e-8)).float()
+        return torch.from_numpy(self._normalize(x)).float()   # trial_ea / trial_rc / ...: IO/dataset.py aligned the recording first
 
     @staticmethod
     def _normalize(x):
@@ -74,7 +70,7 @@ class Normalizer:
         return (x - mean) / (std + 1e-8)
 
 
-NORMALIZATIONS = ('trial', 'recording', 'trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_visspec2raw', 'trial_eacmn', 'trial_viscmn2raw')   # trial_ea: card 2026-12-09-recording-ea; trial_rc: card 2026-12-09-recolour;
+NORMALIZATIONS = ('trial', 'trial_ea', 'trial_rc', 'trial_ea2raw', 'trial_raw2rc', 'trial_easpec', 'trial_rcspec', 'trial_easpec2raw', 'trial_visspec2raw', 'trial_eacmn', 'trial_viscmn2raw')   # trial_ea: card 2026-12-09-recording-ea; trial_rc: card 2026-12-09-recolour;
                                                                                   # trial_ea2raw: trial_ea input, the trial-normalised raw signal as the pretrain target (not run);
                                                                                   # trial_raw2rc: card 2026-12-09-raw-to-recolour, the raw input, trial_rc's signal as the target
                                                                                   # trial_easpec / trial_rcspec: trial_ea / trial_rc, then each channel's spectral shape to the corpus reference (card 2026-12-10-style-content-decoder);
@@ -83,14 +79,13 @@ NORMALIZATIONS = ('trial', 'recording', 'trial_ea', 'trial_rc', 'trial_ea2raw', 
 
 
 def build_normalizer_from_config(config: dict) -> Normalizer:
-    """preprocess_params.normalization: 'trial' (default when the key is missing: every backbone up to 2026-12-02) or 'recording'
-    (per subject file, the templates' value since 2026-12-02) or 'trial_ea' (the file's channels whitened by its covariance, then 'trial') or 'trial_rc' (whitened, then re-coloured to the shared
+    """preprocess_params.normalization: 'trial' (default when the key is missing) or 'trial_ea' (the file's channels whitened by its covariance, then 'trial') or 'trial_rc' (whitened, then re-coloured to the shared
     reference correlation exp(-distance / REF_LAMBDA_M) of IO/dataset.py, then 'trial'). Fixed / robust / none were removed 2026-10-07 (never used)."""
     return Normalizer(config.get('preprocess_params', {}).get('normalization', 'trial'))
 
 
 def cache_suffix(sample_freq, bandpass_filter: dict, pre_event_seconds: float = 0.0,
-                  post_event_seconds: float = 0.0, continuous_seconds: float = 0.0) -> str:
+                  post_event_seconds: float = 0.0, continuous_seconds: float = 0.0, whole_run: bool = False) -> str:
     """Derives the compiled-cache filename suffix from the params baked into it —
     shared by cache_dataset.py (writes) and IO/dataset.py (reads), so a config
     change that alters either just misses the cache instead of silently reading
@@ -105,7 +100,8 @@ def cache_suffix(sample_freq, bandpass_filter: dict, pre_event_seconds: float = 
     if bandpass_filter.get('notch'):   # notched caches get their own files (user 2026-12-09); no key = the old caches
         suffix += '_n' + '-'.join(f'{f:g}' for f in bandpass_filter['notch'])
     if continuous_seconds:   # event-free compile: every recording cut into fixed windows, events ignored
-        return suffix + f"_cont{continuous_seconds:g}"
+        # whole_run (card 2026-12-14-whole-run-cache): the continuous pieces stored whole, the continuous_seconds rows kept as a table on them
+        return suffix + f"_cont{continuous_seconds:g}" + ('_run' if whole_run else '')
     if pre_event_seconds or post_event_seconds:
         suffix += f"_pre{pre_event_seconds:g}_post{post_event_seconds:g}"
     return suffix

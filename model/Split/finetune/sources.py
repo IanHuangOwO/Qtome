@@ -21,8 +21,11 @@ class TuneSource:
         self.labels, self.subject_data = self.data.labels, self.data.subject_data
         self.channel_idx = self.data.channel_idx
         self.num_patches, self.num_tunes = self.data.num_patches, self.data.num_tunes
-        self.amp, self.labels_dev = self.data.amp.to(device), self.labels.to(device)
-        self.z = self.data.z.to(device) if latent else None                 # [T, N', Cv, D] fp16
+        # a cache over 2 GiB (Sleep_EDFx 30 s epochs: z ~9 GB) stays in RAM and iter_batches moves each batch; same values either way
+        big = self.data.amp.nbytes + (self.data.z.nbytes if latent else 0) > 2 ** 31
+        store = 'cpu' if big else device
+        self.amp, self.labels_dev = self.data.amp.to(store), self.labels.to(store)
+        self.z = self.data.z.to(store) if latent else None                  # [T, N', Cv, D] fp16
         self.latent_dim = self.z.shape[-1] if latent else None
 
     def get(self, idx):

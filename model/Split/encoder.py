@@ -240,8 +240,9 @@ class TSAEncoder(nn.Module):
         for block in self.blocks:
             block.enable_temporal()
 
-    def forward(self, x, valid_channels=None, spatial_bias=None, valid_patches=None):
+    def forward(self, x, valid_channels=None, spatial_bias=None, valid_patches=None, block_hook=None):
         """spatial_bias: optional [B, depth, H, C, C] from RelativeSpatialBias, block i gets [:, i].
+        block_hook: optional callable (i, x) -> x applied after block i (v15's predicted normalisation, card 2026-12-15-split-v15-predicted-norm).
         valid_patches: optional [B, N] bool, False on a window's zero-padded tail patches (left out
         of temporal attention as keys)."""
         # Per-block contribution norm (eval only): how much each block changes its input.
@@ -255,6 +256,8 @@ class TSAEncoder(nn.Module):
             x, blk_ffn_lb = block(x, valid_channels, None if spatial_bias is None else spatial_bias[:, i],
                                   valid_patches, rot, tbias)
             ffn_lb_loss = ffn_lb_loss + blk_ffn_lb
+            if block_hook is not None:
+                x = block_hook(i, x)
             if record_norms:
                 with torch.no_grad():
                     self.last_block_norms.append((x - x_in).norm(dim=-1).mean().item())

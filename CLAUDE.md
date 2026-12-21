@@ -11,7 +11,7 @@ No new decision note (ADR) since 2026-10-07: an experiment's verdict goes in its
 to 2026-12-13: a masked autoencoder whose decoder was a bank of K = 32 "tunes", waves shared by all channels with one gain per channel; Qlet, Qtome,
 MeSAE before). On 2026-12-14 Choir's encoder, trainer, finetune head and feature cache moved into `model/Split/` (`ChoirPretrain` -> `MaskedBackbone`,
 `ChoirTrainer` -> `MaskedTrainer`); the Choir plugin, its panels, the denoiser, the task filter, the noise tunes and the spectral / Hilbert wave spans were
-deleted (git: the last commit with them is `feb7414` on branch `strong-decoder`); the Choir backbones and the Split runs before v10 were archived on the
+deleted (git: the last commit with them is `feb7414` on main); the Choir backbones and the Split runs before v10 were archived on the
 Expansion drive (`.../qtome/output/Qtome/archive/2026-12-14_choir-and-split-transition/`). The move was verified bit-identical on v10 (backbone forward,
 trainer loss, the 9 BNCI2014004 loso heads' logits and features, a diffusion sample; baseline `output/Split/split_v10_tiny_s1/cleanup_baseline.npz`, script
 `baseline.py` beside it). Configs and head checkpoints written with `model_params.Choir` load as `model_params.Split` (`IO/config.py` legacy_names);
@@ -38,9 +38,6 @@ python train_pretrain.py --config configs/runs/<backbone>/pretrain.json
 # Finetune a head on the frozen backbone (feature cache built on first use by cache_feature.py); the loso protocols set the z-filter head
 python train_finetune.py --config configs/runs/<backbone>/finetune/<head>/<cell>.json
 
-# Style-guided diffusion decoder on a frozen backbone -> output/Split/<backbone>/diffusion_<name>/ (last.pth, history.json); `check` = its self-check
-python -m model.Split.diffusion train --config configs/runs/<backbone>/pretrain.json --backbone output/Split/<backbone>/pretrain/checkpoint/last.pth \
-    --out output/Split/<backbone>/diffusion_<name> --width 176 --depth 8 --heads 8 --style-mode learned [--z-cross]
 
 # From-scratch baseline (model/EEGNet/, settings configs/EEGNet/settings.json, Compass-checked) on one cell, same
 # splits and group_eval.json as a Split cell -> output/EEGNet/finetune/compass/<dataset>_<mode>_seed<k>/
@@ -63,14 +60,12 @@ python analyze.py group --group base=<backbone> --group X=<backbone> --ref base 
 ```
 
 Panels (2026-12-14): pretrain `split_condition` (standard: how much of the recording stays in z -- dataset / recording variance share, recording
-1-NN with its chance, style leakage R^2 against coordinates alone, swap ratio; the paper's Table 2; reproduces the v10 card exactly), `split_swap`
-(style swap of a diffusion decoder: donor-like share under the style-vector and time-domain readers, EEGMAT class, per guidance weight; `--decoder
-<folder>`), `split_regen` (the z-filter loso heads on real, own-style and swapped regenerations of session-0 trials; `--decoder`, `--regen-cells`),
+1-NN with its chance, style leakage R^2 against coordinates alone, swap ratio; the paper's Table 2; reproduces the v10 card exactly),
 `fm_probe` / `raw_probe` (public FMs and raw features: the input-step table), `training_dashboard`; group `summary`, `training_dashboard`. Numbers in
 `output/Split/<backbone>/pretrain/analysis/`, figures in `docs/figures/runs/...` (`panels/core/context.py` backbone_figures). Judge each change by its
 own mechanism metric (split_condition, swap ratio, masked MSE), with loso as grounding (ADR 0020).
 
-No test suite: modules carry runnable self-checks (`python -m model.Split.plugin`, `python -m model.Split.diffusion check`,
+No test suite: modules carry runnable self-checks (`python -m model.Split.plugin`,
 `python -m model.Split.head.closed_form`, `model.Split.head.feature_head._selfcheck_head_modules()`), and validation runs during training.
 Refactors here are verified by reproducing recorded results bit-identically.
 
@@ -100,8 +95,8 @@ mean of the target and the sqrt(subjects) share, cohort hours ~ unique subjects^
 setting, `preprocess_params.window_fraction`: tiny 0.05 / small 0.2 / medium 0.5 / large 1.0 of every subject's windows, nested at one `window_fraction_seed`.
 Shared: `configs/compile.json` (compile params + dataset list; notches 50 and 60 Hz since 2026-12-09, cache suffix `_n50-60`), `configs/montages.json`
 (canonical and sub-montages), `configs/finetune_protocols.json` (evaluation splits per protocol, every model). Split: `configs/Split/` (templates,
-`protocol_heads.json` = its head and optimiser per protocol: the loso protocols set the z-filter head since 2026-12-14; the few-shot protocols keep the
-closed-form tune head, unused by Split, kept for a later z-based version, user 2026-12-14). EEGNet: `configs/EEGNet/settings.json`. See `configs/README.md`.
+`protocol_heads.json` = its head and optimiser per protocol: every protocol, loso and few-shot, sets the z-filter head by SGD
+with the loso settings since 2026-12-14 (user); the closed-form tune head is no longer a protocol head). EEGNet: `configs/EEGNet/settings.json`. See `configs/README.md`.
 
 Key fields (templates show defaults):
 - `model_params.Split.pretrain`: the encoder (`patch_len` 100, `patch_stride` 50, `embed_dim` 100, `enc_depth` 8, `spatial_heads` 5, `moe_ffn`,
@@ -129,14 +124,17 @@ level / spectrum and channel correlation, a style mixer (spatial attention over 
 raw target. Base since 2026-12-13 (user): **v10** `split_v10_tiny_s1` = v8 with `loss.unmasked_weight` 1.0, card docs/notes/cards/2026-12-12-split-v10-equal-weight.md:
 z style leakage 0.264 -> 0.184, dataset share 0.217, recording 1-NN 0.313 (chance 0.239), swap ratio 1.402, loso 74.7 (v8 75.1). Line: v5 (linear
 decoder, card 2026-12-11-simple-decoder) -> v6 (cepstral mean normalisation, loso +2.1, card 2026-12-12-split-v6-cmn) -> v8 (style input matched to
-the CMN step, card 2026-12-12-split-v8-cmn-style) -> v10. Not adopted: v7 adversary, v9 no overlap (-2.5 loso), v11 raw style in the autoencoder
+the CMN step, card 2026-12-12-split-v8-cmn-style) -> v10. Not adopted: v7 adversary, v9 no overlap (-2.5 loso), v12 / v13 30 s windows (v13 ties loso 74.1 and Sleep_EDFx 72.8 vs 73.0; user 2026-12-15: v10 stays; cards 2026-12-14-split-v12-30s, 2026-12-15-split-v13-30s-overlap, 2026-12-15-sleep-long-context), v11 raw style in the autoencoder
 (dataset share 0.217 -> 0.348; the network is needed while training the encoder, card 2026-12-13-split-v11-raw-style).
 
-Diffusion decoder (`model/Split/diffusion.py`, card 2026-12-12-split-diffusion): v-prediction, z + s only, sample space, adaLN-Zero, CFG on s;
+Diffusion decoder (removed from the repo 2026-12-15 (user), a separate paper; code in `docs/paper/archive/2026-12-15_diffusion-cut/code/`
+and git before that date; card 2026-12-12-split-diffusion): v-prediction, z + s only, sample space, adaLN-Zero, CFG on s;
 `--style-mode learned|raw`, `--z-cross` (cross-attention to all z tokens, card 2026-12-14-split-decoder-zcross, not adopted). On v10 the 6.4 M decoder
 swaps style to the donor's level (style share 0.74 vs real donor windows 0.73; time-domain reader 0.51 vs 0.58) and keeps the EEGMAT class, but
 regenerated MI / P300 trials lose 3-6 points under the loso heads; 13.5 M and z cross-attention did not fix it, augmentation tied
 (cards 2026-12-13-split-augment, 2026-12-14-split-decoder-13M). User 2026-12-14: decoder work stops; generation is the test of the split, not a data source.
+User 2026-12-15: generation is out of this paper (split pretraining, testing the context, testing the style network); the diffusion
+decoder is a separate paper (cut text: `docs/paper/archive/2026-12-15_diffusion-cut/`).
 
 Postponed until the user asks: seeds 2 / 3 of v10, portability of the style network to another FM's encoder, whole-run caches, the 60 s test.
 
@@ -154,7 +152,7 @@ datas/<split>/<Name>/loader.py  compile time only; MOABB datasets have none (met
 `model/Split/`: `backbone.py` (MaskedBackbone: embeddings, TSA encoder, the frozen SourceBank, position weights and the reconstruction loss;
 MaskedTrainer; FinetuneModel), `encoder.py` (TSA blocks: temporal attention with FoPE, spatial attention with a relative coordinate bias, MoE FFN),
 `embeddings.py`, `ffn.py`, `patches.py`, `source_bank.py` (the tune bank, frozen), `plugin.py` (SplitPretrain, StyleEncoder, RawStyle, StyleMixer,
-SplitTrainer with the swap test), `diffusion.py`, `head/` and `finetune/`. `model/EEGNet/EEGNet.py`: the EEGNet baseline (not a plugin).
+SplitTrainer with the swap test), `head/` and `finetune/`. `model/EEGNet/EEGNet.py`: the EEGNet baseline (not a plugin).
 `factory.py`: a pretrain checkpoint stores its `build_config`; `build_from_checkpoint` rebuilds a trained backbone from it, never from the editable run config.
 `train_pretrain.py`: subject split by `IO/splits.py`'s `split_pretrain_subjects` -- person-disjoint per cohort; a subject's near-flat channels are padding.
 
@@ -172,8 +170,9 @@ A run writes to `output/<model_type>/<training_params.<mode>.output_path>` (`mod
 Per backbone `output/Split/<backbone>/`: `pretrain/` (`checkpoint/last.pth` -- prefer it over `best.pth`; `artifacts/config.json`, `history.json`
 (per-epoch curves incl. swap_ratio), `run_info.json`; `analysis/` the panels' numbers; `feature_cache/`), `finetune/<head>/<cell>/`
 (`artifacts/group_eval.json`: per-subject `tail` = mean of the last 10 epochs' balanced accuracy, `last`, kappa; `finetune/run_<fold>/` head.pth,
-history.json, predictions.npz), and its diffusion decoders `diffusion_<name>/` (last.pth, history.json; `aug/` regenerated trials of split_regen).
-Kept locally (2026-12-14): `split_v10_tiny_s1` (pretrain, decoders 6M learned / 6M raw / 13M / zcross, augment, zfilter loso cells) and `output/EEGNet`;
+history.json, predictions.npz).
+Kept locally (2026-12-15): `split_v10_tiny_s1` (pretrain, zfilter loso cells; its diffusion decoders and augment moved to the Expansion archive
+`2026-12-15_diffusion-decoders/`) and `output/EEGNet`;
 everything else is in the Expansion archive. Figures live in the vault (`docs/figures/runs/...`), never in output/. Once a result is final, write it up in
 `docs/notes/` as a report (template `docs/_templates/report.md`), copy the tables and scripts it cites to `docs/files/<report>/`.
 

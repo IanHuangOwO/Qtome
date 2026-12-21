@@ -69,8 +69,8 @@ class Ctx:
     @property
     def model(self):
         if self.config.get('preprocess_params', {}).get('normalization', 'trial') != 'trial' and not self.recording_ok:
-            raise NotImplementedError("this backbone was trained on per-recording z-scored inputs and this panel z-scores each window itself "
-                                      "(2026-12-02); a panel that reads windows through IO's dataset (eval_windows) sets RECORDING_OK = True")
+            raise NotImplementedError("this backbone was trained on an aligned input (normalization other than 'trial') and this panel "
+                                      "z-scores each window itself; a panel that reads windows through IO's dataset (eval_windows) sets RECORDING_OK = True")
         if self._model is None:
             self._model = load_model(self.config, self.checkpoint, self.device, mode='pretrain')
         return self._model

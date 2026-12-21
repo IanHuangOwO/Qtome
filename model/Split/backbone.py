@@ -172,7 +172,7 @@ class MaskedBackbone(nn.Module):
         _ema_update(self.ema_ffn_router_entropy, ffn_router_entropy)
         _ema_update(self.ema_ffn_gate_entropy, ffn_gate_entropy)
 
-    def stage_features(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None):
+    def stage_features(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None, block_hook=None):
         """Returns (z [B, C, N, D], ffn_lb_loss scalar) — ffn_lb_loss is the summed
         load-balance loss of every TSABlock's MoEFFN (see encoder.TSAEncoder)."""
         z = self.embed(x, coords=coords, bool_masked_pos=bool_masked_pos,
@@ -180,7 +180,7 @@ class MaskedBackbone(nn.Module):
         bias = self.spatial_bias(coords) if self.spatial_bias is not None and coords is not None else None
         # a window's zero-padded tail patches (zero on every channel) are left out of temporal attention
         valid_patches = x.abs().amax(dim=(1, 3)) > 0                                    # [B, N]
-        return self.encoder(z, valid_channels, bias, valid_patches)  # [B, C, N, D], ffn_lb_loss
+        return self.encoder(z, valid_channels, bias, valid_patches, block_hook)  # [B, C, N, D], ffn_lb_loss
 
     @torch.no_grad()
     def encode_tunes(self, x, coords, time_idx=None, valid_channels=None):
@@ -242,7 +242,7 @@ class MaskedBackbone(nn.Module):
             valid_channels=valid_channels,
         )
 
-    def _position_weights(self, x, bool_masked_pos, valid_channels, unmasked_weight):
+    def _position_weights(self, x, bool_masked_pos, valid_channels, unmasked_weight, hidden_overlap_weight=None):
         """-> (valid [B, C, N, 1], w [B, C, N, L], hidden [B, C, N, L] or None). valid: 1 on real
         channels AND real patches. A patch that is exactly zero on every channel is time padding
         (a window's zero tail, see IO/preprocessing.py's window_continuous_signal) -- z-scored
@@ -250,7 +250,9 @@ class MaskedBackbone(nn.Module):
         if every patch covering it is masked -- with 50% patch overlap, the outer half of a run's
         first/last masked patch is also inside a visible neighbour, so it is visible content,
         not a reconstruction target. w: valid, times (1 on hidden samples, unmasked_weight on
-        visible ones) in the masked phase."""
+        visible ones) in the masked phase. hidden_overlap_weight (None = unmasked_weight, as v10): the weight of a masked patch's
+        samples that a visible patch also covers; 0 (v14, card 2026-12-15-split-v14-visible-style) leaves them out, so a masked
+        token is never scored on samples its visible neighbour shows."""
         B, C, N, L = x.shape
         valid = x.new_ones(B, C, 1, 1) if valid_channels is None \
             else valid_channels.view(B, C, 1, 1).to(x.dtype)
@@ -262,7 +264,9 @@ class MaskedBackbone(nn.Module):
         m = bool_masked_pos.to(x.dtype).unsqueeze(-1).expand(B, C, N, L)
         n_cover = fold_sum(torch.ones(N, L, device=x.device, dtype=x.dtype), stride)       # [T]
         hidden = (fold_sum(m, stride) > n_cover - 0.5).to(x.dtype).unfold(-1, L, stride)  # [B, C, N, L]
-        return valid, valid * (hidden + unmasked_weight * (1.0 - hidden)), hidden
+        if hidden_overlap_weight is None:
+            return valid, valid * (hidden + unmasked_weight * (1.0 - hidden)), hidden
+        return valid, valid * (hidden + (1.0 - hidden) * (unmasked_weight * (1.0 - m) + hidden_overlap_weight * m)), hidden
 
     BANDS = {'delta': (0.5, 4), 'theta': (4, 8), 'alpha': (8, 13), 'beta': (13, 30), 'gamma': (30, 45), 'high': (45, 90)}
 
@@ -288,7 +292,8 @@ class MaskedBackbone(nn.Module):
     NESTED_FRACTIONS, NESTED_WEIGHTS = (1 / 8, 1 / 4, 1 / 2, 1), (0.125, 0.125, 0.25, 0.5)
 
     def _recon_loss(self, recon, x, ranked, bool_masked_pos, valid_channels=None,
-                    mse_patch_weight=1.0, unmasked_weight=1.0, nested_sizes=None, nested_weights=None, band_weight=False):
+                    mse_patch_weight=1.0, unmasked_weight=1.0, nested_sizes=None, nested_weights=None, band_weight=False,
+                    hidden_overlap_weight=None):
         """Recon loss: the nested reconstruction loss (docs/notes/decisions/0018-nested-reconstruction-loss.md; adopted 2026-10-17 over 3 seeds,
         docs/notes/cards/2026-10-17-nested-loss-retest.md) -- per patch, sum_k w_k * |x - (strongest s_k tunes)|^2,
         tunes ranked per patch by strength (ranked [B, C, N, S, L], SourceBank.forward), nothing detached. The last
@@ -313,7 +318,7 @@ class MaskedBackbone(nn.Module):
         Returns (weighted total, l_masked, l_unmasked).
         """
         recon, x = recon.float(), x.float()
-        valid, w, hidden = self._position_weights(x, bool_masked_pos, valid_channels, unmasked_weight)
+        valid, w, hidden = self._position_weights(x, bool_masked_pos, valid_channels, unmasked_weight, hidden_overlap_weight)
 
         def wmean(err, wt):
             wt = wt.expand_as(err)
@@ -354,7 +359,7 @@ class MaskedBackbone(nn.Module):
     def get_loss(self, x, recon, ranked, bool_masked_pos=None,
                  mse_patch_weight=1.0, unmasked_weight=1.0,
                  ffn_lb_loss=None, ffn_lb_weight=0.01, valid_channels=None,
-                 nested_sizes=None, nested_weights=None, band_weight=False):
+                 nested_sizes=None, nested_weights=None, band_weight=False, hidden_overlap_weight=None):
         """
         Returns (total, l_masked, l_unmasked).
 
@@ -373,7 +378,8 @@ class MaskedBackbone(nn.Module):
         total, l_masked, l_unmasked = self._recon_loss(
             recon, x, ranked, bool_masked_pos, valid_channels=valid_channels,
             mse_patch_weight=mse_patch_weight, unmasked_weight=unmasked_weight,
-            nested_sizes=nested_sizes, nested_weights=nested_weights, band_weight=band_weight)
+            nested_sizes=nested_sizes, nested_weights=nested_weights, band_weight=band_weight,
+            hidden_overlap_weight=hidden_overlap_weight)
 
         if ffn_lb_loss is not None:
             total = total + ffn_lb_weight * ffn_lb_loss
@@ -439,7 +445,8 @@ class MaskedTrainer(BaseTrainer):
                                valid_channels=out.valid_channels,
                                # nested reconstruction loss (docs/notes/decisions/0018-nested-reconstruction-loss.md); unset = MaskedBackbone.NESTED_* defaults
                                nested_sizes=hparams.get('nested_sizes'), nested_weights=hparams.get('nested_weights'),
-                               band_weight=hparams.get('band_weight', False))
+                               band_weight=hparams.get('band_weight', False),
+                               hidden_overlap_weight=hparams.get('hidden_overlap_weight'))
 
     @torch.no_grad()
     def epoch_snapshot(self, model):

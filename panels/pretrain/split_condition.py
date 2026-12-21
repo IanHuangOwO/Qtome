@@ -54,6 +54,15 @@ def shares(Z, G, DS):
     return float(dsh), float(rsh), float(np.mean(hit)), float(np.mean(ch))
 
 
+def _feat_cov(z):
+    """z [C, N, D] one window -> the within-channel feature covariance over patches, averaged over channels, upper triangle [D (D + 1) / 2]:
+    a recording reader that a per-feature mean and variance removal does not target (card 2026-12-15-split-v15-predicted-norm)."""
+    z = z.float(); z = z - z.mean(1, keepdim=True)
+    Cv = torch.einsum('cnd,cne->de', z, z) / (z.shape[0] * max(z.shape[1] - 1, 1))
+    iu = torch.triu_indices(Cv.shape[0], Cv.shape[0])
+    return Cv[iu[0], iu[1]].cpu().numpy()
+
+
 def _selfcheck():
     rng = np.random.default_rng(0); G = np.repeat(np.arange(6), 5); DS = np.where(G < 3, 'a', 'b')
     Z = rng.normal(size=(30, 4)) * 0.01 + np.eye(6)[G][:, :4] * 5                          # recordings 0..3 separable, 4 and 5 not
@@ -71,7 +80,7 @@ def compute(ctx):
     from model.Split.embeddings import fourier_features
     from panels.shared.eval_windows import eval_windows
     ds, idx = eval_windows(ctx.config, ctx.args.sc_windows); b = ds.base_dataset; M = ctx.model
-    zp, zc, fc, cc, gch, grec, sg, gds = [], [], [], [], [], [], [], []
+    zp, zc, fc, cc, gch, grec, sg, gds, zr, zcr, zcov, zcov0 = [], [], [], [], [], [], [], [], [], [], [], []
     with torch.no_grad():
         for i in idx:
             x, coords, _, t, y, valid = ds[i]; v = torch.as_tensor(valid).bool()
@@ -81,9 +90,32 @@ def compute(ctx):
             if vis is not None:                                              # no mask -> full-set whitening (what finetune reads)
                 x = visible_input(b.data[i], None, vis, ds.patch_len, ds.patch_stride, (b.row_valid_start[i], b.row_valid_end[i]))
             x, coords = torch.as_tensor(x).float()[None][:, v].to(ctx.device), torch.as_tensor(coords).float()[None][:, v].to(ctx.device)
-            z, _ = M.stage_features(x, coords, time_idx=torch.as_tensor(t)[None].to(ctx.device), valid_channels=None)   # [1, C, N, D], real channels only
+            hook = None
+            if getattr(M, 'style_encoder', None) == 'xspec':                 # v15: the FM normalised by the statistics predicted from S(f), unmasked read
+                from IO.dataset import xspec_inputs
+                from model.Split.plugin import _predicted_norm
+                z0, _ = M.stage_features(x, coords, time_idx=torch.as_tensor(t)[None].to(ctx.device), valid_channels=None)
+                zr.append(z0[0].mean(1).float().cpu().numpy().mean(0))        # the same FM without the normalisation
+                xs = b.all_xspec[b.trial_to_coords_idx[i]]; keep = torch.ones(int(v.sum()), dtype=torch.bool)
+                lp, coh = xspec_inputs(torch.as_tensor(xs[0])[v], torch.as_tensor(xs[1])[:, v][:, :, v], keep)
+                ones = torch.ones(1, int(v.sum()), dtype=torch.bool, device=ctx.device)
+                s_ch, s_g = M.style_enc(lp[None].to(ctx.device), coh[None].to(ctx.device), ones, coords, ones); sg.append(s_g[0].float().cpu().numpy())
+                vis_t = ones[:, :, None].expand(1, int(v.sum()), x.shape[2])
+                hook = lambda k, h: _predicted_norm(M.style_enc, s_ch, h, vis_t, ones, k, None)[0]
+            z, _ = M.stage_features(x, coords, time_idx=torch.as_tensor(t)[None].to(ctx.device), valid_channels=None, block_hook=hook)   # [1, C, N, D], real channels only
             zt = z[0].mean(1).float().cpu().numpy(); rec = b.trial_to_coords_idx[i]
+            zcov.append(_feat_cov(z[0]))
+            if hook is not None:
+                zcov0.append(_feat_cov(z0[0]))
             zp.append(zt.mean(0)); grec.append(rec); gds.append(b.dataset_names[i])
+            if hook is not None:                                             # v15: the 11 raw style features from the recording's spectrum (no input step)
+                from IO.dataset import style_features, SPEC_EDGES
+                P = np.asarray(xs[0])[v.numpy()].astype(np.float64)               # [k, 96] power per 1 Hz bin
+                Sb = np.stack([np.diag(P[:, lo:hi].sum(1)) for lo, hi in zip(SPEC_EDGES[:-1], SPEC_EDGES[1:])])
+                # shortcut: level = 1-95 Hz power of the power-weighted cross-spectrum, not the time-domain variance v10's target uses; same scale-free form
+                f11 = style_features(np.diag(P[:, 1:].sum(1)), Sb, np.ones(len(P), bool))[0]
+                zc.append(zt); fc.append(f11); cc.append(fourier_features(coords[0]).cpu().numpy()); gch += [rec] * len(zt)
+                zcr.append(z0[0].mean(1).float().cpu().numpy())
             if isinstance(y, dict) and 'style' in y:
                 zc.append(zt); fc.append(y['style'][v][:, :11].numpy()); cc.append(fourier_features(coords[0]).cpu().numpy()); gch += [rec] * len(zt)
                 st, sc = y['style'][v][None].float().to(ctx.device), y['style_corr'][v][:, v][None].float().to(ctx.device)
@@ -93,9 +125,18 @@ def compute(ctx):
     dsh, rsh, nn, ch = shares(zp[m2], grec[m2], gds[m2])
     out = {'windows': len(zp), 'recordings (>= 2 windows)': int((cnt >= 2).sum()), 'z dataset share': dsh, 'z recording share (within dataset)': rsh,
            'z recording 1-NN': nn, 'z recording 1-NN chance': ch, 'z eff rank': eff_rank(zp)}
+    out['z feature-cov recording 1-NN'] = shares(np.stack(zcov)[m2], grec[m2], gds[m2])[2]   # not a time-mean: what mean removal does not target
+    if zcov0:
+        out['z unnormalised feature-cov recording 1-NN'] = shares(np.stack(zcov0)[m2], grec[m2], gds[m2])[2]
+    if zr:                                                                   # v15: the same numbers on z without the predicted normalisation
+        d2, r2, n2, _ = shares(np.stack(zr)[m2], grec[m2], gds[m2])
+        out.update({'z unnormalised dataset share': d2, 'z unnormalised recording share': r2, 'z unnormalised recording 1-NN': n2})
     if zc:
         out['z style leakage R2'] = ridge_r2(np.concatenate(zc), np.concatenate(fc), np.array(gch))
         out['coord-only R2'] = ridge_r2(np.concatenate(cc), np.concatenate(fc), np.array(gch))
+        if zcr:
+            out['z unnormalised style leakage R2'] = ridge_r2(np.concatenate(zcr), np.concatenate(fc), np.array(gch))
+    if sg:
         sg = np.stack(sg); _, first = np.unique(grec, return_index=True)
         out['s_glob eff rank (per recording)'] = eff_rank(sg[first]); out['s_glob std over recordings'] = float(sg[first].std(0).mean())
     hp = os.path.join(os.path.dirname(os.path.dirname(ctx.checkpoint)), 'artifacts', 'history.json')

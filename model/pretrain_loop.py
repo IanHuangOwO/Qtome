@@ -30,9 +30,26 @@ def unpack_batch(batch, device):
 def model_inputs(batch, device, model):
     """Extra model inputs from the batch dict (trial_easpec2raw: the recording's style, card 2026-12-10-style-encoder-v2), the same channels
     dropped as unpack_batch (both axes of the correlation), for a model that declares accepts_style; {} otherwise, so Choir is called as before."""
-    if not getattr(model, 'accepts_style', False) or not isinstance(batch[4], dict) or 'style' not in batch[4]:
+    if not getattr(model, 'accepts_style', False) or not isinstance(batch[4], dict):
         return {}
     keep = batch[5].any(0)
+    if 'xs_logp' in batch[4]:              # v15 (card 2026-12-15-split-v15-predicted-norm): the recording's cross-spectrum inputs
+        y = batch[4]
+        out = {'xs_logp': y['xs_logp'][:, keep].to(device), 'xs_coh': y['xs_coh'][:, :, keep][:, :, :, keep].to(device), 'xs_keep': y['xs_keep'][:, keep].to(device)}
+        if 'xs_S' in y:                    # option 1b (card 2026-12-16-split-content-style-rethink): the cross-spectrum for the alignment module
+            out['xs_S'] = y['xs_S'][:, :, keep][:, :, :, keep].to(device)
+        if 'x2' in y:                      # option 1 (card 2026-12-16-split-style-perturbation): the perturbed view and its style inputs
+            out['x2'] = y['x2'][:, keep].to(device)
+            if 'xs2_S' in y:               # option 1b: the second view's cross-spectrum
+                out['xs2_S'] = y['xs2_S'][:, :, keep][:, :, :, keep].to(device)
+            if 'xs2_logp' in y:            # option 1; D2 (pair_same) decodes both views with the original s
+                out.update(xs2_logp=y['xs2_logp'][:, keep].to(device), xs2_coh=y['xs2_coh'][:, :, keep][:, :, :, keep].to(device))
+        return out
+    if 'refs' in batch[4]:                 # S-raw (card 2026-12-15-split-raw-soft-in): reference windows [B, n_ref, C, N, L] for the style encoder
+        y = batch[4]
+        return {'refs': y['refs'][:, :, keep].to(device), 'ref_valid': y['ref_valid'].to(device), 'ref_keep': y['ref_keep'][:, keep].to(device)}
+    if 'style' not in batch[4]:
+        return {}
     return {'style': batch[4]['style'][:, keep].to(device), 'style_corr': batch[4]['style_corr'][:, keep][:, :, keep].to(device)}
 
 
@@ -52,8 +69,10 @@ def _ratio_terms(metrics):
     return metrics
 
 
-def train_one_epoch(model, trainer, data_loader, optimizer, scaler, device, epoch, masked,
+def train_one_epoch(model, trainer, data_loader, optimizer, scaler, device, epoch, masked, accum=1,
                      **loss_hparams):
+    """accum (training_params.pretrain.grad_accum_steps): gradients of `accum` batches summed into one optimizer step (loss / accum);
+    1 = one step per batch, as before. The MoE router bias still moves after every forward (per batch)."""
     model.train()
     pbar = tqdm(data_loader, total=len(data_loader), desc=f"Epoch {epoch}",
                 bar_format='{desc}: {percentage:3.0f}%|{n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}{postfix}]')
@@ -67,7 +86,10 @@ def train_one_epoch(model, trainer, data_loader, optimizer, scaler, device, epoc
         # None, not all-False — get_loss's None branch is the tokenizer phase's full reconstruction.
         if not masked:
             bool_masked_pos = None
-        optimizer.zero_grad()
+        if batch_idx % accum == 0:
+            optimizer.zero_grad()
+        if hasattr(model, 'set_progress'):   # v15: the predicted normalisation's ramp, per step
+            model.set_progress(epoch - 1 + batch_idx / len(data_loader))
 
         with torch.amp.autocast(device_type='cuda'):
             out = model(x, coords, time_idx, bool_masked_pos=bool_masked_pos, valid_channels=valid_channels, **model_inputs(batch, device, model))
@@ -85,16 +107,17 @@ def train_one_epoch(model, trainer, data_loader, optimizer, scaler, device, epoc
 
         trainer.update_diagnostics(model, out)
 
-        scaler.scale(l_total).backward()
-        scaler.unscale_(optimizer)
-        grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)      # total norm before clipping
-        scaler.step(optimizer)
-        scaler.update()
+        scaler.scale(l_total / accum).backward()
+        if (batch_idx + 1) % accum == 0 or batch_idx + 1 == len(data_loader):
+            scaler.unscale_(optimizer)
+            grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)  # total norm before clipping
+            scaler.step(optimizer)
+            scaler.update()
+            totals["grad_norm"] = totals.get("grad_norm", 0.0) + float(grad_norm) * accum   # epoch mean over batches = mean over steps
 
         totals["loss"]     += l_total.item()
         totals["masked"]   += float(l_masked) if not hasattr(l_masked, 'item') else l_masked.item()
         totals["unmasked"] += l_unmasked.item()
-        totals["grad_norm"] = totals.get("grad_norm", 0.0) + float(grad_norm)
         if hasattr(out, 'lb_loss'):
             totals["lb_loss"] = totals.get("lb_loss", 0.0) + (out.lb_loss.item() if hasattr(out.lb_loss, 'item') else float(out.lb_loss))
         for name, v in (getattr(model, '_last_loss_terms', None) or {}).items():

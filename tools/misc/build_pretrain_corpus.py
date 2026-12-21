@@ -45,7 +45,10 @@ GROUPS = {
                                 'NMT_Clinical', 'LSE_IndiaTanzania', 'PD_Rest', 'Rest_PrePostCognitive', 'TUEG']),   # TUEG added 2026-11-20 (user)
     'cognitive / affective': (0.125, ['BCMI_MusicEmotion', 'BCIC2020-3', 'STEW', 'Gao2026']),
 }
-SUFFIX = 'fs200_bp0.5-100.0_cont5'
+SUFFIX = 'fs200_bp0.5-100.0_n50-60_cont5_run'   # whole-run caches (IO/runcache.py); their row table gives the same hours as the old _cont5 rows
+# Subjects left out of every corpus: recordings that are flat as a whole (the flat-window rule compares a window with the subject's own
+# median, so it cannot catch them). Gao2026 S22: median channel std 5.6e-8 V over the run (user 2026-12-14).
+EXCLUDE = {'Gao2026': {'22'}}
 WINDOW_S = 5                    # seconds per cached window (cont5)
 ALPHA = 0.75                    # unit hours ~ unique subjects ** ALPHA (0 = equal per unit, 1 = equal per subject)
 GROUP_BLEND = 0.5               # group share = (1 - GROUP_BLEND) x target + GROUP_BLEND x sqrt(unique subjects) share
@@ -60,6 +63,7 @@ def subject_hours(ds):
     for f in glob.glob(f'datas/pretrain/{ds}/cache/*_{SUFFIX}.npz'):
         with np.load(f) as z:
             out[os.path.basename(f).split(f'_{SUFFIX}')[0]] = (z['valid_end'] - z['valid_start']).sum() / 200 / 3600
+    out = {k: v for k, v in out.items() if k not in EXCLUDE.get(ds, ())}
     if not out:
         raise SystemExit(f'{ds}: no compiled {SUFFIX} cache')
     if len(out) > MAX_SUBJECTS:

@@ -94,6 +94,56 @@ class PretrainDataset(Dataset):
     def __len__(self):
         return len(self.base_dataset)
 
+    pair_on = False       # train_pretrain.py turns the style_pair draw on for its train / val sets; panels and eval scripts read raw windows
+    fixed_draws = False   # validation (train_pretrain.py): the pair's perturbation drawn from the window index, the same in every epoch and run
+
+    def _xspec_full(self, trial_idx, xs, keep):
+        """Option 1 (card 2026-12-16-split-style-perturbation): the style inputs from the full cross-spectrum xs = (S [96, k, k], live slots [k]),
+        and with preprocess_params.style_pair the perturbed view (IO/dataset.py style_pair): mode 'pair' (option 1) x2 [C, N, L] patches and its
+        style inputs xs2_*; mode 'input' (D3, card 2026-12-16-split-content-style-rethink) x_in, the swapped window that replaces the model
+        input, while the target and the style inputs stay the original's; mode 'pair_same' (D2) x2 only, the swapped window as a second view
+        decoded with the original's style to the original. lambda_m null: no re-colour."""
+        import numpy as np
+        import zlib
+        from IO.dataset import style_pair, xspec_inputs, xspec_style
+        bd = self.base_dataset; S, pos = xs; Nc = bd.Nc
+        ins = lambda S_: xspec_inputs(*(torch.as_tensor(t) for t in xspec_style(S_, np.ones(len(pos), bool), pos, Nc)), keep)
+        lp, coh = ins(S)
+        out = {'xs_logp': lp, 'xs_coh': coh, 'xs_keep': keep}
+        full_S = bool(bd.assembly_params.get('align_S'))   # option 1b: the cross-spectrum itself on the slots, for the alignment module
+
+        def on_slots(S_):
+            T_ = torch.zeros(S_.shape[0], Nc, Nc); T_[:, torch.as_tensor(pos)[:, None], torch.as_tensor(pos)] = torch.as_tensor(S_).float()   # float32 (with fp16 S, eigh failed in the first smoke run; cause not isolated)
+            return T_
+        if full_S:
+            out['xs_S'] = on_slots(S)
+        cfg = bd.assembly_params.get('style_pair')
+        if not cfg or not self.pair_on or len(pos) < 2:
+            return out
+        seed = zlib.crc32(f'pair:{trial_idx}'.encode()) if self.fixed_draws else int(torch.randint(2 ** 31, (1,)))
+        rng = np.random.default_rng(seed)
+        rec = bd.trial_to_coords_idx[trial_idx]
+        donors = getattr(self, '_donors', None)
+        if donors is None:                         # recordings with a full S and >= 2 live channels
+            donors = self._donors = [j for j, t in enumerate(bd.all_xspec) if t is not None and len(t[1]) >= 2]
+        d = donors[rng.integers(len(donors))]
+        while d == rec:
+            d = donors[rng.integers(len(donors))]
+        co = np.asarray(bd.all_coords[rec], np.float64)[pos]; Sd, pd = bd.all_xspec[d]
+        a, e = int(bd.row_valid_start[trial_idx]), int(bd.row_valid_end[trial_idx])
+        x = torch.as_tensor(bd.data[trial_idx]).double().numpy()
+        x2s, S2 = style_pair(x[pos][:, a:e], S.astype(np.float64), co, Sd.astype(np.float64), np.asarray(bd.all_coords[d], np.float64)[pd], rng,
+                             None if cfg.get('lambda_m', (0.05, 0.30)) is None else tuple(cfg.get('lambda_m', (0.05, 0.30))), cfg.get('equaliser', 'replace'))
+        x2 = np.zeros_like(x); x2[pos, a:e] = x2s
+        if cfg.get('mode', 'pair') in ('input', 'pair_same'):   # D3: the swapped window replaces the input; D2: it is the second view, no S'
+            out['x_in' if cfg['mode'] == 'input' else 'x2'] = slice_patches(torch.from_numpy(x2).float(), self.patch_len, self.patch_stride)[0]
+            return out
+        lp2, coh2 = ins(S2)
+        out.update(x2=slice_patches(torch.from_numpy(x2).float(), self.patch_len, self.patch_stride)[0], xs2_logp=lp2, xs2_coh=coh2)
+        if full_S:
+            out['xs2_S'] = on_slots(S2)
+        return out
+
     def __getitem__(self, trial_idx):
         mask = self._masks[trial_idx]
 
@@ -114,8 +164,34 @@ class PretrainDataset(Dataset):
             y = {'target': t_patches}
             style = self.base_dataset.all_style[coords_idx] if getattr(self.base_dataset, 'all_style', None) else None
             if style is not None:                  # trial_easpec2raw: the recording's style (card 2026-12-10-style-encoder-v2)
+                if vis is not None and self.base_dataset.assembly_params.get('style_visible'):   # v14: style from the channels the mask leaves visible
+                    from IO.dataset import visible_style
+                    hid = mask.view(x_patches.shape[0], -1)
+                    keep = (self._valid_masks[trial_idx].view_as(hid) & ~hid).any(1)
+                    style = visible_style(style, vis, keep)
                 y['style'], y['style_corr'] = style
 
+        xs = self.base_dataset.all_xspec[coords_idx] if getattr(self.base_dataset, 'all_xspec', None) else None
+        if xs is not None:                         # v15 (card 2026-12-15-split-v15-predicted-norm): the recording's cross-spectrum, the window's kept channels
+            from IO.dataset import xspec_inputs
+            hid = mask.view(x_patches.shape[0], -1)
+            keep = valid_channels & (self._valid_masks[trial_idx].view_as(hid) & ~hid).any(1)
+            y = {'target': x_patches if not isinstance(y, dict) else y['target']}
+            if xs[0].ndim == 3:                    # option 1 (card 2026-12-16-split-style-perturbation): the full S on the live channels
+                y.update(self._xspec_full(trial_idx, xs, keep))
+                if 'x_in' in y:                    # D3: the model reads the swapped window, the target stays the original
+                    x_patches = y.pop('x_in')
+            else:
+                lp, coh = xspec_inputs(torch.as_tensor(xs[0]), torch.as_tensor(xs[1]), keep)
+                y.update(xs_logp=lp, xs_coh=coh, xs_keep=keep)
+        refs = self.base_dataset.all_refs[coords_idx] if getattr(self.base_dataset, 'all_refs', None) else None
+        if refs is not None:                       # S-raw (card 2026-12-15-split-raw-soft-in): the style encoder's reference windows of the recording
+            r, n_r = refs
+            hid = mask.view(x_patches.shape[0], -1)
+            keep = (self._valid_masks[trial_idx].view_as(hid) & ~hid).any(1)   # a channel hidden at every patch of this window: left out of the style input
+            y = {**(y if isinstance(y, dict) else {'target': x_patches}),   # keeps the xs_* inputs when both are on
+                 'refs': slice_patches(r[:, :, :x.shape[-1]].float(), self.patch_len, self.patch_stride)[0],   # [n_ref, Nc, N, L]
+                 'ref_valid': torch.arange(r.shape[0]) < n_r, 'ref_keep': keep}
         return x_patches, coords, mask, time_indices, y, valid_channels
 
 

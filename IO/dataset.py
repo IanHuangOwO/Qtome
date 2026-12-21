@@ -24,8 +24,8 @@ FLAT_RATIO = 0.10
 
 def channel_stats(cache_path, data):
     """Per native channel (n, sum, sum of squares) over every trial and sample of a compiled subject file, float64, stored once in
-    <dataset>/cache_stats/<file>.npz (recomputed when the file's size or mtime changes; written atomically, so parallel jobs are safe). The
-    per-recording z-score combines them over whichever channels it uses, without reading the data again."""
+    <dataset>/cache_stats/<file>.npz (recomputed when the file's size or mtime changes; written atomically, so parallel jobs are safe). Read by
+    the dead-channel test (EEGDataset._dead_channels)."""
     d_cache, name = os.path.split(cache_path)                                  # beside the cache folder, not in it: code globs cache/*_fs200*.npz
     folder = os.path.join(os.path.dirname(d_cache), 'cache_stats'); os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, name); st = os.stat(cache_path); key = np.array([st.st_size, st.st_mtime_ns], np.int64)
@@ -146,6 +146,20 @@ CMN_L, CMN_CAP, CMN_HI = 34, 4.0, 95   # card 2026-12-12-split-v6-cmn (option A 
 CMN_FREQS = np.arange(CMN_HI + 1, dtype=np.float64)   # 1-95 Hz, the shape gain clipped to [1/4, 4], the level gain unbounded; 1 Hz bins 0-95
 
 
+def xspec_of(data, fs):
+    """channel_xspec's computation on rows data [n, C, T] (no file cache): [96, C, C] float64, rows weighted by 1 / their 1-95 Hz power.
+    Also the v15 style input at use (model/Split/finetune/feature_cache.py: the subject's trials)."""
+    T = data.shape[-1]; k = np.round(np.fft.rfftfreq(T, 1 / fs)).astype(int); band = (k >= 1) & (k <= CMN_HI)
+    S = np.zeros((CMN_HI + 1, data.shape[1], data.shape[1])); wsum = 0.0
+    for i in range(0, len(data), 64):
+        X = np.fft.rfft(np.asarray(data[i:i + 64], np.float64) * np.hanning(T), axis=-1)
+        tot = (np.abs(X[..., band]) ** 2).sum((1, 2)); w = np.where(tot > 0, 1 / np.where(tot > 0, tot, 1), 0.0); wsum += w.sum()
+        for b in range(CMN_HI + 1):
+            Xb = X[..., k == b]; S[b] += np.einsum('ncf,ndf->cd', Xb * w[:, None, None], Xb.conj()).real
+    S /= max(wsum, 1e-300)
+    return S
+
+
 def channel_xspec(cache_path, data, fs):
     """Cepstral mean normalisation's spectrum: the channels' cross-spectrum on 1 Hz bins 0-95 Hz [96, C, C] (real part; Hann rfft of every row,
     bins summed to the nearest whole Hz), each row weighted by 1 / its total 1-95 Hz power over the channels and the sum divided by the weights:
@@ -161,14 +175,7 @@ def channel_xspec(cache_path, data, fs):
                     return z['S'].astype(np.float64)
         except Exception:
             pass
-    T = data.shape[-1]; k = np.round(np.fft.rfftfreq(T, 1 / fs)).astype(int); band = (k >= 1) & (k <= CMN_HI)
-    S = np.zeros((CMN_HI + 1, data.shape[1], data.shape[1])); wsum = 0.0
-    for i in range(0, len(data), 64):
-        X = np.fft.rfft(np.asarray(data[i:i + 64], np.float64) * np.hanning(T), axis=-1)
-        tot = (np.abs(X[..., band]) ** 2).sum((1, 2)); w = np.where(tot > 0, 1 / np.where(tot > 0, tot, 1), 0.0); wsum += w.sum()
-        for b in range(CMN_HI + 1):
-            Xb = X[..., k == b]; S[b] += np.einsum('ncf,ndf->cd', Xb * w[:, None, None], Xb.conj()).real
-    S /= max(wsum, 1e-300)
+    S = xspec_of(data, fs)
     tmp = f'{path}.{os.getpid()}.tmp.npz'; np.savez(tmp, key=key, S=S.astype(np.float32)); os.replace(tmp, path)
     return S.astype(np.float32).astype(np.float64)   # the value a later load returns
 
@@ -222,7 +229,7 @@ def cmn_reference(cache_path, suffix, fs):
                 _CMN_REF[path] = z['ref']; return z['ref']
     rows = []
     for f in files:
-        fp = os.path.join(d_cache, f); data = np.load(fp)['data']
+        fp = os.path.join(d_cache, f); data = cache_rows(fp)
         n, s, xx = channel_cov(fp, data); sd = np.sqrt(np.clip(np.diag(xx / n) - (s / n) ** 2, 0, None))
         live = np.flatnonzero(sd >= 0.1 * np.median(sd[sd > 0])) if (sd > 0).any() else np.array([], int)
         if len(live) < 2:
@@ -233,6 +240,93 @@ def cmn_reference(cache_path, suffix, fs):
     os.makedirs(os.path.dirname(path), exist_ok=True); tmp = f'{path}.{os.getpid()}.tmp.npz'; np.savez(tmp, key=key, ref=ref); os.replace(tmp, path)
     _CMN_REF[path] = ref
     return ref
+
+
+def visible_style(style, vis, keep):
+    """v14 (card 2026-12-15-split-v14-visible-style): the recording's style from the channels a mask leaves visible. style (features [Nc, F],
+    correlation [Nc, Nc]) on the slots, vis the recording's tuple (live slots [k], R [k, k], CMN S [96, k, k], fs, ref), keep [Nc] bool the slots
+    visible at some patch of the window. The relative level and 1/f offset are re-centred on the kept channels, the CMN part (F > 11) is
+    recomputed with the kept channels whitened among themselves (as visible_input); a live slot not kept gets zero features and no correlation."""
+    f, r = style[0].clone(), style[1].clone(); live = torch.as_tensor(vis[0]); kv = keep[live]
+    ks = live[kv]
+    for col in (0, 10):                                                     # style_features: level, relative 1/f offset
+        f[live, col] -= f[ks, col].mean()
+    if f.shape[1] > 11:
+        R, S = vis[1].double().numpy(), vis[2].double().numpy(); k = kv.numpy()
+        ref = vis[4].numpy() if torch.is_tensor(vis[4]) else vis[4]
+        f[ks, 11:] = torch.from_numpy(cmn_style(R[np.ix_(k, k)], S[:, k][:, :, k], ref, np.ones(int(k.sum()), bool))).float()
+    drop = live[~kv]
+    f[drop] = 0; r[drop] = 0; r[:, drop] = 0
+    return f, r
+
+
+def xspec_style(S, ok, pos, Nc):
+    """v15 style input (card 2026-12-15-split-v15-predicted-norm). S [96, k, k] the recording's cross-spectrum (real part, 1 Hz bins 0-95 Hz,
+    channel_xspec) on the target's channels, ok [k] live channels, pos [k] their slots -> (power [Nc, 96] float32: S_cc(f), unscaled (the window's
+    kept channels set the scale, xspec_inputs); band coherence [8, Nc, Nc] float16: Re S_ij / sqrt(S_ii S_jj) summed over the bins of each
+    SPEC_EDGES band). Dead channels and empty slots stay 0."""
+    P = np.zeros((Nc, S.shape[0]), np.float32); coh = np.zeros((len(SPEC_EDGES) - 1, Nc, Nc), np.float16)
+    p = pos[ok]; Sk = S[:, ok][:, :, ok]
+    P[p] = np.clip(np.einsum('fcc->cf', Sk), 0, None)
+    for b, (lo, hi) in enumerate(zip(SPEC_EDGES[:-1], SPEC_EDGES[1:])):
+        Sb = Sk[lo:hi].sum(0); d = np.sqrt(np.clip(np.diag(Sb), 1e-30, None))
+        coh[b][np.ix_(p, p)] = np.clip(Sb / np.outer(d, d), -1, 1)
+    return P, coh
+
+
+def xspec_inputs(P, coh, keep):
+    """The style network's input for one window: P [Nc, 96], coh [8, Nc, Nc] of xspec_style, keep [Nc] the channels the window shows (live and
+    visible at some patch) -> (log power [Nc, 96] relative to the kept channels' mean 1-95 Hz power, 0 elsewhere; coh with the other rows and
+    columns 0). A channel left out contributes nothing, its scale included."""
+    k = keep & (P[:, 1:].sum(1) > 0)
+    ref = P[k, 1:].mean() if k.any() else 1.0
+    lp = torch.zeros_like(P); lp[k] = torch.log(P[k].clamp_min(1e-12 * ref) / ref)
+    c = coh.float() * (k[None, :, None] & k[None, None, :])
+    return lp, c
+
+
+def _msqrt(C, p):
+    ev, V = np.linalg.eigh(C); return (V * np.clip(ev, 1e-12 * ev.max(), None) ** p) @ V.T
+
+
+def _powerlaw_residual(P):
+    """log10 power [k, 96] minus each channel's 2-40 Hz log-log line, extended over the bins; bin 0 = bin 1."""
+    f = np.maximum(np.arange(P.shape[1], dtype=np.float64), 1.0); m = (f >= 2) & (f <= 40); lf = np.log10(f)
+    lp = np.log10(np.clip(P, 1e-30, None)); c = np.linalg.lstsq(np.vstack([lf[m], np.ones(m.sum())]).T, lp[:, m].T, rcond=None)[0]
+    r = lp - (c[0][:, None] * lf[None] + c[1][:, None]); r[:, 0] = r[:, 1]
+    return r
+
+
+def style_pair(xs, S, co, S_d, co_d, rng, lam=(0.05, 0.30), equaliser='replace', fs=200):
+    """Option 1's perturbed view (card 2026-12-16-split-style-perturbation). xs [k, T] the window's live channels (its real samples), S [96, k, k]
+    their recording's cross-spectrum (channel_xspec), co [k, 3] their template positions, (S_d, co_d) another recording's -> (x' [k, T],
+    S' [96, k, k]). x' = G T x: T = R^(1/2) C^(-1/2), R = exp(-d / lambda) with lambda log-uniform in lam (m), C = S summed over 1-95 Hz with 5%
+    shrinkage; G a zero-phase per-channel gain, piecewise constant on the whole-Hz bins channel_xspec sums into, so S' = G T S T^T G exactly at
+    bin level; lam None: T = I. 'replace': each channel's spectrum (after T) becomes the donor's nearest live channel's (donor power rescaled to the same mean
+    1-95 Hz power, gain^2 clipped to [1e-2, 1e2]); 'add': multiplied by that donor channel's residual over its own power law. x' keeps x's std."""
+    k = len(co); C = S[1:96].sum(0); C = 0.95 * C + 0.05 * np.trace(C) / k * np.eye(k)
+    if lam is None:                                       # D3 (card 2026-12-16-split-content-style-rethink): the spectrum swap only, no re-colour
+        T = np.eye(k)
+    else:
+        l = np.exp(rng.uniform(np.log(lam[0]), np.log(lam[1])))
+        T = _msqrt(np.exp(-np.linalg.norm(co[:, None] - co[None], axis=-1) / l), 0.5) @ _msqrt(C, -0.5)
+    S1 = T @ S @ T.T                                      # [96, k, k]
+    nn = np.linalg.norm(co[:, None] - co_d[None], axis=-1).argmin(1)
+    Pd = np.clip(np.einsum('fcc->cf', S_d), 1e-30, None)[nn]
+    if equaliser == 'replace':
+        Ps = np.clip(np.einsum('fcc->cf', S1), 1e-30, None); Pd = Pd * Ps[:, 1:].sum(1).mean() / Pd[:, 1:].sum(1).mean()
+        g2 = np.clip(Pd / Ps, 1e-2, 1e2); g2[:, 0] = g2[:, 1]
+    elif equaliser == 'add':
+        g2 = 10 ** _powerlaw_residual(Pd)
+    elif equaliser == 'none':                             # option 1b pressure check: the spatial re-colour alone
+        g2 = np.ones_like(Pd)
+    else:
+        raise ValueError(f"style_pair.equaliser {equaliser!r}: replace, add or none")
+    g = np.sqrt(g2)
+    kb = np.clip(np.round(np.fft.rfftfreq(xs.shape[-1], 1 / fs)).astype(int), 0, S.shape[0] - 1)
+    x2 = np.fft.irfft(np.fft.rfft(T @ xs, axis=-1) * g[:, kb], n=xs.shape[-1], axis=-1)
+    x2 = x2 * (xs.std() / max(x2.std(), 1e-12))
+    return x2, g.T[:, :, None] * S1 * g.T[:, None, :]
 
 
 def style_features(C, S, ok):
@@ -329,15 +423,35 @@ def _selfcheck_whitener():
     assert np.abs(R - Rref).max() < 0.1, np.abs(R - Rref).max()   # re-coloured covariance = the reference (up to the 5% shrinkage)
 
 
+def _selfcheck_style_pair():
+    """style_pair's S' = G T S T^T G matches the cross-spectrum measured on the perturbed rows (scale aside: x' keeps x's std)."""
+    rng = np.random.default_rng(0); k, T = 5, 1000
+    M = np.eye(k) + 0.4 * rng.normal(size=(k, k)); f = np.fft.rfftfreq(T, 1 / 200); col = 1 / np.maximum(f, 1) ** 0.7
+    x = np.einsum('cd,ndt->nct', M, np.fft.irfft(np.fft.rfft(rng.normal(size=(60, k, T)), axis=-1) * col, n=T, axis=-1))
+    co = rng.normal(size=(k, 3)) * 0.05; S = xspec_of(x, 200)
+    xd = np.einsum('cd,ndt->nct', np.eye(k) + 0.4 * rng.normal(size=(k, k)), rng.normal(size=(60, k, T))); Sd = xspec_of(xd, 200)
+    for eq in ('replace', 'add'):
+        x2 = np.stack([style_pair(r, S, co, Sd, co + 0.01, np.random.default_rng(7), equaliser=eq)[0] for r in x])
+        S2 = style_pair(x[0], S, co, Sd, co + 0.01, np.random.default_rng(7), equaliser=eq)[1]
+        Sm = xspec_of(x2, 200); nrm = lambda A: A[1:96] / np.trace(A[1:96].sum(0))
+        err = np.linalg.norm(nrm(Sm) - nrm(S2)) / np.linalg.norm(nrm(S2))
+        assert err < 0.1, (eq, err)
+    Pm, P2 = np.einsum('fcc->cf', nrm(Sm)), np.einsum('fcc->cf', nrm(S2))
+    assert np.abs(np.log(Pm[:, 2:90] / P2[:, 2:90])).mean() < 0.15
+    x2, S2 = style_pair(x[0], S, co, Sd, co + 0.01, np.random.default_rng(7), lam=None)   # D3: swap only, the donor's spectra
+    Pd = np.einsum('fcc->cf', Sd)[np.linalg.norm(co[:, None] - (co + 0.01)[None], axis=-1).argmin(1)]
+    r = np.einsum('fcc->cf', S2)[:, 2:90] / Pd[:, 2:90]; assert np.abs(np.log(r / r.mean())).max() < 0.05   # swapped to the donor's shape
+
+
 class _MappedNpz:
     """A compiled subject file with its 'data' array memory-mapped when the .npz stores it uncompressed (cache_dataset.py's np.savez): indexing
     the rows a run keeps reads only those rows (tiny keeps 5%), the per-file stats come from cache_stats. Other arrays load normally; a
     compressed member falls back to np.load."""
-    def __init__(self, path):
+    def __init__(self, path, member='data'):
         import zipfile
-        self._z = np.load(path); self.data = None
+        self._z = np.load(path); self.data = None; self._member = member
         with zipfile.ZipFile(path) as zf:
-            info = zf.getinfo('data.npy')
+            info = zf.getinfo(f'{member}.npy')
             if info.compress_type == zipfile.ZIP_STORED:
                 with open(path, 'rb') as f:
                     f.seek(info.header_offset); h = f.read(30)
@@ -348,10 +462,36 @@ class _MappedNpz:
                         self.data = np.memmap(path, dtype=dtype, mode='r', offset=f.tell(), shape=shape)
 
     def __getitem__(self, k):
-        return self.data if k == 'data' and self.data is not None else self._z[k]
+        return self.data if k == self._member and self.data is not None else self._z[k]
 
     def __contains__(self, k):
         return k in self._z.files
+
+
+class _RunNpz:
+    """A whole-run file (IO/runcache.py, card 2026-12-14-whole-run-cache) read as a compiled subject file: 'data' / 'valid_start' / 'valid_end'
+    / 'session' / 'labels' are the windows of window_length (the compile's own rows when it equals their length, bit-identical to the old
+    cache); .legacy is always the compile's rows, which the recording statistics read, so they do not depend on the window length."""
+    def __init__(self, path, window=None, min_real=0.5):
+        from IO.runcache import grid_windows, legacy_rows
+        m = _MappedNpz(path, 'run'); z = {k: m._z[k] for k in m._z.files if k != 'run'}; run = m['run']
+        self.legacy = legacy_rows(z, run); self.legacy_valid = (z['valid_start'], z['valid_end'])
+        if window is None or int(window) == int(z['row_len']):
+            self._a = {'data': self.legacy, **{k: z[k] for k in ('valid_start', 'valid_end', 'session', 'labels')}}
+        else:
+            rows, ve, ses = grid_windows(z, run, int(window), min_real)
+            self._a = {'data': rows, 'valid_start': np.zeros_like(ve), 'valid_end': ve, 'session': ses, 'labels': np.zeros_like(ve)}
+
+    def __getitem__(self, k):
+        return self._a[k]
+
+    def __contains__(self, k):
+        return k in self._a
+
+
+def cache_rows(path):
+    """A compiled subject file's rows (the whole-run file's own rows), for readers of the whole dataset (cmn_reference)."""
+    return _RunNpz(path).legacy if path.endswith('_run.npz') else np.load(path)['data']
 
 
 class EEGDataset(Dataset):
@@ -382,6 +522,8 @@ class EEGDataset(Dataset):
         all_target_chunks: List[Optional[torch.Tensor]] = []   # trial_ea2raw / trial_raw2rc only: the reconstruction target, else None
         self.all_vis: List[Optional[tuple]] = []               # trial_visspec2raw only: per task (live slots [k], R [k, k], S [8, k, k], fs) in the raw channel space
         self.all_style: List[Optional[tuple]] = []             # trial_easpec2raw only: per task (features [Nc, 11], correlation [Nc, Nc]) of the recording
+        self.all_xspec: List[Optional[tuple]] = []             # preprocess_params.style_xspec only: per task (channel power [Nc, 96], band coherence [8, Nc, Nc])
+        self.all_refs: List[Optional[tuple]] = []              # preprocess_params.style_refs only: per task (reference windows [n_ref, Nc, T] fp16, count)
         all_label_chunks: List[torch.Tensor] = []
         all_subject_chunks: List[torch.Tensor] = []
         all_dataset_names: List[str] = []
@@ -406,6 +548,8 @@ class EEGDataset(Dataset):
             all_target_chunks.append(result.get('target'))
             self.all_style.append(result.get('style'))
             self.all_vis.append(result.get('vis'))
+            self.all_refs.append(result.get('refs'))
+            self.all_xspec.append(result.get('xspec'))
             all_label_chunks.append(result['labels'])
             all_subject_chunks.append(torch.full((len(result['data']),), int(result['subject_id']), dtype=torch.long))
             all_dataset_names.extend([result['dataset_name']] * len(result['data']))
@@ -467,14 +611,14 @@ class EEGDataset(Dataset):
         plan = self._plans[ds_name]
         ds_indices, target_pos, named, coords_np = plan['src'], plan['slots'], plan['named'], plan['coords']
 
-        cache_path, npz = self._read_cache(ds_config, subject_id, task['cache_suffix'])
-        data_np = file_data = npz['data']   # every npz['data'] access re-reads the whole file: the stats below reuse this one
-        recording = getattr(transform, 'mode', 'trial') == 'recording'
+        win = self.assembly_params.get('window_length') if self.assemble_trials else None
+        cache_path, npz = self._read_cache(ds_config, subject_id, task['cache_suffix'], win, self.assembly_params.get('window_min_real', 0.5))
+        data_np = npz['data']   # every npz['data'] access re-reads the whole file: the stats below reuse this one
+        file_data = getattr(npz, 'legacy', data_np)   # whole-run file: the statistics read the compile's own rows, whatever the window length
         mode = getattr(transform, 'mode', 'trial')
         if mode == 'trial_visspec2raw' and not self.assemble_trials:   # finetune / per-trial use: no mask, so the trial_easpec input (card 2026-12-10-remix-decoder)
             mode = 'trial_easpec'
-        if mode == 'trial_viscmn2raw' and not self.assemble_trials and not self.assembly_params.get('vis_trials'):   # the same for v6's CMN input (card 2026-12-12-split-v6-cmn);
-            # preprocess_params.vis_trials (analysis only, card 2026-12-12-split-diffusion): per-trial rows keep the raw target, the style and the vis tuple
+        if mode == 'trial_viscmn2raw' and not self.assemble_trials:   # the same for v6's CMN input (card 2026-12-12-split-v6-cmn)
             mode = 'trial_eacmn'
         cmn = mode in ('trial_eacmn', 'trial_viscmn2raw')
         vis = mode in ('trial_visspec2raw', 'trial_viscmn2raw')   # pretrain: the raw window kept, whitened per visible set after masking (PretrainDataset, visible_input)
@@ -482,16 +626,18 @@ class EEGDataset(Dataset):
         rc = mode in ('trial_rc', 'trial_raw2rc', 'trial_rcspec')
         spec = mode in ('trial_easpec', 'trial_rcspec', 'trial_easpec2raw')   # card 2026-12-10-style-content-decoder fork A: then each channel's spectral shape to SPEC_REF
         two = mode in ('trial_ea2raw', 'trial_raw2rc', 'trial_easpec2raw', 'trial_visspec2raw', 'trial_viscmn2raw')   # separate pretrain target: whitened in -> raw out, or raw in -> re-coloured out (card 2026-12-09-raw-to-recolour)
-        file_cov = channel_cov(cache_path, data_np) if ea or vis else None   # whole file, before any row subset
-        file_stats = channel_stats(cache_path, data_np) if recording or self.assemble_trials else None   # whole file, before any row subset
+        file_cov = channel_cov(cache_path, file_data) if ea or vis else None   # whole file, before any row subset
+        file_stats = channel_stats(cache_path, file_data) if self.assemble_trials else None   # whole file, before any row subset
         n_all, T_all = data_np.shape[0], data_np.shape[-1]
         valid_start = npz['valid_start'] if 'valid_start' in npz else np.zeros(n_all, np.int64)   # older caches: every trial fully real
         valid_end = npz['valid_end'] if 'valid_end' in npz else np.full(n_all, T_all, np.int64)
         min_s = self.assembly_params.get('min_recording_seconds', 0) if self.assemble_trials else 0   # pretrain only (user 2026-12-12: 60 s;
-        if min_s and (valid_end - valid_start).sum() < min_s * self.assembly_params['sample_freq']:   # the file's covariance / spectrum too noisy)
+        lv_s, lv_e = getattr(npz, 'legacy_valid', (valid_start, valid_end))   # whole-run file: its rows, as the statistics
+        if min_s and (lv_e - lv_s).sum() < min_s * self.assembly_params['sample_freq']:   # the file's covariance / spectrum too noisy)
             return None
 
-        rows, sel_windows = self._pick_rows(ds_name, subject_id, ds_config, valid_start, valid_end, T_all)
+        picked = self._pick_rows(ds_name, subject_id, ds_config, valid_start, valid_end, T_all)
+        rows, sel_windows = picked[:2]; is_ref = picked[2] if len(picked) > 2 else None   # is_ref: S-raw's reference windows among the picked
         if rows is not None:
             data_np, valid_start, valid_end = data_np[rows], valid_start[rows], valid_end[rows]
         data_np = data_np[:, ds_indices, :]
@@ -501,7 +647,6 @@ class EEGDataset(Dataset):
         N = raw_data.shape[0]
 
         flat = self._dead_channels(file_stats, ds_indices, plan['labels'], ds_name, subject_id)
-        flat_native = flat.clone()                                   # over ds_indices; the interpolation below resets flat
         if plan['interp']:
             # > Nc channels: every canonical site, copied where the recording has it (and it is not flat),
             # IDW-interpolated from its good electrodes where not. Dead electrodes are left out of the interpolation.
@@ -556,10 +701,7 @@ class EEGDataset(Dataset):
         # which would skew scale by how many channels a dataset lacks (BNCI2014001 is ~2/3 padding).
         raw_keep = raw_data.clone() if vis else None   # trial_visspec2raw: the input stays raw (volts) until a mask is drawn; only the target is z-scored
         if transform is not None:
-            if recording:   # one mean / std for the recording: the stored sums over its real (non-flat) channels, every trial
-                sel = np.asarray(ds_indices)[~flat_native.numpy()]; n, s, ss = (v[sel].sum() for v in file_stats)
-                mu = s / n; raw_data = transform(raw_data, stats=(mu, np.sqrt(max(ss / n - mu * mu, 0.0))))
-            elif not flat.any():
+            if not flat.any():
                 raw_data = transform(raw_data)
                 target = transform(target) if target is not None else None
             else:   # dead electrodes (zeroed below) stay out of the trial's mean / std (card 2026-12-10-style-encoder-v2: LSE_IndiaTanzania, 46 of 60 dead)
@@ -601,19 +743,41 @@ class EEGDataset(Dataset):
             sf = torch.zeros(self.Nc, f_.shape[1]); sf[pos[ok]] = torch.from_numpy(f_[ok]).float()
             sc = torch.zeros(self.Nc, self.Nc); sc[np.ix_(pos[ok], pos[ok])] = torch.from_numpy(r_[np.ix_(ok, ok)]).float()
             style = (sf, sc)
-        return {'vis': vis or None, 'style': style, 'target': target_padded if target is not None else None, 'data': padded, 'labels': labels, 'dataset_name': ds_name, 'subject_id': subject_id, 'coords': task_coords,
+        xspec = None
+        if self.assembly_params.get('style_xspec'):   # v15 (card 2026-12-15-split-v15-predicted-norm): the recording's cross-spectrum for the style network
+            fs_ = int(re.search(r'_fs(\d+)_', os.path.basename(cache_path)).group(1)); idx_ = np.asarray(ds_indices)
+            Wr = W if plan['interp'] else np.eye(len(idx_))
+            S_ = sandwich(Wr, channel_xspec(cache_path, file_data, fs_)[:, idx_][:, :, idx_]); ok_ = ~flat.numpy()
+            if self.assembly_params.get('style_xspec') == 'full':   # option 1 (card 2026-12-16-split-style-perturbation): the full S on the live channels, for the pair
+                xspec = (S_[:, ok_][:, :, ok_].astype(np.float32), np.asarray(target_pos)[ok_])
+            else:
+                xspec = xspec_style(S_, ok_, np.asarray(target_pos), self.Nc)
+        refs = None
+        n_ref = int(self.assembly_params.get('style_refs', 0))
+        if n_ref and self.assemble_trials:   # S-raw: the reference windows leave the targets; stored fp16, n_ref slots (a subject with fewer has zero slots)
+            if is_ref is None:
+                is_ref = torch.zeros(len(padded), dtype=torch.bool)   # shortcut: no window picking (fraction 1, no cap) gives no references; pick them from all windows if a full-corpus run needs them
+            refs = torch.zeros(n_ref, self.Nc, padded.shape[-1], dtype=torch.float16); refs[:int(is_ref.sum())] = padded[is_ref].half()
+            keep_t = ~is_ref
+            if not keep_t.any():
+                return None
+            padded, labels, row_valid_start, row_valid_end = padded[keep_t], labels[keep_t], row_valid_start[keep_t], row_valid_end[keep_t]
+            if target is not None:
+                target_padded = target_padded[keep_t]
+            refs = (refs, int(is_ref.sum()))
+        return {'xspec': xspec, 'refs': refs, 'vis': vis or None, 'style': style, 'target': target_padded if target is not None else None, 'data': padded, 'labels': labels, 'dataset_name': ds_name, 'subject_id': subject_id, 'coords': task_coords,
                 'valid_channels': valid_channels, 'named_slots': named_slots, 'valid_length': valid_length,
                 'row_valid_start': row_valid_start, 'row_valid_end': row_valid_end}
 
     @staticmethod
-    def _read_cache(ds_config, subject_id, suffix):
+    def _read_cache(ds_config, subject_id, suffix, window=None, min_real=0.5):
         """The compiled subject file (cache_dataset.py): every native channel in metadata.json's order, so the plan's src
         indexes it directly. Dataset-specific loading code never runs at train time."""
         cache_path = os.path.join(ds_config['dataset_params']['dataset_path'], 'cache', f"{subject_id}_{suffix}.npz")
         if not os.path.exists(cache_path):
             raise FileNotFoundError(f"No compiled cache at {cache_path}. Run `python cache_dataset.py --config configs/compile.json` first "
                                     f"(and make sure compile.json's sample_freq/bandpass_filter match this config's preprocess_params).")
-        return cache_path, _MappedNpz(cache_path)
+        return cache_path, (_RunNpz(cache_path, window, min_real) if suffix.endswith('_run') else _MappedNpz(cache_path))
 
     def _pick_rows(self, ds_name, subject_id, ds_config, valid_start, valid_end, T):
         """-> (trial rows to keep or None = all, window selection or None). Pretrain: the windows to keep, picked BEFORE any processing
@@ -646,11 +810,16 @@ class EEGDataset(Dataset):
                                       ).permutation(int(counts.sum()))
         if max_windows:
             order = order[:max_windows]
-        kept = np.sort(order[:max(1, int(round(frac * len(order))))])
+        n_keep = max(1, int(round(frac * len(order))))
+        kept = np.sort(order[:n_keep])
+        n_ref = int(self.assembly_params.get('style_refs', 0))   # S-raw (card 2026-12-15-split-raw-soft-in): the next n_ref windows of the same permutation, the style encoder's references
+        if n_ref:
+            refs = order[n_keep:n_keep + n_ref]; kept = np.sort(np.concatenate([kept, refs])); is_ref = np.isin(kept, refs)
         trial_of = np.repeat(np.arange(n_all), counts); first = np.concatenate([[0], np.cumsum(counts)[:-1]])
         rows = np.unique(trial_of[kept])                                                    # the trials the kept windows come from
         offset = dict(zip(rows.tolist(), np.concatenate([[0], np.cumsum(counts[rows])[:-1]]).tolist()))   # their windows' start after cutting only them
-        return rows, torch.from_numpy(np.array([offset[t] + g - first[t] for g, t in zip(kept, trial_of[kept])], dtype=np.int64))
+        sel = torch.from_numpy(np.array([offset[t] + g - first[t] for g, t in zip(kept, trial_of[kept])], dtype=np.int64))
+        return (rows, sel, torch.from_numpy(is_ref)) if n_ref else (rows, sel)
 
     def _dead_channels(self, file_stats, ds_indices, labels, ds_name, subject_id):
         """Pretrain only: a channel far flatter than the subject's others (std over every trial of the file, from the stored sums,
@@ -787,7 +956,8 @@ def build_dataset_from_config(config_dict: Dict, transform: Optional[Callable] =
         ds_transform = transform if transform is not None else build_normalizer_from_config(config_dict)
         ds_cache_suffix = cache_suffix(pp['sample_freq'], pp['bandpass_filter'],
                                         pp.get('pre_event_seconds', 0.0), pp.get('post_event_seconds', 0.0),
-                                        pp.get('continuous_seconds', 0.0) if ds_mode == 'pretrain' else 0.0)
+                                        pp.get('continuous_seconds', 0.0) if ds_mode == 'pretrain' else 0.0,
+                                        pp.get('whole_run', False) and ds_mode == 'pretrain')
 
         loader_config = {
             'dataset_params': ds_args,

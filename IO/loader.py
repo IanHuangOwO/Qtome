@@ -44,6 +44,7 @@ class BaseSubjectLoader(ABC):
         # transients: ~27% error on 1 s epochs). valid_ranges are then compiled-rate indices.
         self.continuous_transform = None
         self.prefiltered = False
+        self.pieces = None   # cache_dataset.py's whole_run compile sets a list: _filter_run appends every filtered continuous piece to it
         self.pre_event_seconds = self.dataset_params.get('pre_event_seconds', 0.0)
         self.post_event_seconds = self.dataset_params.get('post_event_seconds', 0.0)
         # continuous_seconds (compile_params, event-free experiment): an event-cutting loader that supports it cuts
@@ -101,7 +102,10 @@ class BaseSubjectLoader(ABC):
         if tf is None:
             return data, self.sample_freq
         self.prefiltered = True
-        return tf(data).numpy(), tf.sample_freq
+        out = tf(data).numpy()
+        if self.pieces is not None:
+            self.pieces.append(out)
+        return out, tf.sample_freq
 
     @abstractmethod
     def _load_data(self) -> Tuple[np.ndarray, np.ndarray]:
@@ -248,14 +252,14 @@ class MoabbLoader(BaseSubjectLoader):
                 for a, b in segs:
                     piece, sf_p = data[:, a:b], raw.info['sfreq']
                     if tf is not None:
-                        piece, sf_p = tf(piece).numpy(), tf.sample_freq
+                        piece, sf_p = self._filter_run(piece)
                     win = int(round((self.continuous_seconds or self.standard_window) * sf_p))
                     for w, ve in cut_windows(piece, win, keep_short=True):
                         trials.append(w); labels.append(0); ranges.append((0, ve)); sessions.append(session_idx[session])
                 continue
             scale = 1.0
             if tf is not None:     # bandpass + resample the whole run, then cut at the compiled rate
-                data = tf(data).numpy()
+                data = self._filter_run(data)[0]
                 scale = tf.sample_freq / raw.info['sfreq']
             sf = raw.info['sfreq'] * scale
             if self.continuous or self.continuous_seconds:

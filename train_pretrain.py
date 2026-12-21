@@ -101,6 +101,8 @@ def main():
     train_dataset = build_dataset_from_config(train_config, transform=None, mode='pretrain')
     logger.info("Building Validation Dataset...")
     val_dataset   = build_dataset_from_config(val_config,   transform=None, mode='pretrain')
+    val_dataset.fixed_draws = True   # option 1's pair (IO/wrappers.py): validation draws fixed per window
+    train_dataset.pair_on = val_dataset.pair_on = True   # preprocess_params.style_pair applies in training only, never in the panels' readers
     logger.info(f"Dataset Sizes: Train={len(train_dataset)}, Val={len(val_dataset)}")
 
     def _make_loader(dataset, shuffle):
@@ -118,6 +120,25 @@ def main():
     logger.info(f"Initializing model for {Nc} channels (Run: {model_name})...")
     model = build_pretrain_from_config(config, mode='pretrain')
     build_config = checkpoint_build_config(config, mode='pretrain')   # saved in every checkpoint
+    if train_params.get('init_checkpoint'):   # fine-tune from a trained backbone (card 2026-12-16-split-style-perturbation): its weights, except the
+        # modules named in init_new (prefixes), which keep their fresh init; every other key must match exactly
+        new = tuple(train_params.get('init_new', []))
+        sd = {k: v for k, v in torch.load(train_params['init_checkpoint'], map_location='cpu', weights_only=False)['model_state_dict'].items()
+              if not k.startswith(new)}
+        missing, unexpected = model.load_state_dict(sd, strict=False)
+        bad = [k for k in missing if not k.startswith(new)]
+        if bad or unexpected:
+            raise ValueError(f"init_checkpoint: missing {bad[:5]}, unexpected {unexpected[:5]}")
+        logger.info(f"init from {train_params['init_checkpoint']}: {len(sd)} tensors loaded, fresh: {sorted({k.split('.')[0] for k in missing})}")
+
+    freeze = tuple(train_params.get('freeze', []))   # option 1b (card 2026-12-16-split-content-style-rethink): modules (prefixes) kept fixed, in eval mode
+    if freeze:
+        n_frozen = 0
+        for n, p in model.named_parameters():
+            if n.startswith(freeze):
+                p.requires_grad_(False); n_frozen += p.numel()
+        model.frozen_prefixes = freeze
+        logger.info(f"frozen {freeze}: {n_frozen} parameters")
 
     tokenizer_epochs = train_params['tokenizer_epochs']
     freeze_tunes    = train_params.get('freeze_tunes', True)
@@ -178,7 +199,7 @@ def main():
                         f"TuneBank {'frozen' if freeze_tunes else 'TRAINING (mp loss stays on)'}")
         # Curriculum counts from the first masked epoch; masks are redrawn every masked epoch.
         # Tokenizer-phase epochs ignore the dataset's masks.
-        mask_strategy.set_epoch(max(1, epoch - tokenizer_epochs))
+        mask_strategy.set_epoch(max(1, epoch - tokenizer_epochs) + int(train_params.get('mask_epoch_offset', 0)))   # offset: a fine-tune continues the curriculum
         if masked:
             train_dataset.set_masking(mask_strategy)
             val_dataset.set_masking(mask_strategy)
@@ -190,7 +211,9 @@ def main():
             logger.info(f"  [mask curriculum] epoch {epoch}: {mask_strategy.describe()}")
 
         train_metrics = train_one_epoch(model, trainer, train_loader, optimizer, scaler, device, epoch, masked,
-                                        **loss_hparams)
+                                        accum=int(train_params.get('grad_accum_steps', 1)), **loss_hparams)
+        if hasattr(model, 'set_progress'):  # v15: validation at the epoch's end value of the ramp (train_one_epoch sets it per batch)
+            model.set_progress(epoch)
         val_metrics   = validate_one_epoch(model, trainer, val_loader, device, masked, **loss_hparams)
         scheduler.step()
 

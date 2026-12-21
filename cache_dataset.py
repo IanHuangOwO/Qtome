@@ -8,6 +8,7 @@ import scipy.signal
 
 from IO.loader import resolve_dataset_loader
 from IO.preprocessing import BandpassResample, cache_suffix
+from IO.runcache import build_run
 
 DROPOUT_RATIO = 0.10   # a window whose peak |x| is below this x the subject's median window peak is a dropout
 # (0.05 kept Neonatal_Helsinki windows peaking < 1 uV on all 19 channels; < 0.10 is <= 0.15% of any dataset)
@@ -30,7 +31,7 @@ def dropout_keep(data):
 
 def compile_dataset(ds_name: str, ds_args: dict, sample_freq: float, bandpass_filter: dict,
                      pre_event_seconds: float = 0.0, post_event_seconds: float = 0.0,
-                     continuous_seconds: float = 0.0):
+                     continuous_seconds: float = 0.0, whole_run: bool = False):
     dataset_path = ds_args['dataset_path']
     meta_path = os.path.join(dataset_path, 'metadata.json')
     with open(meta_path, 'r', encoding='utf-8') as f:
@@ -48,7 +49,8 @@ def compile_dataset(ds_name: str, ds_args: dict, sample_freq: float, bandpass_fi
         original_freq=fs_orig, sample_freq=sample_freq,
         l_freq=bandpass_filter['l_freq'], h_freq=bandpass_filter['h_freq'], notch_freq=bandpass_filter.get('notch'),
     )
-    suffix = cache_suffix(sample_freq, bandpass_filter, pre_event_seconds, post_event_seconds, continuous_seconds)
+    whole_run = whole_run and bool(continuous_seconds)   # pretrain datasets only (card 2026-12-14-whole-run-cache)
+    suffix = cache_suffix(sample_freq, bandpass_filter, pre_event_seconds, post_event_seconds, continuous_seconds, whole_run)
     resample_scale = sample_freq / fs_orig  # same ratio BandpassResample.resample uses
 
     loader_config = {
@@ -70,6 +72,8 @@ def compile_dataset(ds_name: str, ds_args: dict, sample_freq: float, bandpass_fi
         loader = loader_cls(config=loader_config, subject_id=sub_id,
                              desired_channel_indices=list(range(c_native)))
         loader.continuous_transform = transform      # filtered before cutting, if the loader supports it
+        if whole_run:
+            loader.pieces = []                       # _filter_run records every filtered continuous piece
         subject_data = loader.get_subject_data()
         if subject_data is None:
             print(f"  [{ds_name} S{sub_id}] no data, skipped.")
@@ -102,6 +106,14 @@ def compile_dataset(ds_name: str, ds_args: dict, sample_freq: float, bandpass_fi
             data[i, :, valid_end[i]:] = 0.0
         keep = dropout_keep(data)
         labels, session = subject_data['labels'], subject_data['session']
+        if whole_run:   # the pieces whole, the rows as a table on them (IO/runcache.py); loaders that return unfiltered epochs: each row's real part
+            out_path = os.path.join(cache_dir, f"{sub_id}_{suffix}.npz"); tmp_path = f"{out_path[:-4]}.{os.getpid()}.tmp.npz"
+            z = build_run(data, valid_start, valid_end, session, labels, keep, loader.pieces if prefiltered else None)
+            np.savez(tmp_path, **z); os.replace(tmp_path, out_path)
+            print(f"  [{ds_name} S{sub_id}] run {z['run'].shape}, {len(z['piece_len'])} pieces, {int(keep.sum())} rows "
+                  f"({int((~keep).sum())} flat) -> {out_path}")
+            n_written += 1
+            continue
         if not keep.all():
             print(f"  [{ds_name} S{sub_id}] dropped {int((~keep).sum())} flat-line window(s)")
             data, labels, session = data[keep], labels[keep], session[keep]
@@ -123,10 +135,15 @@ def compile_dataset(ds_name: str, ds_args: dict, sample_freq: float, bandpass_fi
 # ==========================================
 
 def load_cache(dataset_path, subject_id, suffix):
+    """The compiled file; a whole-run file as its rows (legacy view: what the old cache held), with its other arrays."""
     path = os.path.join(dataset_path, 'cache', f'{subject_id}_{suffix}.npz')
     if not os.path.exists(path):
         return None, path
-    return np.load(path), path
+    z = np.load(path)
+    if 'run' in z.files:
+        from IO.runcache import legacy_rows
+        z = {**{k: z[k] for k in z.files if k != 'run'}, 'data': np.asarray(legacy_rows(z, z['run']))}
+    return z, path
 
 
 def check_subject(dataset_path, subject_id, data_metadata, data_structure,
@@ -346,7 +363,8 @@ def main():
     # suffix _cont<s>). Finetune datasets keep their event windows (pre/post_event_seconds, moabb windows).
     continuous_seconds = compile_params.get('continuous_seconds', 0.0)
     cs_of = lambda a: continuous_seconds if a['dataset_path'].replace('./', '').startswith('datas/pretrain') else 0.0
-    suffix_of = lambda a: cache_suffix(sample_freq, bandpass_filter, pre_event_seconds, post_event_seconds, cs_of(a))
+    whole_run = compile_params.get('whole_run', False)   # card 2026-12-14-whole-run-cache: pretrain pieces stored whole (suffix _run)
+    suffix_of = lambda a: cache_suffix(sample_freq, bandpass_filter, pre_event_seconds, post_event_seconds, cs_of(a), whole_run and bool(cs_of(a)))
     datasets = compile_params['datasets']
     if args.dataset:
         if args.dataset not in datasets:
@@ -383,7 +401,7 @@ def main():
             print(f"Compiling {ds_name} ({ds_args['dataset_path']})...")
             try:
                 compile_dataset(ds_name, ds_args, sample_freq, bandpass_filter,
-                                 pre_event_seconds, post_event_seconds, cs_of(ds_args))
+                                 pre_event_seconds, post_event_seconds, cs_of(ds_args), whole_run)
             except Exception as e:
                 print(f"[{ds_name}] FAILED: {e}\n")
                 failed.append(ds_name)
@@ -391,7 +409,7 @@ def main():
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
             futures = {
                 pool.submit(compile_dataset, ds_name, ds_args, sample_freq, bandpass_filter,
-                            pre_event_seconds, post_event_seconds, cs_of(ds_args)): ds_name
+                            pre_event_seconds, post_event_seconds, cs_of(ds_args), whole_run): ds_name
                 for ds_name, ds_args in datasets.items()
             }
             for future in as_completed(futures):

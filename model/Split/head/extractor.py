@@ -12,7 +12,7 @@ class TuneExtractor(nn.Module):
         self.register_buffer('channel_idx', torch.as_tensor(channel_idx, dtype=torch.long))
 
     @torch.no_grad()
-    def forward(self, x, coords, time_idx=None, valid_channels=None, impute_missing=False, return_z=False, return_waves=False, extra_mask=None):
+    def forward(self, x, coords, time_idx=None, valid_channels=None, impute_missing=False, return_z=False, return_waves=False, extra_mask=None, block_hook=None):
         """return_z: False, True / 'output' (the encoder output the tunes read) or 'bottleneck' (the
         deepest stage, linearly upsampled back to the patch grid)."""
         """impute_missing (experiment, 2026-09-25): feed every missing channel as the pretrain
@@ -29,7 +29,7 @@ class TuneExtractor(nn.Module):
         if extra_mask is not None:   # [B, C, N] bool: real tokens fed as the pretrain mask token too (the token-refill denoiser)
             masked = extra_mask if masked is None else masked | extra_mask
         z, _ = self.backbone.stage_features(x, coords, time_idx=time_idx, bool_masked_pos=masked,
-                                            valid_channels=vmask)                       # [B, C, N, D]
+                                            valid_channels=vmask, block_hook=block_hook)   # [B, C, N, D]; block_hook: v15's predicted normalisation
         zg = z.permute(0, 2, 1, 3).reshape(B * N, C, -1)
         vg = vmask[:, None].expand(B, N, C).reshape(B * N, C)                             # the bank pools over real channels only, as in pretraining
         if return_waves:   # the source bank's waves change per patch: [B, N, S, L] beside the gains (panels that decode edited gains)
