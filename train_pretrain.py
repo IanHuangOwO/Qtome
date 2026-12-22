@@ -103,6 +103,7 @@ def main():
     val_dataset   = build_dataset_from_config(val_config,   transform=None, mode='pretrain')
     val_dataset.fixed_draws = True   # option 1's pair (IO/wrappers.py): validation draws fixed per window
     train_dataset.pair_on = val_dataset.pair_on = True   # preprocess_params.style_pair applies in training only, never in the panels' readers
+    train_dataset.two_views = 'corr_weight' in config['model_params'].get(train_params.get('model_type', 'Split'), {}).get('pretrain', {}).get('loss', {})   # v18
     logger.info(f"Dataset Sizes: Train={len(train_dataset)}, Val={len(val_dataset)}")
 
     def _make_loader(dataset, shuffle):

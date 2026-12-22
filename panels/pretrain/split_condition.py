@@ -89,6 +89,8 @@ def compute(ctx):
             vis = b.all_vis[b.trial_to_coords_idx[i]] if getattr(b, 'all_vis', None) else None
             if vis is not None:                                              # no mask -> full-set whitening (what finetune reads)
                 x = visible_input(b.data[i], None, vis, ds.patch_len, ds.patch_stride, (b.row_valid_start[i], b.row_valid_end[i]))
+            if getattr(M, 'distill_teacher', None):                          # card 2026-12-22-split-v10-distill: the student reads the raw window
+                x = y['target']
             x, coords = torch.as_tensor(x).float()[None][:, v].to(ctx.device), torch.as_tensor(coords).float()[None][:, v].to(ctx.device)
             hook = None
             if getattr(M, 'style_encoder', None) == 'xspec_align':           # option 1b (card 2026-12-16-split-content-style-rethink): AlignNet from the recording's S

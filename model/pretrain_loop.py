@@ -27,7 +27,7 @@ def unpack_batch(batch, device):
     return x, coords, time_idx, bool_masked_pos, valid_channels
 
 
-def model_inputs(batch, device, model):
+def _model_inputs(batch, device, model):
     """Extra model inputs from the batch dict (trial_easpec2raw: the recording's style, card 2026-12-10-style-encoder-v2), the same channels
     dropped as unpack_batch (both axes of the correlation), for a model that declares accepts_style; {} otherwise, so Choir is called as before."""
     if not getattr(model, 'accepts_style', False) or not isinstance(batch[4], dict):
@@ -38,6 +38,10 @@ def model_inputs(batch, device, model):
         out = {'xs_logp': y['xs_logp'][:, keep].to(device), 'xs_coh': y['xs_coh'][:, :, keep][:, :, :, keep].to(device), 'xs_keep': y['xs_keep'][:, keep].to(device)}
         if 'xs_S' in y:                    # option 1b (card 2026-12-16-split-content-style-rethink): the cross-spectrum for the alignment module
             out['xs_S'] = y['xs_S'][:, :, keep][:, :, :, keep].to(device)
+        if 'xs_in_S' in y:                 # v17 (card 2026-12-22-split-v17-style-swap-training): the swapped input's cross-spectrum, for the removal step
+            out['xs_in_S'] = y['xs_in_S'][:, :, keep][:, :, :, keep].to(device)
+        if 'x_in2' in y:                   # v17 validation, v18 training too: the same window in another donor's style
+            out['x_in2'], out['xs_in2_S'] = y['x_in2'][:, keep].to(device), y['xs_in2_S'][:, :, keep][:, :, :, keep].to(device)
         if 'x2' in y:                      # option 1 (card 2026-12-16-split-style-perturbation): the perturbed view and its style inputs
             out['x2'] = y['x2'][:, keep].to(device)
             if 'xs2_S' in y:               # option 1b: the second view's cross-spectrum
@@ -51,6 +55,16 @@ def model_inputs(batch, device, model):
     if 'style' not in batch[4]:
         return {}
     return {'style': batch[4]['style'][:, keep].to(device), 'style_corr': batch[4]['style_corr'][:, keep][:, :, keep].to(device)}
+
+
+def model_inputs(batch, device, model):
+    """_model_inputs, plus for a distilled student (card 2026-12-22-split-v10-distill) the raw target as its own input x_raw."""
+    out = _model_inputs(batch, device, model)
+    if getattr(model, 'distill_teacher', None):
+        if not (isinstance(batch[4], dict) and 'target' in batch[4]):
+            raise ValueError('distill_teacher: the dataset gives no separate raw target (normalization trial_viscmn2raw does)')
+        out['x_raw'] = recon_target(batch, None, device)
+    return out
 
 
 def recon_target(batch, x, device):

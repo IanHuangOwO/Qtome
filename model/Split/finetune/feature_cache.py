@@ -40,7 +40,7 @@ def _mne_version():
 
 _CODE_FILES = ('model/Split/backbone.py', 'model/Split/patches.py', 'model/Split/embeddings.py', 'model/Split/ffn.py',
                'model/Split/encoder.py', 'model/Split/source_bank.py', 'model/Split/head/extractor.py',
-               'model/Split/finetune/feature_cache.py', 'model/Split/plugin.py')
+               'model/Split/finetune/feature_cache.py', 'model/Split/plugin.py', 'model/Split/band_map.py')
 
 
 def _code_hash():
@@ -231,6 +231,11 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
     channel_idx = list(range(len(valid))) if impute else torch.nonzero(valid).flatten().tolist()
     extractor = TuneExtractor(backbone, channel_idx).to(device).eval()
     s_ch = S_slots = None
+    if getattr(backbone, 'style_encoder', None) == 'swap':          # v17 (card 2026-12-22-split-v17-style-swap-training): the subject's complex
+        from IO.dataset import xspec_of                              # cross-spectrum (unlabelled trials) drives the removal step
+        from IO.style_swap import unit_power
+        vi = torch.nonzero(valid).flatten(); S = torch.as_tensor(unit_power(xspec_of(base.data[:, vi, :vlen].numpy(), pp.get('sample_freq', 200), True)), dtype=torch.complex64)
+        S_slots = torch.zeros(S.shape[0], len(valid), len(valid), dtype=torch.complex64); S_slots[:, vi[:, None], vi] = S
     if getattr(backbone, 'style_encoder', None) == 'xspec_align':   # option 1b (card 2026-12-16-split-content-style-rethink): the subject's
         from IO.dataset import xspec_of                              # cross-spectrum (unlabelled trials) drives the learned alignment
         vi = torch.nonzero(valid).flatten()
@@ -258,7 +263,8 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
         xp, _ = slice_patches(x, patch_len, patch_stride)                 # [b, C, N', L]
         b, P = xp.shape[0], xp.shape[2]
         if S_slots is not None:   # imputed slots: no signal, so W leaves them out (dead in the alignment); the backbone imputes them as before
-            xp = backbone.align(xp.to(device), S_slots[None].expand(b, -1, -1, -1).to(device), valid[None].expand(b, -1).to(device))[0].cpu()
+            Sb, vb = S_slots[None].expand(b, -1, -1, -1).to(device), valid[None].expand(b, -1).to(device)
+            xp = (backbone.removal(xp.to(device), Sb, vb, None, patch_stride) if S_slots.is_complex() else backbone.align(xp.to(device), Sb, vb))[0].cpu()
         amp = extractor(xp.to(device), coords.unsqueeze(0).expand(b, -1, -1).to(device),
                         torch.arange(P, device=device).unsqueeze(0).expand(b, P),
                         valid.unsqueeze(0).expand(b, -1).to(device), impute_missing=impute,

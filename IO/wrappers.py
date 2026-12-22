@@ -95,6 +95,7 @@ class PretrainDataset(Dataset):
         return len(self.base_dataset)
 
     pair_on = False       # train_pretrain.py turns the style_pair draw on for its train / val sets; panels and eval scripts read raw windows
+    two_views = False     # train_pretrain.py: loss.corr_weight set (v18): training windows also come in a second donor's style
     fixed_draws = False   # validation (train_pretrain.py): the pair's perturbation drawn from the window index, the same in every epoch and run
 
     def _xspec_full(self, trial_idx, xs, keep):
@@ -144,8 +145,50 @@ class PretrainDataset(Dataset):
             out['xs2_S'] = on_slots(S2)
         return out
 
+    OWN_STYLE, SAME_DATASET = 0.25, 0.5   # v17: share of windows left in their own style; share of donors from the same dataset
+
+    def _donor(self, rec, rng):
+        """A donor recording: half the time of the same dataset, else of another cohort with at least half as many live electrodes."""
+        bd = self.base_dataset
+        if getattr(self, '_live_n', None) is None:
+            import numpy as np
+            self._live_n = np.array([len(t[1]) if t is not None else 0 for t in bd.all_xspec])
+            self._ds, self._co = np.array(bd.all_task_dataset), np.array(bd.all_cohort)
+        ok = (self._live_n >= 2) & (self._live_n >= 0.5 * self._live_n[rec]); ok[rec] = False
+        same, other = ok & (self._ds == self._ds[rec]), ok & (self._co != self._co[rec])
+        pick = same if (rng.random() < self.SAME_DATASET and same.any()) or not other.any() else other
+        return int(rng.choice(pick.nonzero()[0])) if pick.any() else None
+
+    def _style_swap(self, trial_idx, hid, second=False):
+        """v17 (card 2026-12-22-split-v17-style-swap-training): the input window in a donor's style and the statistics the model reads. Hidden samples
+        are set to 0 before the electrodes are mixed and the map is made from the visible electrodes only, so nothing hidden reaches the input.
+        second: another donor for the same window and mask (validation's donor-shift metric; v18's second training view), never the own style.
+        -> x_in [Nc, N, L], xs_in_S the input's cross-spectrum (visible electrodes), xs_S the original recording's (every live electrode)."""
+        import zlib
+        import numpy as np
+        from IO.style_swap import apply_maps, donor_on, swap_maps
+        bd = self.base_dataset; rec = bd.trial_to_coords_idx[trial_idx]; S, pos = bd.all_xspec[rec]; S = S.astype(np.complex128)
+        rng = np.random.default_rng(zlib.crc32(f"swap{'2' if second else ''}:{trial_idx}".encode()) if self.fixed_draws else int(torch.randint(2 ** 31, (1,))))
+        a, e = int(bd.row_valid_start[trial_idx]), int(bd.row_valid_end[trial_idx]); x = bd.data[trial_idx].double().numpy()
+        seen = np.zeros(x.shape, bool)                                         # a sample is visible if any patch over it is
+        for n in range(hid.shape[1]):
+            seen[:, n * self.patch_stride:n * self.patch_stride + self.patch_len] |= ~hid[:, n].numpy()[:, None]
+        x = np.where(seen, x, 0.0); see = np.flatnonzero(seen[pos][:, a:e].any(1)); p = pos[see]; S1 = S[:, see][:, :, see]
+        d = self._donor(rec, rng) if self.pair_on and (rng.random() >= self.OWN_STYLE or second) and len(see) >= 2 else None
+        if d is not None:
+            co = np.asarray(bd.all_coords[rec], np.float64)[p]; Sd, pd = bd.all_xspec[d]
+            M = swap_maps(S1, donor_on(Sd.astype(np.complex128), np.asarray(bd.all_coords[d], np.float64)[pd], co))
+            y = np.zeros_like(x); y[p, a:e] = apply_maps(x[p, a:e], M, bd.assembly_params['sample_freq']); x = np.where(seen, y, 0.0)
+            S1 = M @ S1 @ M.conj().transpose(0, 2, 1)
+
+        def on_slots(S_, q):
+            T_ = np.zeros((S_.shape[0], bd.Nc, bd.Nc), np.complex64); T_[:, q[:, None], q] = S_; return torch.from_numpy(T_)
+        return {'x_in': slice_patches(torch.from_numpy(x).float(), self.patch_len, self.patch_stride)[0], 'xs_in_S': on_slots(S1, p), 'xs_S': on_slots(S, pos)}
+
     def __getitem__(self, trial_idx):
         mask = self._masks[trial_idx]
+        if self.base_dataset.assembly_params.get('unmasked_input'):   # card 2026-12-22-split-v10-distill: no mask, so the visible-set input is the whole-set one finetune reads
+            mask = torch.zeros_like(mask)
 
         x, y = self.base_dataset[trial_idx]
         x_patches, time_indices = slice_patches(x, self.patch_len, self.patch_stride)
@@ -177,7 +220,15 @@ class PretrainDataset(Dataset):
             hid = mask.view(x_patches.shape[0], -1)
             keep = valid_channels & (self._valid_masks[trial_idx].view_as(hid) & ~hid).any(1)
             y = {'target': x_patches if not isinstance(y, dict) else y['target']}
-            if xs[0].ndim == 3:                    # option 1 (card 2026-12-16-split-style-perturbation): the full S on the live channels
+            if xs[0].dtype.kind == 'c':            # v17: the complex cross-spectrum and the full swap
+                from IO.dataset import xspec_style
+                import numpy as np
+                y.update(self._style_swap(trial_idx, hid)); x_patches = y.pop('x_in')
+                if (self.fixed_draws or self.two_views) and self.pair_on:
+                    v2 = self._style_swap(trial_idx, hid, second=True); y.update(x_in2=v2['x_in'], xs_in2_S=v2['xs_in_S'])
+                lp, coh = xspec_inputs(*(torch.as_tensor(t) for t in xspec_style(xs[0].real.astype(np.float64), np.ones(len(xs[1]), bool), xs[1], self.base_dataset.Nc)), valid_channels)
+                y.update(xs_logp=lp, xs_coh=coh, xs_keep=valid_channels)   # the style network reads the whole recording: s reaches the decoder only
+            elif xs[0].ndim == 3:                  # option 1 (card 2026-12-16-split-style-perturbation): the full S on the live channels
                 y.update(self._xspec_full(trial_idx, xs, keep))
                 if 'x_in' in y:                    # D3: the model reads the swapped window, the target stays the original
                     x_patches = y.pop('x_in')

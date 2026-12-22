@@ -146,36 +146,40 @@ CMN_L, CMN_CAP, CMN_HI = 34, 4.0, 95   # card 2026-12-12-split-v6-cmn (option A 
 CMN_FREQS = np.arange(CMN_HI + 1, dtype=np.float64)   # 1-95 Hz, the shape gain clipped to [1/4, 4], the level gain unbounded; 1 Hz bins 0-95
 
 
-def xspec_of(data, fs):
+def xspec_of(data, fs, cplx=False):
     """channel_xspec's computation on rows data [n, C, T] (no file cache): [96, C, C] float64, rows weighted by 1 / their 1-95 Hz power.
+    cplx: complex128 with the imaginary part (the lags between electrodes), card 2026-12-22-split-v17-style-swap-training.
     Also the v15 style input at use (model/Split/finetune/feature_cache.py: the subject's trials)."""
     T = data.shape[-1]; k = np.round(np.fft.rfftfreq(T, 1 / fs)).astype(int); band = (k >= 1) & (k <= CMN_HI)
-    S = np.zeros((CMN_HI + 1, data.shape[1], data.shape[1])); wsum = 0.0
+    S = np.zeros((CMN_HI + 1, data.shape[1], data.shape[1]), complex if cplx else float); wsum = 0.0
     for i in range(0, len(data), 64):
         X = np.fft.rfft(np.asarray(data[i:i + 64], np.float64) * np.hanning(T), axis=-1)
         tot = (np.abs(X[..., band]) ** 2).sum((1, 2)); w = np.where(tot > 0, 1 / np.where(tot > 0, tot, 1), 0.0); wsum += w.sum()
         for b in range(CMN_HI + 1):
-            Xb = X[..., k == b]; S[b] += np.einsum('ncf,ndf->cd', Xb * w[:, None, None], Xb.conj()).real
+            Xb = X[..., k == b]; G = np.einsum('ncf,ndf->cd', Xb * w[:, None, None], Xb.conj()); S[b] += G if cplx else G.real
     S /= max(wsum, 1e-300)
     return S
 
 
-def channel_xspec(cache_path, data, fs):
+def channel_xspec(cache_path, data, fs, cplx=False):
     """Cepstral mean normalisation's spectrum: the channels' cross-spectrum on 1 Hz bins 0-95 Hz [96, C, C] (real part; Hann rfft of every row,
     bins summed to the nearest whole Hz), each row weighted by 1 / its total 1-95 Hz power over the channels and the sum divided by the weights:
     diag(M S M^T) is the weighted mean power of the mixed channels M x, for any M. Stored once in <dataset>/cache_stats/<file>.xspec.npz
     (key and atomic write as channel_cov). shortcut: the weights come from the raw rows, not the whitened ones (cmn_v6.py's test)."""
     d_cache, name = os.path.split(cache_path)
     folder = os.path.join(os.path.dirname(d_cache), 'cache_stats'); os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, name[:-4] + '.xspec.npz'); st = os.stat(cache_path); key = np.array([st.st_size, st.st_mtime_ns], np.int64)
+    path = os.path.join(folder, name[:-4] + ('.xspecc.npz' if cplx else '.xspec.npz')); st = os.stat(cache_path); key = np.array([st.st_size, st.st_mtime_ns], np.int64)
     if os.path.exists(path):
         try:
             with np.load(path) as z:
                 if np.array_equal(z['key'], key):
-                    return z['S'].astype(np.float64)
+                    return z['S'].astype(np.complex128 if cplx else np.float64)
         except Exception:
             pass
-    S = xspec_of(data, fs)
+    S = xspec_of(data, fs, cplx)
+    if cplx:
+        tmp = f'{path}.{os.getpid()}.tmp.npz'; np.savez(tmp, key=key, S=S.astype(np.complex64)); os.replace(tmp, path)
+        return S.astype(np.complex64).astype(np.complex128)
     tmp = f'{path}.{os.getpid()}.tmp.npz'; np.savez(tmp, key=key, S=S.astype(np.float32)); os.replace(tmp, path)
     return S.astype(np.float32).astype(np.float64)   # the value a later load returns
 
@@ -523,6 +527,8 @@ class EEGDataset(Dataset):
         self.all_vis: List[Optional[tuple]] = []               # trial_visspec2raw only: per task (live slots [k], R [k, k], S [8, k, k], fs) in the raw channel space
         self.all_style: List[Optional[tuple]] = []             # trial_easpec2raw only: per task (features [Nc, 11], correlation [Nc, Nc]) of the recording
         self.all_xspec: List[Optional[tuple]] = []             # preprocess_params.style_xspec only: per task (channel power [Nc, 96], band coherence [8, Nc, Nc])
+        self.all_cohort: List[str] = []                        # per task: the lab or people a dataset shares with its siblings (style_pair mode 'swap')
+        self.all_task_dataset: List[str] = []                  # per task: the dataset's name
         self.all_refs: List[Optional[tuple]] = []              # preprocess_params.style_refs only: per task (reference windows [n_ref, Nc, T] fp16, count)
         all_label_chunks: List[torch.Tensor] = []
         all_subject_chunks: List[torch.Tensor] = []
@@ -550,6 +556,8 @@ class EEGDataset(Dataset):
             self.all_vis.append(result.get('vis'))
             self.all_refs.append(result.get('refs'))
             self.all_xspec.append(result.get('xspec'))
+            ds_ = result['dataset_name']; self.all_task_dataset.append(ds_)
+            self.all_cohort.append(task['dataset_config']['data_metadata'].get('cohort') or ds_.split('_')[0].split('20')[0])   # BI2014a / BI2015b, BETA_3s / BETA_4s: one lab
             all_label_chunks.append(result['labels'])
             all_subject_chunks.append(torch.full((len(result['data']),), int(result['subject_id']), dtype=torch.long))
             all_dataset_names.extend([result['dataset_name']] * len(result['data']))
@@ -747,8 +755,12 @@ class EEGDataset(Dataset):
         if self.assembly_params.get('style_xspec'):   # v15 (card 2026-12-15-split-v15-predicted-norm): the recording's cross-spectrum for the style network
             fs_ = int(re.search(r'_fs(\d+)_', os.path.basename(cache_path)).group(1)); idx_ = np.asarray(ds_indices)
             Wr = W if plan['interp'] else np.eye(len(idx_))
-            S_ = sandwich(Wr, channel_xspec(cache_path, file_data, fs_)[:, idx_][:, :, idx_]); ok_ = ~flat.numpy()
-            if self.assembly_params.get('style_xspec') == 'full':   # option 1 (card 2026-12-16-split-style-perturbation): the full S on the live channels, for the pair
+            cplx = self.assembly_params['style_xspec'] == 'complex'
+            S_ = sandwich(Wr, channel_xspec(cache_path, file_data, fs_, cplx)[:, idx_][:, :, idx_]); ok_ = ~flat.numpy()
+            if cplx:                                                     # v17 (card 2026-12-22-split-v17-style-swap-training): with the lags, unit mean power
+                from IO.style_swap import unit_power
+                xspec = (unit_power(S_[:, ok_][:, :, ok_]).astype(np.complex64), np.asarray(target_pos)[ok_])
+            elif self.assembly_params.get('style_xspec') == 'full':   # option 1 (card 2026-12-16-split-style-perturbation): the full S on the live channels, for the pair
                 xspec = (S_[:, ok_][:, :, ok_].astype(np.float32), np.asarray(target_pos)[ok_])
             else:
                 xspec = xspec_style(S_, ok_, np.asarray(target_pos), self.Nc)

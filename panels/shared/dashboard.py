@@ -221,6 +221,12 @@ class SplitDashboard(Dashboard):
                  ylabel='Mean |delta| per block', series=self.indexed_series('block_norm_', cmap_name='viridis')),
         ]
 
+        if self.has_signal('mse_donor_shift_z'):   # v17 (card 2026-12-22-split-v17-style-swap-training): validation only
+            loss_panels += [
+                dict(title='Donor shift (val): how far a new style moves it\n(0 = style gone, 1 = as far as another window)', ylabel='ratio',
+                     series=[dict(key=f'mse_donor_shift_{k}', color=c, label=l) for k, c, l in (('input', 'gray', 'input'), ('z', 'crimson', 'z'), ('head', 'steelblue', 'what the decoder reads'))]),
+                dict(title='Swap ratio (val)\n(above 1 = the decoder uses s)', ylabel='swapped / own masked MSE', series=[dict(key='swap_ratio', color='seagreen')]),
+                dict(title='Effective rank of z (val)\n(falling to a few = collapse)', ylabel='effective rank', series=[dict(key='mse_z_erank', color='darkorchid')])]
         panels = loss_panels + routing_panels + architecture_panels
         self.render(panels, filename, suptitle='Tokenizer (Tune) Training Dashboard', ncols=4)
 
