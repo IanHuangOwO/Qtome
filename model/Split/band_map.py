@@ -8,13 +8,13 @@ from IO.style_swap import BAND_BINS, N_BINS
 
 
 class BandMap(nn.Module):
-    """S [B, 96, C, C] complex, live [B, C]. Per band b: R_b = the sum of S over its bins on the live channels (mean power 1, shrunk 5%) = V lam V^H,
+    """S [B, 96, C, C] complex, live [B, C]. Per band b: R_b = the sum of S over its bins on the live channels (mean power 1, shrunk by `shrink`) = V lam V^H,
     W_b = V exp(g(log lam - mean, b)) V^H with g a small MLP; then per electrode a gain on 0-95 Hz, a linear map of its log-power shape plus beta x
     its level. Every part starts at the identity and no whitening or colouring formula is built in (as AlignNet, which this extends to bands and lags)."""
     G_MAX, H_MAX, DEAD = 4.0, 3.0, 1e-6
 
-    def __init__(self, fs=200, d=32, power_after=True):
-        super().__init__()
+    def __init__(self, fs=200, d=32, power_after=True, shrink=0.05):
+        super().__init__(); self.shrink = float(shrink)                        # card 2026-12-23-split-v20-shrinkage: directions weaker than this are barely whitened
         nb = len(BAND_BINS); self.fs, self.power_after = fs, power_after       # power_after: the gain reads the power after W_b (removal), else S's own (decoder)
         self.g = nn.Sequential(nn.Linear(1 + nb, d), nn.GELU(), nn.Linear(d, 1))
         self.spec = nn.Linear(N_BINS - 1, N_BINS); self.beta = nn.Parameter(torch.zeros(()))
@@ -36,7 +36,7 @@ class BandMap(nn.Module):
                 raise ValueError('BandMap: non-finite cross-spectrum')
             R = R / (torch.diagonal(R, dim1=2, dim2=3).real.sum(-1) / k[:, None]).clamp_min(1e-30)[..., None, None]
             eye = torch.eye(C, device=S.device, dtype=torch.float64)
-            R = 0.95 * R + 0.05 * eye * live[:, None, :, None] + self.DEAD * eye * ~live[:, None, :, None]   # dead slots decoupled
+            R = (1 - self.shrink) * R + self.shrink * eye * live[:, None, :, None] + self.DEAD * eye * ~live[:, None, :, None]   # dead slots decoupled
             R = (R + R.mH) / 2; lam, V = torch.linalg.eigh(R)
             ll = lam.clamp_min(1e-12).log().float(); V = V.to(torch.complex64); el = lam > 10 * self.DEAD
             ln = ll - (ll * el).sum(-1, keepdim=True) / el.sum(-1, keepdim=True).clamp_min(1)       # centred on the live eigenvalues

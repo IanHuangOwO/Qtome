@@ -1,5 +1,6 @@
 {
     "data_metadata": {
+        "recordings": "session",
         "dataset_name": "BNCI2014001",
         "dataset_info": {
             "source_url": "https://moabb.neurotechx.com/docs/generated/moabb.datasets.BNCI2014_001.html",

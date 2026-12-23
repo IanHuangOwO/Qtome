@@ -364,7 +364,7 @@ def colour_patches(y, A, stride, fs):
 class SplitPretrain(MaskedBackbone):
     accepts_style = True                                                    # model/pretrain_loop.py model_inputs
 
-    def __init__(self, d_style=64, d_s=32, style_heads=4, style_depth=2, decoder='linear', n_style=N_STYLE, style_encoder='network', norm_warmup=0, norm_ramp=0, bottleneck_sources=0, colour_fs=200, distill_teacher=None, distill_layers='final', **choir_kw):
+    def __init__(self, d_style=64, d_s=32, style_heads=4, style_depth=2, decoder='linear', n_style=N_STYLE, style_encoder='network', norm_warmup=0, norm_ramp=0, bottleneck_sources=0, colour_fs=200, distill_teacher=None, distill_layers='final', isw_at=(), removal_shrink=0.05, **choir_kw):
         super().__init__(**choir_kw)
         self.distill_teacher = distill_teacher   # card 2026-12-22-split-v10-distill: a checkpoint path; its frozen encoder on the processed input is the target z
         assert distill_layers in ('final', 'all'), f"distill_layers {distill_layers!r}: 'final' or 'all'"
@@ -393,7 +393,7 @@ class SplitPretrain(MaskedBackbone):
             nn.init.zeros_(self.film.weight); nn.init.zeros_(self.film.bias)
         self.head = nn.Linear(self.head_dim, self.patch_len)
         if style_encoder == 'swap':         # v17 (card 2026-12-22-split-v17-style-swap-training): the learned removal step; D(s) for decoder 'maps'
-            self.removal = RemovalStep(colour_fs)
+            self.removal = RemovalStep(colour_fs, shrink=removal_shrink)
             if decoder == 'maps':
                 self.paint = BandMap(colour_fs, power_after=False)
                 self.s_gain = nn.Linear(d_s, 96); nn.init.zeros_(self.s_gain.weight); nn.init.zeros_(self.s_gain.bias)   # the style network's log gain, 0-95 Hz
@@ -414,12 +414,22 @@ class SplitPretrain(MaskedBackbone):
             assert style_encoder == 'xspec_dec', 'style.bottleneck_sources needs style.encoder xspec_dec (s outside the FM)'
             self.src_pool = SourcePool(self.head_dim, self.bottleneck_sources, choir_kw.get('spatial_heads', 8))
             self.src_expand = SourceExpand(self.head_dim)
+        self.isw_at = tuple(int(i) for i in isw_at)   # v19 (card 2026-12-23-split-v19-selective-whitening): -1 = the patch embedding, i = after block i
+        self._isw_buf = None
+        if -1 in self.isw_at:
+            self.embed.register_forward_hook(lambda m, i, o: self._isw_place(o))
         for p in self.tunes.parameters():   # shortcut: bank kept, frozen and unused in training, only so TuneExtractor's amp path runs (the zfilter head reads z); drop it if a z-only extractor is added
             p.requires_grad_(False)
 
     def stage_features(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None, block_hook=None):
         """The encoder's z; with style.bottleneck_sources K, z through the K-source pool and back to channels from the sources and the
         coordinates only (card 2026-12-21-split-source-bottleneck), so every reader and the decoder see the bottlenecked z."""
+        if self.isw_at and self._isw_buf is not None:                       # v19: the features at the ISW places, for the loss (the forward is unchanged)
+            outer = block_hook
+
+            def block_hook(i, h):
+                h = outer(i, h) if outer is not None else h
+                return self._isw_place(h) if i in self.isw_at else h
         z, lb = super().stage_features(x, coords, time_idx=time_idx, bool_masked_pos=bool_masked_pos, valid_channels=valid_channels, block_hook=block_hook)
         if not self.bottleneck_sources:
             return z, lb
@@ -516,18 +526,52 @@ class SplitPretrain(MaskedBackbone):
         v = a[u].var(0).clamp_min(1e-12)
         return float((((a - b)[u]) ** 2 / v).mean()), float((((a - a.roll(1, 0))[u]) ** 2 / v).mean())
 
+    def _isw_place(self, h):
+        """v19: keep h [B, C, N, D] at an ISW place for the loss; the forward is not changed (the smoke run with RobustNet's instance standardisation
+        inserted here broke v17's blocks: reconstruction 6.1 against 0.19, and over time it also erases the electrode-position embedding)."""
+        if self._isw_buf is not None:
+            self._isw_buf.append(h)
+        return h
+
+    @staticmethod
+    def _elec_corr(z, tf):
+        """z [B, C, N, D], tf [B, C, N] float visible real tokens -> [B, C, C] the window's electrode correlation (time mean removed, pooled over
+        the tokens both electrodes show and the features)."""
+        z = z.float(); c = (z - (z * tf[..., None]).sum(2, keepdim=True) / tf.sum(2).clamp_min(1)[..., None, None]) * tf[..., None]
+        p = torch.einsum('bcn,ben->bce', (c ** 2).sum(-1), tf)                    # power of c over the tokens e shows as well
+        return torch.einsum('bcnd,bend->bce', c, c) / (p * p.transpose(1, 2)).clamp_min(1e-12).sqrt()
+
+    @staticmethod
+    def _style_pairs(v):
+        """v [P] each pair's sensitivity -> bool [P]: RobustNet's split, k-means (k = 3) on the values, every cluster but the lowest is style."""
+        if len(v) < 3 or float(v.max() - v.min()) <= 1e-12:
+            return torch.zeros_like(v, dtype=torch.bool)
+        c = torch.quantile(v, torch.tensor([0.1, 0.5, 0.9], device=v.device))
+        for _ in range(20):
+            a = (v[:, None] - c).abs().argmin(1); c = torch.stack([v[a == k].mean() if (a == k).any() else c[k] for k in range(3)])
+        return (v[:, None] - c).abs().argmin(1) != c.argmin()
+
+    def _isw_loss(self, fa, fb, t, min_tokens=3):
+        """v19: fa, fb the two views' features at each ISW place; t [B, C, N] visible real tokens. Per place: V = the mean over windows of
+        (R_A - R_B)^2 per electrode pair (detached), style pairs by _style_pairs, loss = mean |R| on the style pairs over both views. -> (mean over
+        places, share of pairs marked style)."""
+        with torch.autocast(device_type='cuda', enabled=False):
+            tf = t.float(); C = t.shape[1]; ok = (torch.einsum('bcn,ben->bce', tf, tf) >= min_tokens) & torch.ones(C, C, dtype=torch.bool, device=t.device).triu(1)
+            pair = ok.any(0); okf = ok.float(); losses, shares = [], []
+            for a, b in zip(fa, fb):
+                Ra, Rb = self._elec_corr(a, tf), self._elec_corr(b, tf)
+                V = ((((Ra - Rb).detach() ** 2) * okf).sum(0) / okf.sum(0).clamp_min(1))[pair]
+                m = torch.zeros(C, C, dtype=torch.bool, device=t.device); m[pair] = self._style_pairs(V); sel = ok & m[None]
+                losses.append((Ra.abs()[sel].sum() + Rb.abs()[sel].sum()) / (2 * sel.sum()).clamp_min(1)); shares.append(float(m[pair].float().mean()) if pair.any() else 0.0)
+            return torch.stack(losses).mean(), sum(shares) / max(len(shares), 1)
+
     @staticmethod
     def _corr_shift(a, b, t, min_tokens=3):
         """v18 (card 2026-12-22-split-v18-consistency): a, b [B, C, N, D] the same windows in two styles, t [B, C, N] their visible real tokens. R = the
         window's electrode correlation of z (time mean removed, pooled over the tokens both electrodes show and the features). -> (mean squared
         change of R between the styles, its mean squared distance to the next window of the batch, detached), with gradient in the first."""
         with torch.autocast(device_type='cuda', enabled=False):
-            tf = t.float(); n = torch.einsum('bcn,ben->bce', tf, tf)
-
-            def corr(z):
-                z = z.float(); c = (z - (z * tf[..., None]).sum(2, keepdim=True) / tf.sum(2).clamp_min(1)[..., None, None]) * tf[..., None]
-                p = torch.einsum('bcn,ben->bce', (c ** 2).sum(-1), tf)                    # power of c over the tokens e shows as well
-                return torch.einsum('bcnd,bend->bce', c, c) / (p * p.transpose(1, 2)).clamp_min(1e-12).sqrt()
+            tf = t.float(); n = torch.einsum('bcn,ben->bce', tf, tf); corr = lambda z: SplitPretrain._elec_corr(z, tf)
             C = t.shape[1]; ok = (n >= min_tokens) & torch.ones(C, C, dtype=torch.bool, device=t.device).triu(1); nxt = ok & ok.roll(1, 0)
             if len(t) < 2 or not nxt.any():
                 return a.new_zeros(()).float(), a.new_zeros(()).float()
@@ -550,7 +594,9 @@ class SplitPretrain(MaskedBackbone):
             xs_S = xs_in_S = torch.eye(C, device=x.device, dtype=torch.complex64).expand(B, 96, C, C)
             xs_logp, xs_coh, xs_keep = x.new_zeros(B, C, 96), x.new_zeros(B, 8, C, C), vc
         xa, rl = self.removal(x, xs_in_S, vc, mp, self.patch_stride)
+        isw = bool(self.isw_at) and x_in2 is not None and B > 1; self._isw_buf = [] if isw else None
         z, lb = self.stage_features(xa, coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels)
+        fa, self._isw_buf = self._isw_buf, None
         s_ch, s_glob = self.style_enc(xs_logp.float(), xs_coh.float(), xs_keep, coords, vc); pl = {}
 
         def decode(i, z=z):
@@ -564,7 +610,11 @@ class SplitPretrain(MaskedBackbone):
         res.film_log = {**{f'removal_{k}': v for k, v in rl.items()}, **{f'paint_{k}': v for k, v in pl.items()}}
         t = vc[:, :, None] & (x.abs().amax(dim=(1, 3)) > 0)[:, None, :]; t = t if mp is None else t & ~mp       # visible real tokens
         if self.training and x_in2 is not None:                             # v18: the same window in a second style, decoded to the same target
+            self._isw_buf = [] if isw else None
             z2, res.ffn_lb_loss2 = self.stage_features(self.removal(x_in2, xs_in2_S, vc, mp, self.patch_stride)[0], coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels)
+            fb, self._isw_buf = self._isw_buf, None
+            if isw:                                                         # v19: the style-sensitive electrode correlations pushed to 0
+                res.isw_loss, share = self._isw_loss(fa, fb, t); res.film_log['isw'], res.film_log['isw_style_share'] = float(res.isw_loss.detach()), share
             res.recon2, res.pair_same, res.inv = decode(same, z2)[0], True, 0.0
             num, den = self._corr_shift(z, z2, t); res.corr_loss = num / den if den > 0 else num
             res.film_log['corr_shift_num'], res.film_log['corr_shift_den'] = float(num.detach()), float(den)
@@ -574,7 +624,11 @@ class SplitPretrain(MaskedBackbone):
                 res.film_log['z_erank'] = float(torch.exp(-(p * p.clamp_min(1e-12).log()).sum()))
             if B > 1 and x_in2 is not None:
                 with torch.no_grad():
+                    self._isw_buf = [] if isw else None
                     z2 = self.stage_features(self.removal(x_in2, xs_in2_S, vc, mp, self.patch_stride)[0], coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels)[0]
+                    fb, self._isw_buf = self._isw_buf, None
+                    if isw:
+                        q, share = self._isw_loss(fa, fb, t); res.film_log['isw'], res.film_log['isw_style_share'] = float(q), share
                     for n_, a, b in (('input', x, x_in2), ('z', z, z2), ('head', self.head(z), self.head(z2))):   # head: what the decoder reads
                         num, den = self._donor_shift(a, b, t); res.film_log[f'donor_shift_{n_}_num'], res.film_log[f'donor_shift_{n_}_den'] = num, den
                     num, den = self._corr_shift(z, z2, t); res.film_log['corr_shift_num'], res.film_log['corr_shift_den'] = float(num), float(den)
@@ -852,7 +906,7 @@ def build_model(bp, num_channels):
     _check_removed(bp)
     moe, sb, st = bp.get('moe_ffn', {}), bp.get('tune_bank', {}), bp.get('style', {})
     return SplitPretrain(
-        d_style=st.get('d', 64), d_s=st.get('d_s', 32), style_heads=st.get('heads', 4), style_depth=st.get('depth', 2), decoder=st.get('decoder', 'linear'), n_style=st.get('n_style', N_STYLE), style_encoder=st.get('encoder', 'network'), bottleneck_sources=st.get('bottleneck_sources', 0), colour_fs=st.get('colour_fs', 200), distill_teacher=bp.get('distill_teacher'), distill_layers=bp.get('distill_layers', 'final'), norm_warmup=st.get('norm_warmup_epochs', 0), norm_ramp=st.get('norm_ramp_epochs', 0),   # 46 for v8 (preprocess_params.style_cmn)
+        d_style=st.get('d', 64), d_s=st.get('d_s', 32), style_heads=st.get('heads', 4), style_depth=st.get('depth', 2), decoder=st.get('decoder', 'linear'), n_style=st.get('n_style', N_STYLE), style_encoder=st.get('encoder', 'network'), bottleneck_sources=st.get('bottleneck_sources', 0), colour_fs=st.get('colour_fs', 200), distill_teacher=bp.get('distill_teacher'), distill_layers=bp.get('distill_layers', 'final'), isw_at=st.get('isw_at', ()), removal_shrink=st.get('removal_shrink', 0.05), norm_warmup=st.get('norm_warmup_epochs', 0), norm_ramp=st.get('norm_ramp_epochs', 0),   # 46 for v8 (preprocess_params.style_cmn)
         embed_dim=bp.get('embed_dim', 100), enc_depth=bp.get('enc_depth', 12), mlp_ratio=moe.get('mlp_ratio', 4.0), patch_len=bp.get('patch_len', 20),
         spatial_heads=bp.get('spatial_heads', 8), dropout=bp.get('dropout', 0.0), num_channels=num_channels,
         spatial_embedding=bp.get('spatial_embedding', True), n_tunes=sb.get('n_tunes', 16), tune_hidden_width=sb.get('hidden_width', 16),
@@ -911,6 +965,7 @@ class SplitTrainer(MaskedTrainer):
             if pair:
                 res = ((res[0] + l2[0]) / 2 + float(hparams.get('inv_weight', 0.0)) * out.inv
                        + float(hparams.get('corr_weight', 0.0)) * getattr(out, 'corr_loss', 0.0)
+                       + float(hparams.get('isw_weight', 0.0)) * getattr(out, 'isw_loss', 0.0)
                        + float(hparams.get('var_weight', 0.0)) * getattr(out, 'var_hinge', 0.0)
                        + float(hparams.get('cov_weight', 0.0)) * getattr(out, 'cov_hinge', 0.0)
                        + float(hparams.get('rank_weight', 0.0)) * self._rank_hinge(out, hparams, terms)
@@ -1104,6 +1159,18 @@ def _selfcheck():
         mv.train(); [setattr(m_, 'p', 0.0) for m_ in mv.modules() if isinstance(m_, nn.Dropout)]; x2_ = x.roll(1, 2); o2_ = mv(x, coords, **kw, x_in2=x2_, xs_in2_S=Sc)
         assert torch.allclose(L_(o2_, corr_weight=0.0), (one(x, kw['xs_in_S']) + one(x2_, Sc)) / 2, rtol=1e-3) and torch.allclose(L_(o2_, corr_weight=2.0) - L_(o2_), 2 * o2_.corr_loss, rtol=1e-3)
         mv.zero_grad(); o2_.corr_loss.backward(); assert float(o2_.corr_loss.detach()) > 0 and mv.removal.g[-1].weight.grad.abs().sum() > 0 and mv.head.weight.grad is None
+        if dec == 'maps':   # v19: ISW places and loss; the loss is 0 for equal views, blind to scale, ignores hidden and padded tokens, reaches the encoder and the removal step
+            torch.manual_seed(0); mi = build_model({**bp, 'style': {**bp['style'], 'encoder': 'swap', 'decoder': 'maps', 'isw_at': [-1, 0]}}, 6); mi.enter_masked_phase(freeze_tunes=False); mi.train()
+            [setattr(m_, 'p', 0.0) for m_ in mi.modules() if isinstance(m_, nn.Dropout)]; oi = mi(x, coords, **kw, x_in2=x2_, xs_in2_S=Sc)
+            Li = lambda **h: SplitTrainer().compute_loss(mi, x, oi, mp, unmasked_weight=1.0, ffn_lb_weight=0.0, **h)[0]
+            assert torch.allclose(Li(isw_weight=3.0) - Li(), 3 * oi.isw_loss, rtol=1e-3) and 0 < oi.film_log['isw_style_share'] < 1
+            mi.zero_grad(); oi.isw_loss.backward(); assert any(q.grad is not None and q.grad.abs().sum() > 0 for q in mi.encoder.blocks[0].parameters()) and mi.removal.g[-1].weight.grad.abs().sum() > 0
+            assert float(mi._isw_loss([za], [za], tk)[0]) == 0 and torch.allclose(mi._isw_loss([3 * za], [5 * zb], tk)[0], mi._isw_loss([za], [zb], tk)[0], atol=1e-6)
+            assert torch.allclose(mi._isw_loss([zh], [zb], tk)[0], mi._isw_loss([za], [zb], tk)[0], atol=1e-6)                          # hidden and padded tokens play no part
+            m0 = build_model({**bp, 'style': {**bp['style'], 'encoder': 'swap', 'decoder': 'maps'}}, 6); m0.enter_masked_phase(freeze_tunes=False); m0.load_state_dict(mi.state_dict()); m0.eval(); mi.eval()
+            assert torch.equal(m0.stage_features(x, coords, bool_masked_pos=mp, valid_channels=valid)[0], mi.stage_features(x, coords, bool_masked_pos=mp, valid_channels=valid)[0]); mi.train()   # the places change nothing in the forward
+            r_ = RemovalStep()                                                # v19 arm B: a fresh removal step ignores S(f)
+            assert torch.allclose(r_(x, Sc, valid, mp, mv.patch_stride)[0], r_(x, Sc.roll(1, 0), valid, mp, mv.patch_stride)[0], atol=1e-5)
         if dec == 'maps':
             for p in (*mv.paint.parameters(), *mv.s_gain.parameters()): nn.init.normal_(p, std=0.1)
             z1, z2, s_ = torch.randn(B, C, N, 32), torch.randn(B, C, N, 32), torch.randn(B, C, 8); f_ = lambda q: mv._paint(q, s_, Sc, valid)[0]; o_ = f_(torch.zeros_like(z1))

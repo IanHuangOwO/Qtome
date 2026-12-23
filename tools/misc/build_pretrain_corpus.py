@@ -10,8 +10,8 @@ Three levels, each with one smoothing exponent (temperature sampling):
      written as dataset_params.pretrain.<ds>.max_windows_per_subject, the first windows of one seeded permutation
      (IO/dataset.py), so a smaller corpus size is a subset of a larger one.
 A cohort of the same people (PURSUE, ErpCore2021, GraspAndLift) counts its people once and splits its hours equally over
-its tasks; a cohort of different people (BETA) splits them in proportion to subjects. Subjects are never dropped
-except by the MAX_SUBJECTS cap (a fixed seeded pick, the same for every corpus size). Hours are seconds of real signal (valid
+its tasks; a cohort of different people splits them in proportion to subjects. Subjects are never dropped except by the
+MAX_SUBJECTS cap (a fixed seeded pick, the same for every corpus size) and MIN_RECORDING_S. Hours are seconds of real signal (valid
 samples) in the _cont5 caches. The corpus sizes multiply in on top: a run sets preprocess_params.window_fraction (tiny 0.05 /
 small 0.2 / medium 0.5; the template's 1.0 = large), one window per subject is the floor at every size. One template, one
 corpus list for every size.
@@ -33,22 +33,24 @@ TOTAL_HOURS = 210.0
 # Stieger2021, Yang2025, LEMON, Nieuwland2018_N400, GuttmannFlury2025_* (raw > 100 GB, disk), Liu2024 (added after the build);
 # in-house sets dropped 2026-10-21. Inria_Train and Inria_Test dropped 2026-11-11: native 200 Hz, so no low-pass, and a 100 Hz (Nyquist) component
 # holds 13 to 42% of their power (85% of the corpus energy at the 99 Hz bin from 1.5% of the windows).
+# Fixed list since 2026-12-23 (user), card 2026-12-23-fixed-corpus: BETA_3s, BETA_4s and BCIC2020-3 (pieces of 3-4 s, no full 5 s window) and Weibo2014
+# (8 s trials: half its windows padded; nothing above 57 Hz) archived to datas/archive/. TUAR_pt was in the template but missing here.
 GROUPS = {
-    'motor': (0.25, ['Lee2019_MI', 'Dreyer2023', 'Cho2017', 'Weibo2014', 'Schirrmeister2017', 'Chang2025',
+    'motor': (0.25, ['Lee2019_MI', 'Dreyer2023', 'Cho2017', 'Schirrmeister2017', 'Chang2025',
                      ('GraspAndLift', True, ['GraspAndLift_Train', 'GraspAndLift_Test'])]),
-    'SSVEP': (0.25, ['Lee2019_SSVEP', 'Wang2016', 'Liu2022EldBETA', 'Kim2025BetaRange',
-                     ('BETA', False, ['BETA_4s', 'BETA_3s'])]),
+    'SSVEP': (0.25, ['Lee2019_SSVEP', 'Wang2016', 'Liu2022EldBETA', 'Kim2025BetaRange']),
     'ERP': (0.25, ['ERP_Longitudinal', 'BI2014a', 'BI2014b', 'BI2015a', 'BI2015b',
                    ('ErpCore2021', True, [f'ErpCore2021_{t}' for t in ('ERN', 'MMN', 'N170', 'N2pc', 'N400', 'P3')]),
                    ('PURSUE', True, [f'PURSUE_{t}' for t in ('LRP_ERN', 'MMN', 'N170', 'N2pc', 'N400', 'P300')])]),
     'rest / clinical': (0.125, ['SRM_RestingState', 'MDD_Mumtaz', 'Neonatal_Helsinki', 'UCSD_PD', 'SPIS',
-                                'NMT_Clinical', 'LSE_IndiaTanzania', 'PD_Rest', 'Rest_PrePostCognitive', 'TUEG']),   # TUEG added 2026-11-20 (user)
-    'cognitive / affective': (0.125, ['BCMI_MusicEmotion', 'BCIC2020-3', 'STEW', 'Gao2026']),
+                                'NMT_Clinical', 'LSE_IndiaTanzania', 'PD_Rest', 'Rest_PrePostCognitive', 'TUEG', 'TUAR_pt']),   # TUEG added 2026-11-20 (user)
+    'cognitive / affective': (0.125, ['BCMI_MusicEmotion', 'STEW', 'Gao2026']),
 }
 SUFFIX = 'fs200_bp0.5-100.0_n50-60_cont5_run'   # whole-run caches (IO/runcache.py); their row table gives the same hours as the old _cont5 rows
 # Subjects left out of every corpus: recordings that are flat as a whole (the flat-window rule compares a window with the subject's own
 # median, so it cannot catch them). Gao2026 S22: median channel std 5.6e-8 V over the run (user 2026-12-14).
 EXCLUDE = {'Gao2026': {'22'}}
+MIN_RECORDING_S = 120           # as preprocess_params.min_recording_seconds; dropped after the MAX_SUBJECTS pick, so the pick stays the same
 WINDOW_S = 5                    # seconds per cached window (cont5)
 ALPHA = 0.75                    # unit hours ~ unique subjects ** ALPHA (0 = equal per unit, 1 = equal per subject)
 GROUP_BLEND = 0.5               # group share = (1 - GROUP_BLEND) x target + GROUP_BLEND x sqrt(unique subjects) share
@@ -69,7 +71,7 @@ def subject_hours(ds):
     if len(out) > MAX_SUBJECTS:
         keep = random.Random(f'subjects/{ds}').sample(sorted(out), MAX_SUBJECTS)
         out = {s: out[s] for s in keep}
-    return out
+    return {k: v for k, v in out.items() if v * 3600 >= MIN_RECORDING_S}
 
 
 def split_budget(budget, weights, avail):

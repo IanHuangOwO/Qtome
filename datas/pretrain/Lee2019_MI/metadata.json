@@ -1,5 +1,6 @@
 {
     "data_metadata": {
+        "recordings": "session",
         "dataset_name": "Lee2019_MI",
         "dataset_info": {
             "source_url": "https://moabb.neurotechx.com/docs/generated/moabb.datasets.Lee2019_MI.html",

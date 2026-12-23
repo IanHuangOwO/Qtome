@@ -161,14 +161,15 @@ def xspec_of(data, fs, cplx=False):
     return S
 
 
-def channel_xspec(cache_path, data, fs, cplx=False):
+def channel_xspec(cache_path, data, fs, cplx=False, part=None):
     """Cepstral mean normalisation's spectrum: the channels' cross-spectrum on 1 Hz bins 0-95 Hz [96, C, C] (real part; Hann rfft of every row,
     bins summed to the nearest whole Hz), each row weighted by 1 / its total 1-95 Hz power over the channels and the sum divided by the weights:
-    diag(M S M^T) is the weighted mean power of the mixed channels M x, for any M. Stored once in <dataset>/cache_stats/<file>.xspec.npz
+    diag(M S M^T) is the weighted mean power of the mixed channels M x, for any M. part (name, rows): one recording's rows only, stored under its
+    own name (card 2026-12-23-identity-levels). Stored once in <dataset>/cache_stats/<file>.xspec.npz
     (key and atomic write as channel_cov). shortcut: the weights come from the raw rows, not the whitened ones (cmn_v6.py's test)."""
     d_cache, name = os.path.split(cache_path)
     folder = os.path.join(os.path.dirname(d_cache), 'cache_stats'); os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, name[:-4] + ('.xspecc.npz' if cplx else '.xspec.npz')); st = os.stat(cache_path); key = np.array([st.st_size, st.st_mtime_ns], np.int64)
+    path = os.path.join(folder, name[:-4] + (f'.rec-{part[0]}' if part else '') + ('.xspecc.npz' if cplx else '.xspec.npz')); st = os.stat(cache_path); key = np.array([st.st_size, st.st_mtime_ns], np.int64)
     if os.path.exists(path):
         try:
             with np.load(path) as z:
@@ -176,7 +177,7 @@ def channel_xspec(cache_path, data, fs, cplx=False):
                     return z['S'].astype(np.complex128 if cplx else np.float64)
         except Exception:
             pass
-    S = xspec_of(data, fs, cplx)
+    S = xspec_of(data if part is None else data[part[1]], fs, cplx)
     if cplx:
         tmp = f'{path}.{os.getpid()}.tmp.npz'; np.savez(tmp, key=key, S=S.astype(np.complex64)); os.replace(tmp, path)
         return S.astype(np.complex64).astype(np.complex128)
@@ -472,6 +473,19 @@ class _MappedNpz:
         return k in self._z.files
 
 
+def recordings_of(meta, session, piece=None):
+    """[N] the recording (one placement of the cap) of each row, from the metadata's data_metadata.recordings: absent = one per file, 'session' = the
+    marked sessions, {'pieces': k} = every k continuous pieces (ERP_Longitudinal: four days, not marked). Card 2026-12-23-identity-levels."""
+    rule = meta.get('recordings')
+    if rule is None:
+        return np.zeros(len(session), np.int64)
+    if rule == 'session':
+        return np.asarray(session, np.int64)
+    if not isinstance(rule, dict) or set(rule) != {'pieces'} or piece is None:
+        raise ValueError(f"data_metadata.recordings {rule!r}: 'session' or {{'pieces': k}} (whole-run caches)")
+    return np.asarray(piece, np.int64) // int(rule['pieces'])
+
+
 class _RunNpz:
     """A whole-run file (IO/runcache.py, card 2026-12-14-whole-run-cache) read as a compiled subject file: 'data' / 'valid_start' / 'valid_end'
     / 'session' / 'labels' are the windows of window_length (the compile's own rows when it equals their length, bit-identical to the old
@@ -480,11 +494,13 @@ class _RunNpz:
         from IO.runcache import grid_windows, legacy_rows
         m = _MappedNpz(path, 'run'); z = {k: m._z[k] for k in m._z.files if k != 'run'}; run = m['run']
         self.legacy = legacy_rows(z, run); self.legacy_valid = (z['valid_start'], z['valid_end'])
+        self.legacy_session, self.legacy_piece = z['session'], z['row_piece']
         if window is None or int(window) == int(z['row_len']):
-            self._a = {'data': self.legacy, **{k: z[k] for k in ('valid_start', 'valid_end', 'session', 'labels')}}
+            self._a = {'data': self.legacy, 'piece': z['row_piece'], **{k: z[k] for k in ('valid_start', 'valid_end', 'session', 'labels')}}
         else:
             rows, ve, ses = grid_windows(z, run, int(window), min_real)
-            self._a = {'data': rows, 'valid_start': np.zeros_like(ve), 'valid_end': ve, 'session': ses, 'labels': np.zeros_like(ve)}
+            piece = grid_windows({**z, 'piece_session': np.arange(len(z['piece_len']))}, run, int(window), min_real)[2]
+            self._a = {'data': rows, 'piece': piece, 'valid_start': np.zeros_like(ve), 'valid_end': ve, 'session': ses, 'labels': np.zeros_like(ve)}
 
     def __getitem__(self, k):
         return self._a[k]
@@ -529,6 +545,7 @@ class EEGDataset(Dataset):
         self.all_xspec: List[Optional[tuple]] = []             # preprocess_params.style_xspec only: per task (channel power [Nc, 96], band coherence [8, Nc, Nc])
         self.all_cohort: List[str] = []                        # per task: the lab or people a dataset shares with its siblings (style_pair mode 'swap')
         self.all_task_dataset: List[str] = []                  # per task: the dataset's name
+        self.all_task_subject: List[str] = []                  # per task: the subject (preprocess_params.recording_level: a task is one recording, so a subject can have several)
         self.all_refs: List[Optional[tuple]] = []              # preprocess_params.style_refs only: per task (reference windows [n_ref, Nc, T] fp16, count)
         all_label_chunks: List[torch.Tensor] = []
         all_subject_chunks: List[torch.Tensor] = []
@@ -550,23 +567,24 @@ class EEGDataset(Dataset):
             if result is None:
                 continue
 
-            all_data_chunks.append(result['data'])
-            all_target_chunks.append(result.get('target'))
-            self.all_style.append(result.get('style'))
-            self.all_vis.append(result.get('vis'))
-            self.all_refs.append(result.get('refs'))
-            self.all_xspec.append(result.get('xspec'))
-            ds_ = result['dataset_name']; self.all_task_dataset.append(ds_)
-            self.all_cohort.append(task['dataset_config']['data_metadata'].get('cohort') or ds_.split('_')[0].split('20')[0])   # BI2014a / BI2015b, BETA_3s / BETA_4s: one lab
-            all_label_chunks.append(result['labels'])
-            all_subject_chunks.append(torch.full((len(result['data']),), int(result['subject_id']), dtype=torch.long))
-            all_dataset_names.extend([result['dataset_name']] * len(result['data']))
-            all_coords.append(result['coords'])
-            all_valid_channels.append(result['valid_channels'])
-            all_named_slots.append(result['named_slots'])
-            all_valid_length.append(result['valid_length'])
-            all_row_valid_start.append(result['row_valid_start'])
-            all_row_valid_end.append(result['row_valid_end'])
+            for result in self._by_recording(result):
+                all_data_chunks.append(result['data'])
+                all_target_chunks.append(result.get('target'))
+                self.all_style.append(result.get('style'))
+                self.all_vis.append(result.get('vis'))
+                self.all_refs.append(result.get('refs'))
+                self.all_xspec.append(result.get('xspec'))
+                ds_ = result['dataset_name']; self.all_task_dataset.append(ds_); self.all_task_subject.append(str(result['subject_id']))
+                self.all_cohort.append(task['dataset_config']['data_metadata'].get('cohort') or ds_.split('_')[0].split('20')[0])   # BI2014a / BI2015b, BETA_3s / BETA_4s: one lab
+                all_label_chunks.append(result['labels'])
+                all_subject_chunks.append(torch.full((len(result['data']),), int(result['subject_id']), dtype=torch.long))
+                all_dataset_names.extend([result['dataset_name']] * len(result['data']))
+                all_coords.append(result['coords'])
+                all_valid_channels.append(result['valid_channels'])
+                all_named_slots.append(result['named_slots'])
+                all_valid_length.append(result['valid_length'])
+                all_row_valid_start.append(result['row_valid_start'])
+                all_row_valid_end.append(result['row_valid_end'])
 
         if not all_data_chunks:
             raise RuntimeError("No datasets were loaded successfully.")
@@ -742,6 +760,14 @@ class EEGDataset(Dataset):
             row_valid_start = torch.tensor(valid_start.tolist(), dtype=torch.long)
             row_valid_end = torch.tensor(valid_end.tolist(), dtype=torch.long)
 
+        rec_level = bool(self.assembly_params.get('recording_level')) and self.assemble_trials; rec = rec_rows = None
+        if rec_level:                                      # card 2026-12-23-identity-levels: the statistic per cap placement, each recording its own task
+            if self.assembly_params.get('style_xspec') != 'complex' or mode != 'trial':
+                raise ValueError("preprocess_params.recording_level needs style_xspec 'complex' and normalization 'trial'")
+            meta_ = ds_config['data_metadata']; rec_rows = recordings_of(meta_, getattr(npz, 'legacy_session', npz['session']), getattr(npz, 'legacy_piece', None))
+            rr = recordings_of(meta_, npz['session'], npz['piece'] if 'piece' in npz else None); rr = rr if rows is None else rr[rows]
+            nw = [n_windows(int(e) - int(s), self.assembly_params.get('window_length', T_all), self.assembly_params.get('window_min_real', 0.5)) for s, e in zip(valid_start, valid_end)]
+            rec = np.repeat(rr, nw); rec = rec if sel_windows is None else rec[sel_windows.numpy()]; assert len(rec) == len(padded), (len(rec), len(padded))
         task_coords, valid_channels, named_slots = self._slot_layout(target_pos, named, coords_np, flat)
         padded[:, [target_pos[i] for i in flat.nonzero().flatten().tolist()]] = 0          # dead electrodes become padding
         if target is not None:
@@ -756,8 +782,16 @@ class EEGDataset(Dataset):
             fs_ = int(re.search(r'_fs(\d+)_', os.path.basename(cache_path)).group(1)); idx_ = np.asarray(ds_indices)
             Wr = W if plan['interp'] else np.eye(len(idx_))
             cplx = self.assembly_params['style_xspec'] == 'complex'
-            S_ = sandwich(Wr, channel_xspec(cache_path, file_data, fs_, cplx)[:, idx_][:, :, idx_]); ok_ = ~flat.numpy()
-            if cplx:                                                     # v17 (card 2026-12-22-split-v17-style-swap-training): with the lags, unit mean power
+            ok_ = ~flat.numpy(); ids = np.unique(rec_rows) if rec_level else []
+            if len(ids) > 1:                                             # {recording: its statistic}; a recording under min_recording_seconds has none and is left out
+                from IO.style_swap import unit_power
+                dur = {int(k): (lv_e - lv_s)[rec_rows == k].sum() / fs_ for k in ids}; pos_ = np.asarray(target_pos)[ok_]
+                xspec = {k: (unit_power(sandwich(Wr, channel_xspec(cache_path, file_data, fs_, True, (k, np.flatnonzero(rec_rows == k)))[:, idx_][:, :, idx_])[:, ok_][:, :, ok_]).astype(np.complex64), pos_)
+                         for k, d in dur.items() if d >= min_s}
+            S_ = None if xspec is not None else sandwich(Wr, channel_xspec(cache_path, file_data, fs_, cplx)[:, idx_][:, :, idx_])
+            if xspec is not None:
+                pass
+            elif cplx:                                                     # v17 (card 2026-12-22-split-v17-style-swap-training): with the lags, unit mean power
                 from IO.style_swap import unit_power
                 xspec = (unit_power(S_[:, ok_][:, :, ok_]).astype(np.complex64), np.asarray(target_pos)[ok_])
             elif self.assembly_params.get('style_xspec') == 'full':   # option 1 (card 2026-12-16-split-style-perturbation): the full S on the live channels, for the pair
@@ -777,9 +811,21 @@ class EEGDataset(Dataset):
             if target is not None:
                 target_padded = target_padded[keep_t]
             refs = (refs, int(is_ref.sum()))
-        return {'xspec': xspec, 'refs': refs, 'vis': vis or None, 'style': style, 'target': target_padded if target is not None else None, 'data': padded, 'labels': labels, 'dataset_name': ds_name, 'subject_id': subject_id, 'coords': task_coords,
+        return {'recording': rec, 'xspec': xspec, 'refs': refs, 'vis': vis or None, 'style': style, 'target': target_padded if target is not None else None, 'data': padded, 'labels': labels, 'dataset_name': ds_name, 'subject_id': subject_id, 'coords': task_coords,
                 'valid_channels': valid_channels, 'named_slots': named_slots, 'valid_length': valid_length,
                 'row_valid_start': row_valid_start, 'row_valid_end': row_valid_end}
+
+    @staticmethod
+    def _by_recording(result):
+        """A loaded subject file as one task per recording, each with its own rows and statistic; the file itself when it holds one recording."""
+        if not isinstance(result.get('xspec'), dict):
+            return [result]
+        out = []
+        for k, xs in result['xspec'].items():
+            m = torch.from_numpy(result['recording'] == k)
+            if m.any():
+                out.append({**result, 'xspec': xs, **{q: result[q][m] for q in ('data', 'labels', 'row_valid_start', 'row_valid_end')}})
+        return out
 
     @staticmethod
     def _read_cache(ds_config, subject_id, suffix, window=None, min_real=0.5):

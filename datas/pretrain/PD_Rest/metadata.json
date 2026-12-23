@@ -1,5 +1,6 @@
 {
     "data_metadata": {
+        "recordings": "session",
         "dataset_name": "PD_Rest",
         "dataset_info": {
             "source_url": "https://nemar.org/dataexplorer/detail?dataset_id=on008768",

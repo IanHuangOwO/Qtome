@@ -148,14 +148,14 @@ class PretrainDataset(Dataset):
     OWN_STYLE, SAME_DATASET = 0.25, 0.5   # v17: share of windows left in their own style; share of donors from the same dataset
 
     def _donor(self, rec, rng):
-        """A donor recording: half the time of the same dataset, else of another cohort with at least half as many live electrodes."""
+        """A donor recording, never the same person's: half the time of the same dataset, else of another cohort with at least half as many live electrodes."""
         bd = self.base_dataset
         if getattr(self, '_live_n', None) is None:
             import numpy as np
             self._live_n = np.array([len(t[1]) if t is not None else 0 for t in bd.all_xspec])
-            self._ds, self._co = np.array(bd.all_task_dataset), np.array(bd.all_cohort)
+            self._ds, self._co, self._su = np.array(bd.all_task_dataset), np.array(bd.all_cohort), np.array(bd.all_task_subject)
         ok = (self._live_n >= 2) & (self._live_n >= 0.5 * self._live_n[rec]); ok[rec] = False
-        same, other = ok & (self._ds == self._ds[rec]), ok & (self._co != self._co[rec])
+        same, other = ok & (self._ds == self._ds[rec]) & (self._su != self._su[rec]), ok & (self._co != self._co[rec])
         pick = same if (rng.random() < self.SAME_DATASET and same.any()) or not other.any() else other
         return int(rng.choice(pick.nonzero()[0])) if pick.any() else None
 
@@ -177,7 +177,7 @@ class PretrainDataset(Dataset):
         d = self._donor(rec, rng) if self.pair_on and (rng.random() >= self.OWN_STYLE or second) and len(see) >= 2 else None
         if d is not None:
             co = np.asarray(bd.all_coords[rec], np.float64)[p]; Sd, pd = bd.all_xspec[d]
-            M = swap_maps(S1, donor_on(Sd.astype(np.complex128), np.asarray(bd.all_coords[d], np.float64)[pd], co))
+            M = swap_maps(S1, donor_on(Sd.astype(np.complex128), np.asarray(bd.all_coords[d], np.float64)[pd], co), bd.assembly_params.get('swap_shrink', 0.05))
             y = np.zeros_like(x); y[p, a:e] = apply_maps(x[p, a:e], M, bd.assembly_params['sample_freq']); x = np.where(seen, y, 0.0)
             S1 = M @ S1 @ M.conj().transpose(0, 2, 1)
 

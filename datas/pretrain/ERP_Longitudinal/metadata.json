@@ -1,5 +1,6 @@
 {
     "data_metadata": {
+        "recordings": {"pieces": 4},
         "dataset_name": "ERP_Longitudinal",
         "dataset_info": {
             "source_url": "https://doi.org/10.6084/m9.figshare.27201003",

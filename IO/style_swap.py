@@ -14,8 +14,8 @@ def _power(M, p):
     e, V = np.linalg.eigh(M); return (V * np.clip(e, 1e-10 * e.max(), None) ** p) @ V.conj().T
 
 
-def _shrink(C):
-    return 0.95 * C + 0.05 * np.trace(C).real / len(C) * np.eye(len(C))
+def _shrink(C, a=0.05):
+    return (1 - a) * C + a * np.trace(C).real / len(C) * np.eye(len(C))
 
 
 def _transport(Co, Cd):
@@ -24,11 +24,12 @@ def _transport(Co, Cd):
     return b @ _power(a @ Cd @ a, 0.5) @ b
 
 
-def swap_maps(So, Sd):
-    """So, Sd [96, k, k] complex -> M [96, k, k]: M_f x_f has the donor's band covariances, then its 1 Hz power per electrode."""
+def swap_maps(So, Sd, shrink=0.05):
+    """So, Sd [96, k, k] complex -> M [96, k, k]: M_f x_f has the donor's band covariances, then its 1 Hz power per electrode.
+    Directions weaker than `shrink` keep much of the original's pattern (card 2026-12-23-split-v20-shrinkage)."""
     M = np.empty_like(So)
     for b in BAND_BINS:
-        M[b] = _transport(_shrink(So[b].sum(0)), _shrink(Sd[b].sum(0)))
+        M[b] = _transport(_shrink(So[b].sum(0), shrink), _shrink(Sd[b].sum(0), shrink))
     M[0], M[95] = M[1], M[94]
     P = np.einsum('fij,fij->fi', M @ So, M.conj()).real
     g = np.sqrt(np.clip(np.einsum('fcc->fc', Sd).real / np.clip(P, 1e-30, None), 1e-3, 1e3)); g[0] = g[1]
@@ -63,6 +64,8 @@ def _selfcheck():
         r = np.random.default_rng(seed); A = r.normal(size=(96, k, k + 2)) + 1j * r.normal(size=(96, k, k + 2)); return unit_power(A @ A.conj().transpose(0, 2, 1))
     So, Sd = spec(1), spec(2); M = swap_maps(So, Sd); S2 = M @ So @ M.conj().transpose(0, 2, 1)
     assert np.allclose(np.einsum('fcc->fc', S2).real[1:95], np.einsum('fcc->fc', Sd).real[1:95], rtol=1e-6)          # the donor's spectrum exactly
+    Q = np.linalg.qr(rng.normal(size=(k, k)))[0]; q = Q[:, 0]; Co, Cd = (Q * [w, 1, 1, 1, 1] @ Q.T for w in (1e-3, 1e-2))   # one weak direction, 10x stronger in the donor
+    got = [(lambda A: q @ A @ Co @ A.conj().T @ q)(_transport(_shrink(Co, a), _shrink(Cd, a))).real / 1e-2 for a in (0.05, 1e-3)]; assert got[0] < 0.2 and got[1] > 0.5   # 1 = the donor's: the shrinkage decides
     I = swap_maps(So, So); assert np.allclose(I, np.eye(k), atol=1e-6)                                             # donor = original: nothing changes
     x = rng.normal(size=(k, T)); assert np.allclose(apply_maps(x, I, fs), x, atol=1e-6)
     co = rng.normal(size=(7, 3)); p = np.array([3, 0, 6]); assert np.allclose(donor_on(spec(3)[:, :5, :5], co[:5], co[[3, 0]]), spec(3)[:, [3, 0]][:, :, [3, 0]])

@@ -26,6 +26,8 @@ def checkpoint_build_config(config, mode='pretrain'):
     norm = config.get('preprocess_params', {}).get('normalization', 'trial')
     if norm != 'trial':                 # input normalisation the backbone was trained on; absent = 'trial' (keeps older build_configs and cache keys as they were)
         bc['normalization'] = norm
+    if config.get('preprocess_params', {}).get('recording_level'):   # S(f) per cap placement (card 2026-12-23-identity-levels); absent = per subject file
+        bc['recording_level'] = True
     return bc
 
 
