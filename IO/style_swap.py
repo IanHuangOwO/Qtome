@@ -24,12 +24,27 @@ def _transport(Co, Cd):
     return b @ _power(a @ Cd @ a, 0.5) @ b
 
 
-def swap_maps(So, Sd, shrink=0.05):
+def _transport_bins(So, Sd, shrink):
+    """_transport for every 1 Hz bin at once [F, k, k], each covariance at mean power 1 (the electrode gain in swap_maps sets the power)."""
+    k = So.shape[-1]; H = lambda A: A.conj().transpose(0, 2, 1)
+    unit = lambda S: (1 - shrink) * S / np.maximum(np.einsum('fcc->f', S).real / k, 1e-30)[:, None, None] + shrink * np.eye(k)
+    e, V = np.linalg.eigh(unit(So)); e = np.maximum(e, 1e-10 * e[:, -1:])[:, None] ** 0.5; F = V * e                       # F F^H = So
+    w, U = np.linalg.eigh(H(F) @ unit(Sd) @ F); K = (V / e) @ (U * np.maximum(w, 1e-10 * w[:, -1:])[:, None] ** 0.25)       # F^-H (F^H Sd F)^1/2 F^-1, the same map in 4 products
+    return K @ H(K)
+
+
+def swap_maps(So, Sd, shrink=0.05, bins='band'):
     """So, Sd [96, k, k] complex -> M [96, k, k]: M_f x_f has the donor's band covariances, then its 1 Hz power per electrode.
-    Directions weaker than `shrink` keep much of the original's pattern (card 2026-12-23-split-v20-shrinkage)."""
+    Directions weaker than `shrink` keep much of the original's pattern (card 2026-12-23-split-v20-shrinkage).
+    bins '1hz': the donor's covariance in every 1 Hz bin (card 2026-12-24-split-v21-1hz-rotation)."""
     M = np.empty_like(So)
-    for b in BAND_BINS:
-        M[b] = _transport(_shrink(So[b].sum(0), shrink), _shrink(Sd[b].sum(0), shrink))
+    if bins == '1hz':
+        M[1:95] = _transport_bins(So[1:95], Sd[1:95], shrink)
+    elif bins == 'band':
+        for b in BAND_BINS:
+            M[b] = _transport(_shrink(So[b].sum(0), shrink), _shrink(Sd[b].sum(0), shrink))
+    else:
+        raise ValueError(f"swap_bins {bins!r}: 'band' or '1hz'")
     M[0], M[95] = M[1], M[94]
     P = np.einsum('fij,fij->fi', M @ So, M.conj()).real
     g = np.sqrt(np.clip(np.einsum('fcc->fc', Sd).real / np.clip(P, 1e-30, None), 1e-3, 1e3)); g[0] = g[1]
@@ -64,6 +79,7 @@ def _selfcheck():
         r = np.random.default_rng(seed); A = r.normal(size=(96, k, k + 2)) + 1j * r.normal(size=(96, k, k + 2)); return unit_power(A @ A.conj().transpose(0, 2, 1))
     So, Sd = spec(1), spec(2); M = swap_maps(So, Sd); S2 = M @ So @ M.conj().transpose(0, 2, 1)
     assert np.allclose(np.einsum('fcc->fc', S2).real[1:95], np.einsum('fcc->fc', Sd).real[1:95], rtol=1e-6)          # the donor's spectrum exactly
+    M1 = swap_maps(So, Sd, 1e-6, '1hz'); S2 = M1 @ So @ M1.conj().transpose(0, 2, 1); assert np.allclose(S2[1:95], Sd[1:95], atol=1e-4) and np.allclose(swap_maps(So, So, 1e-3, '1hz'), np.eye(k), atol=1e-6)   # the donor's covariance in every bin
     Q = np.linalg.qr(rng.normal(size=(k, k)))[0]; q = Q[:, 0]; Co, Cd = (Q * [w, 1, 1, 1, 1] @ Q.T for w in (1e-3, 1e-2))   # one weak direction, 10x stronger in the donor
     got = [(lambda A: q @ A @ Co @ A.conj().T @ q)(_transport(_shrink(Co, a), _shrink(Cd, a))).real / 1e-2 for a in (0.05, 1e-3)]; assert got[0] < 0.2 and got[1] > 0.5   # 1 = the donor's: the shrinkage decides
     I = swap_maps(So, So); assert np.allclose(I, np.eye(k), atol=1e-6)                                             # donor = original: nothing changes

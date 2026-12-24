@@ -124,7 +124,8 @@ correlation loss (`loss.corr_weight` 0.125). S(f) is per recording = one cap pla
 step (`style.removal_shrink`) and the swap (`preprocess_params.swap_shrink`), 0.05 in the decoder; without these keys both stay 0.05. Trained in two stages: v17
 (`split_v17_tiny_s1`, `last.pth`), then 10 epochs of v20b; one stage from scratch is untested, so the templates still hold v10 and a new run is copied from
 `configs/runs/split_v20b_tiny_s1/`. Against v18r (5%): person from z on BNCI2014001 0.616 -> 0.367, on BNCI2014009 0.709 -> 0.225, loso 55.1 -> 55.5 (tie; raw input,
-not comparable with v10's 74.7). Open: EEGMAT_workload's recording is still read at 0.84 (chance 0.03). Line: v17 swap -> v18 consistency -> v18r per-recording S(f) -> v20b;
+not comparable with v10's 74.7). EEGMAT_workload: read the person across its two files
+(`docs/files/2026-12-23-identity-levels/eegmat_cross.py`, 0.071, chance 0.028); the halves reading (0.84) names the file = the class. Line: v17 swap -> v18 consistency -> v18r per-recording S(f) -> v20b;
 v19 (instance selective whitening) closed.
 
 The earlier base **v10** (the paper's): `model/Split/plugin.py` (model_type Split): the encoder on a whitened, spectrally flattened input, a style encoder on the recording's per-channel

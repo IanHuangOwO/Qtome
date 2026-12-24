@@ -146,14 +146,15 @@ CMN_L, CMN_CAP, CMN_HI = 34, 4.0, 95   # card 2026-12-12-split-v6-cmn (option A 
 CMN_FREQS = np.arange(CMN_HI + 1, dtype=np.float64)   # 1-95 Hz, the shape gain clipped to [1/4, 4], the level gain unbounded; 1 Hz bins 0-95
 
 
-def xspec_of(data, fs, cplx=False):
+def xspec_of(data, fs, cplx=False, taper=True):
     """channel_xspec's computation on rows data [n, C, T] (no file cache): [96, C, C] float64, rows weighted by 1 / their 1-95 Hz power.
     cplx: complex128 with the imaginary part (the lags between electrodes), card 2026-12-22-split-v17-style-swap-training.
+    taper False: no Hann window, so it holds what a window's plain rfft shows, leakage included (card 2026-12-24-split-v21-1hz-rotation).
     Also the v15 style input at use (model/Split/finetune/feature_cache.py: the subject's trials)."""
     T = data.shape[-1]; k = np.round(np.fft.rfftfreq(T, 1 / fs)).astype(int); band = (k >= 1) & (k <= CMN_HI)
     S = np.zeros((CMN_HI + 1, data.shape[1], data.shape[1]), complex if cplx else float); wsum = 0.0
     for i in range(0, len(data), 64):
-        X = np.fft.rfft(np.asarray(data[i:i + 64], np.float64) * np.hanning(T), axis=-1)
+        X = np.fft.rfft(np.asarray(data[i:i + 64], np.float64) * (np.hanning(T) if taper else 1.0), axis=-1)
         tot = (np.abs(X[..., band]) ** 2).sum((1, 2)); w = np.where(tot > 0, 1 / np.where(tot > 0, tot, 1), 0.0); wsum += w.sum()
         for b in range(CMN_HI + 1):
             Xb = X[..., k == b]; G = np.einsum('ncf,ndf->cd', Xb * w[:, None, None], Xb.conj()); S[b] += G if cplx else G.real
@@ -161,15 +162,44 @@ def xspec_of(data, fs, cplx=False):
     return S
 
 
-def channel_xspec(cache_path, data, fs, cplx=False, part=None):
+def burst_xspec(data, fs, cap=4.0):
+    """Card 2026-12-24-split-v21-1hz-rotation: rows data [n, C, T] -> D [45, C, C] complex128 on 1 Hz bins 0-44, the mean over 1 s pieces of (w - 1) x the
+    piece's cross-spectrum; w = the piece's whitened power in the bin's band (BURST_BANDS), over its mean, capped at `cap` medians. 0 for a stationary signal, and M D M^H
+    after a linear map M, as the cross-spectrum. Every 5 s are scaled to unit power first."""
+    n, C, T = data.shape; K = T // fs; ch = 5 * fs; Y = []
+    for row in data:
+        x = np.asarray(row[:, :K * fs], np.float64).copy()
+        for j in range(0, x.shape[1], ch):
+            r = np.sqrt((x[:, j:j + ch] ** 2).mean()); x[:, j:j + ch] *= 1 / r if r > 0 else 0
+        Y.append(np.fft.rfft(x.reshape(C, K, fs) * np.hanning(fs), axis=-1)[..., :45].transpose(1, 2, 0))          # [K, 45, C]
+    Y = np.concatenate(Y); Y = Y[np.abs(Y).sum((1, 2)) > 0]; D = np.zeros((45, C, C), complex)
+    p = (np.abs(Y) ** 2).mean((0, 1)); good = np.flatnonzero(p > 1e-8 * p.max()) if len(Y) else []
+    if len(good) < 2 or len(Y) < 2:
+        return D
+    for lo, hi in BURST_BANDS:
+        w = 0.0
+        for f in range(lo, hi):
+            y = Y[:, f][:, good]; S = y.T @ y.conj() / len(y); m = np.trace(S).real / len(good)
+            if m > 0:
+                w = w + (np.linalg.solve(0.999 * S + 0.001 * m * np.eye(len(good)), y.T) * y.conj().T).sum(0).real
+        w = np.minimum(w, cap * np.median(w)) if np.ndim(w) else np.ones(len(Y)); w = w / max(w.mean(), 1e-30) - 1
+        for f in range(lo, hi):
+            D[f] = (Y[:, f] * w[:, None]).T @ Y[:, f].conj() / len(Y)
+    return D
+
+
+BURST_BANDS = ((1, 13), (13, 30), (30, 45))
+
+
+def channel_xspec(cache_path, data, fs, cplx=False, part=None, burst=False, taper=True):
     """Cepstral mean normalisation's spectrum: the channels' cross-spectrum on 1 Hz bins 0-95 Hz [96, C, C] (real part; Hann rfft of every row,
     bins summed to the nearest whole Hz), each row weighted by 1 / its total 1-95 Hz power over the channels and the sum divided by the weights:
     diag(M S M^T) is the weighted mean power of the mixed channels M x, for any M. part (name, rows): one recording's rows only, stored under its
-    own name (card 2026-12-23-identity-levels). Stored once in <dataset>/cache_stats/<file>.xspec.npz
+    own name (card 2026-12-23-identity-levels). burst: burst_xspec instead (with cplx). Stored once in <dataset>/cache_stats/<file>.xspec.npz
     (key and atomic write as channel_cov). shortcut: the weights come from the raw rows, not the whitened ones (cmn_v6.py's test)."""
     d_cache, name = os.path.split(cache_path)
     folder = os.path.join(os.path.dirname(d_cache), 'cache_stats'); os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, name[:-4] + (f'.rec-{part[0]}' if part else '') + ('.xspecc.npz' if cplx else '.xspec.npz')); st = os.stat(cache_path); key = np.array([st.st_size, st.st_mtime_ns], np.int64)
+    path = os.path.join(folder, name[:-4] + (f'.rec-{part[0]}' if part else '') + ('.xspecd.npz' if burst else '.xspecr.npz' if cplx and not taper else '.xspecc.npz' if cplx else '.xspec.npz')); st = os.stat(cache_path); key = np.array([st.st_size, st.st_mtime_ns], np.int64)
     if os.path.exists(path):
         try:
             with np.load(path) as z:
@@ -177,7 +207,7 @@ def channel_xspec(cache_path, data, fs, cplx=False, part=None):
                     return z['S'].astype(np.complex128 if cplx else np.float64)
         except Exception:
             pass
-    S = xspec_of(data if part is None else data[part[1]], fs, cplx)
+    rows = data if part is None else data[part[1]]; S = burst_xspec(rows, fs) if burst else xspec_of(rows, fs, cplx, taper)
     if cplx:
         tmp = f'{path}.{os.getpid()}.tmp.npz'; np.savez(tmp, key=key, S=S.astype(np.complex64)); os.replace(tmp, path)
         return S.astype(np.complex64).astype(np.complex128)
@@ -781,19 +811,20 @@ class EEGDataset(Dataset):
         if self.assembly_params.get('style_xspec'):   # v15 (card 2026-12-15-split-v15-predicted-norm): the recording's cross-spectrum for the style network
             fs_ = int(re.search(r'_fs(\d+)_', os.path.basename(cache_path)).group(1)); idx_ = np.asarray(ds_indices)
             Wr = W if plan['interp'] else np.eye(len(idx_))
-            cplx = self.assembly_params['style_xspec'] == 'complex'
+            cplx = self.assembly_params['style_xspec'] == 'complex'; tap = self.assembly_params.get('xspec_taper', True)
             ok_ = ~flat.numpy(); ids = np.unique(rec_rows) if rec_level else []
+            burst = lambda part=None: ((sandwich(Wr, channel_xspec(cache_path, file_data, fs_, True, part, True)[:, idx_][:, :, idx_])[:, ok_][:, :, ok_]).astype(np.complex64),) if self.assembly_params.get('style_burst') else ()   # card 2026-12-24-split-v21-1hz-rotation
             if len(ids) > 1:                                             # {recording: its statistic}; a recording under min_recording_seconds has none and is left out
                 from IO.style_swap import unit_power
                 dur = {int(k): (lv_e - lv_s)[rec_rows == k].sum() / fs_ for k in ids}; pos_ = np.asarray(target_pos)[ok_]
-                xspec = {k: (unit_power(sandwich(Wr, channel_xspec(cache_path, file_data, fs_, True, (k, np.flatnonzero(rec_rows == k)))[:, idx_][:, :, idx_])[:, ok_][:, :, ok_]).astype(np.complex64), pos_)
+                xspec = {k: (unit_power(sandwich(Wr, channel_xspec(cache_path, file_data, fs_, True, (k, np.flatnonzero(rec_rows == k)), taper=tap)[:, idx_][:, :, idx_])[:, ok_][:, :, ok_]).astype(np.complex64), pos_, *burst((k, np.flatnonzero(rec_rows == k))))
                          for k, d in dur.items() if d >= min_s}
-            S_ = None if xspec is not None else sandwich(Wr, channel_xspec(cache_path, file_data, fs_, cplx)[:, idx_][:, :, idx_])
+            S_ = None if xspec is not None else sandwich(Wr, channel_xspec(cache_path, file_data, fs_, cplx, taper=tap)[:, idx_][:, :, idx_])
             if xspec is not None:
                 pass
             elif cplx:                                                     # v17 (card 2026-12-22-split-v17-style-swap-training): with the lags, unit mean power
                 from IO.style_swap import unit_power
-                xspec = (unit_power(S_[:, ok_][:, :, ok_]).astype(np.complex64), np.asarray(target_pos)[ok_])
+                xspec = (unit_power(S_[:, ok_][:, :, ok_]).astype(np.complex64), np.asarray(target_pos)[ok_], *burst())
             elif self.assembly_params.get('style_xspec') == 'full':   # option 1 (card 2026-12-16-split-style-perturbation): the full S on the live channels, for the pair
                 xspec = (S_[:, ok_][:, :, ok_].astype(np.float32), np.asarray(target_pos)[ok_])
             else:

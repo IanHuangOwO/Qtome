@@ -167,23 +167,24 @@ class PretrainDataset(Dataset):
         import zlib
         import numpy as np
         from IO.style_swap import apply_maps, donor_on, swap_maps
-        bd = self.base_dataset; rec = bd.trial_to_coords_idx[trial_idx]; S, pos = bd.all_xspec[rec]; S = S.astype(np.complex128)
+        bd = self.base_dataset; rec = bd.trial_to_coords_idx[trial_idx]; S, pos, *D = bd.all_xspec[rec]; S = S.astype(np.complex128)
         rng = np.random.default_rng(zlib.crc32(f"swap{'2' if second else ''}:{trial_idx}".encode()) if self.fixed_draws else int(torch.randint(2 ** 31, (1,))))
         a, e = int(bd.row_valid_start[trial_idx]), int(bd.row_valid_end[trial_idx]); x = bd.data[trial_idx].double().numpy()
         seen = np.zeros(x.shape, bool)                                         # a sample is visible if any patch over it is
         for n in range(hid.shape[1]):
             seen[:, n * self.patch_stride:n * self.patch_stride + self.patch_len] |= ~hid[:, n].numpy()[:, None]
-        x = np.where(seen, x, 0.0); see = np.flatnonzero(seen[pos][:, a:e].any(1)); p = pos[see]; S1 = S[:, see][:, :, see]
+        x = np.where(seen, x, 0.0); see = np.flatnonzero(seen[pos][:, a:e].any(1)); p = pos[see]; S1 = S[:, see][:, :, see]; D1 = [q[:, see][:, :, see] for q in D]
         d = self._donor(rec, rng) if self.pair_on and (rng.random() >= self.OWN_STYLE or second) and len(see) >= 2 else None
         if d is not None:
-            co = np.asarray(bd.all_coords[rec], np.float64)[p]; Sd, pd = bd.all_xspec[d]
-            M = swap_maps(S1, donor_on(Sd.astype(np.complex128), np.asarray(bd.all_coords[d], np.float64)[pd], co), bd.assembly_params.get('swap_shrink', 0.05))
+            co = np.asarray(bd.all_coords[rec], np.float64)[p]; Sd, pd = bd.all_xspec[d][:2]
+            M = swap_maps(S1, donor_on(Sd.astype(np.complex128), np.asarray(bd.all_coords[d], np.float64)[pd], co), bd.assembly_params.get('swap_shrink', 0.05), bd.assembly_params.get('swap_bins', 'band'))
             y = np.zeros_like(x); y[p, a:e] = apply_maps(x[p, a:e], M, bd.assembly_params['sample_freq']); x = np.where(seen, y, 0.0)
-            S1 = M @ S1 @ M.conj().transpose(0, 2, 1)
+            S1 = M @ S1 @ M.conj().transpose(0, 2, 1); D1 = [M[:45] @ q @ M[:45].conj().transpose(0, 2, 1) for q in D1]
 
         def on_slots(S_, q):
             T_ = np.zeros((S_.shape[0], bd.Nc, bd.Nc), np.complex64); T_[:, q[:, None], q] = S_; return torch.from_numpy(T_)
-        return {'x_in': slice_patches(torch.from_numpy(x).float(), self.patch_len, self.patch_stride)[0], 'xs_in_S': on_slots(S1, p), 'xs_S': on_slots(S, pos)}
+        return {'x_in': slice_patches(torch.from_numpy(x).float(), self.patch_len, self.patch_stride)[0], 'xs_in_S': on_slots(S1, p), 'xs_S': on_slots(S, pos),
+                **({'xs_in_D': on_slots(D1[0], p), 'xs_D': on_slots(D[0], pos)} if D else {})}   # v21b (card 2026-12-24-split-v21-1hz-rotation): the burst covariances
 
     def __getitem__(self, trial_idx):
         mask = self._masks[trial_idx]
@@ -225,7 +226,7 @@ class PretrainDataset(Dataset):
                 import numpy as np
                 y.update(self._style_swap(trial_idx, hid)); x_patches = y.pop('x_in')
                 if (self.fixed_draws or self.two_views) and self.pair_on:
-                    v2 = self._style_swap(trial_idx, hid, second=True); y.update(x_in2=v2['x_in'], xs_in2_S=v2['xs_in_S'])
+                    v2 = self._style_swap(trial_idx, hid, second=True); y.update(x_in2=v2['x_in'], xs_in2_S=v2['xs_in_S'], **({'xs_in2_D': v2['xs_in_D']} if 'xs_in_D' in v2 else {}))
                 lp, coh = xspec_inputs(*(torch.as_tensor(t) for t in xspec_style(xs[0].real.astype(np.float64), np.ones(len(xs[1]), bool), xs[1], self.base_dataset.Nc)), valid_channels)
                 y.update(xs_logp=lp, xs_coh=coh, xs_keep=valid_channels)   # the style network reads the whole recording: s reaches the decoder only
             elif xs[0].ndim == 3:                  # option 1 (card 2026-12-16-split-style-perturbation): the full S on the live channels

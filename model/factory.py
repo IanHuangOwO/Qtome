@@ -28,6 +28,8 @@ def checkpoint_build_config(config, mode='pretrain'):
         bc['normalization'] = norm
     if config.get('preprocess_params', {}).get('recording_level'):   # S(f) per cap placement (card 2026-12-23-identity-levels); absent = per subject file
         bc['recording_level'] = True
+    if config.get('preprocess_params', {}).get('xspec_taper') is False:   # S(f) without the Hann window (card 2026-12-24-split-v21-1hz-rotation); absent = with it
+        bc['xspec_taper'] = False
     return bc
 
 

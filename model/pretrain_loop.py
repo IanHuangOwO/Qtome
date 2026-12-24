@@ -42,6 +42,9 @@ def _model_inputs(batch, device, model):
             out['xs_in_S'] = y['xs_in_S'][:, :, keep][:, :, :, keep].to(device)
         if 'x_in2' in y:                   # v17 validation, v18 training too: the same window in another donor's style
             out['x_in2'], out['xs_in2_S'] = y['x_in2'][:, keep].to(device), y['xs_in2_S'][:, :, keep][:, :, :, keep].to(device)
+        for k in ('xs_D', 'xs_in_D', 'xs_in2_D'):   # v21b (card 2026-12-24-split-v21-1hz-rotation): burst covariances for the rotation
+            if k in y:
+                out[k] = y[k][:, :, keep][:, :, :, keep].to(device); out['slots'] = keep.nonzero().flatten().to(device)
         if 'x2' in y:                      # option 1 (card 2026-12-16-split-style-perturbation): the perturbed view and its style inputs
             out['x2'] = y['x2'][:, keep].to(device)
             if 'xs2_S' in y:               # option 1b: the second view's cross-spectrum

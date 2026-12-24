@@ -230,9 +230,9 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
         coords = transform_coords(coords, tf, seed=int(subject))
     channel_idx = list(range(len(valid))) if impute else torch.nonzero(valid).flatten().tolist()
     extractor = TuneExtractor(backbone, channel_idx).to(device).eval()
-    s_ch = S_slots = rec = None
+    s_ch = S_slots = D_slots = rec = None
     if getattr(backbone, 'style_encoder', None) == 'swap':          # v17 (card 2026-12-22-split-v17-style-swap-training): the subject's complex
-        from IO.dataset import xspec_of                              # cross-spectrum (unlabelled trials) drives the removal step
+        from IO.dataset import burst_xspec, xspec_of                 # cross-spectrum (unlabelled trials) drives the removal step
         from IO.style_swap import unit_power
         vi = torch.nonzero(valid).flatten(); rec = np.zeros(len(base.data), np.int64)
         if pp.get('recording_level'):                            # one statistic per cap placement (card 2026-12-23-identity-levels), never per class file
@@ -245,7 +245,11 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
             rec = np.unique(rec, return_inverse=True)[1]
         S_slots = torch.zeros(int(rec.max()) + 1, 96, len(valid), len(valid), dtype=torch.complex64)   # [recordings, 96, C, C]
         for k in range(len(S_slots)):
-            S_slots[k][:, vi[:, None], vi] = torch.as_tensor(unit_power(xspec_of(base.data[torch.from_numpy(rec == k)][:, vi, :vlen].numpy(), pp.get('sample_freq', 200), True)), dtype=torch.complex64)
+            S_slots[k][:, vi[:, None], vi] = torch.as_tensor(unit_power(xspec_of(base.data[torch.from_numpy(rec == k)][:, vi, :vlen].numpy(), pp.get('sample_freq', 200), True, pp.get('xspec_taper', True))), dtype=torch.complex64)
+        if backbone.removal.rotate:                              # v21b: the burst covariance for the rotation
+            D_slots = torch.zeros(len(S_slots), 45, len(valid), len(valid), dtype=torch.complex64)
+            for k in range(len(D_slots)):
+                D_slots[k][:, vi[:, None], vi] = torch.as_tensor(burst_xspec(base.data[torch.from_numpy(rec == k)][:, vi, :vlen].numpy(), pp.get('sample_freq', 200)), dtype=torch.complex64)
         rec = torch.from_numpy(rec)
     if getattr(backbone, 'style_encoder', None) == 'xspec_align':   # option 1b (card 2026-12-16-split-content-style-rethink): the subject's
         from IO.dataset import xspec_of                              # cross-spectrum (unlabelled trials) drives the learned alignment
@@ -275,7 +279,7 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
         b, P = xp.shape[0], xp.shape[2]
         if S_slots is not None:   # imputed slots: no signal, so W leaves them out (dead in the alignment); the backbone imputes them as before
             Sb, vb = (S_slots[None].expand(b, -1, -1, -1) if rec is None else S_slots[rec[i:i + b]]).to(device), valid[None].expand(b, -1).to(device)
-            xp = (backbone.removal(xp.to(device), Sb, vb, None, patch_stride) if S_slots.is_complex() else backbone.align(xp.to(device), Sb, vb))[0].cpu()
+            xp = (backbone.removal(xp.to(device), Sb, vb, None, patch_stride, None if D_slots is None else D_slots[rec[i:i + b]].to(device)) if S_slots.is_complex() else backbone.align(xp.to(device), Sb, vb))[0].cpu()
         amp = extractor(xp.to(device), coords.unsqueeze(0).expand(b, -1, -1).to(device),
                         torch.arange(P, device=device).unsqueeze(0).expand(b, P),
                         valid.unsqueeze(0).expand(b, -1).to(device), impute_missing=impute,
@@ -337,6 +341,8 @@ def follow_backbone_normalization(config, build_config):
         pp['normalization'] = want
     if build_config.get('recording_level'):   # S(f) per session, as pretrained; an older backbone reads it only when the run config asks (a test)
         pp['recording_level'] = True
+    if build_config.get('xspec_taper') is False:
+        pp['xspec_taper'] = False
 
 
 def get_tune_cache(config, dataset_name, subjects, batch_size=64, latent=False):

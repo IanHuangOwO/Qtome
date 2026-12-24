@@ -364,7 +364,7 @@ def colour_patches(y, A, stride, fs):
 class SplitPretrain(MaskedBackbone):
     accepts_style = True                                                    # model/pretrain_loop.py model_inputs
 
-    def __init__(self, d_style=64, d_s=32, style_heads=4, style_depth=2, decoder='linear', n_style=N_STYLE, style_encoder='network', norm_warmup=0, norm_ramp=0, bottleneck_sources=0, colour_fs=200, distill_teacher=None, distill_layers='final', isw_at=(), removal_shrink=0.05, **choir_kw):
+    def __init__(self, d_style=64, d_s=32, style_heads=4, style_depth=2, decoder='linear', n_style=N_STYLE, style_encoder='network', norm_warmup=0, norm_ramp=0, bottleneck_sources=0, colour_fs=200, distill_teacher=None, distill_layers='final', isw_at=(), removal_shrink=0.05, finish=None, rotate=False, finish_shrink=0.001, removal_fixed=False, removal_blend=None, **choir_kw):
         super().__init__(**choir_kw)
         self.distill_teacher = distill_teacher   # card 2026-12-22-split-v10-distill: a checkpoint path; its frozen encoder on the processed input is the target z
         assert distill_layers in ('final', 'all'), f"distill_layers {distill_layers!r}: 'final' or 'all'"
@@ -393,7 +393,7 @@ class SplitPretrain(MaskedBackbone):
             nn.init.zeros_(self.film.weight); nn.init.zeros_(self.film.bias)
         self.head = nn.Linear(self.head_dim, self.patch_len)
         if style_encoder == 'swap':         # v17 (card 2026-12-22-split-v17-style-swap-training): the learned removal step; D(s) for decoder 'maps'
-            self.removal = RemovalStep(colour_fs, shrink=removal_shrink)
+            self.removal = RemovalStep(colour_fs, shrink=removal_shrink, finish=finish, rotate=rotate, finish_shrink=finish_shrink, fixed=removal_fixed, blend=removal_blend)
             if decoder == 'maps':
                 self.paint = BandMap(colour_fs, power_after=False)
                 self.s_gain = nn.Linear(d_s, 96); nn.init.zeros_(self.s_gain.weight); nn.init.zeros_(self.s_gain.bias)   # the style network's log gain, 0-95 Hz
@@ -578,22 +578,30 @@ class SplitPretrain(MaskedBackbone):
             Ra, Rb = corr(a), corr(b); Rd = Ra.detach()
             return ((Ra - Rb)[ok] ** 2).mean(), ((Rd - Rd.roll(1, 0))[nxt] ** 2).mean().clamp_min(1e-4)
 
-    def _paint(self, z, s_ch, S, live):
-        """D(s) z: the linear head's window through maps made from the original recording's statistics only; linear in z."""
+    def _paint(self, z, s_ch, S, live, R=None):
+        """D(s) z: the linear head's window through maps made from the original recording's statistics only; linear in z. R: v21b, the original
+        recording's rotation on the visible electrodes, undone first."""
         with torch.autocast(device_type='cuda', enabled=False):
             W, lh, logs = self.paint.maps(S, live)
             lh = (lh + self.s_gain(s_ch.float()) * live[..., None]).clamp(-BandMap.H_MAX, BandMap.H_MAX)
             y = overlap_add_patches(F.linear(z.float(), self.head.weight.float(), self.head.bias.float()), self.patch_stride) * live[..., None]
+            y = y if R is None else R.mT @ y
             return (self.paint.apply(y, W, lh) * live[..., None]).unfold(-1, self.patch_len, self.patch_stride), logs
 
-    def _forward_swap(self, x, coords, time_idx, mp, vc, valid_channels, xs_logp, xs_coh, xs_keep, xs_S, xs_in_S, x_in2=None, xs_in2_S=None):
+    def _forward_swap(self, x, coords, time_idx, mp, vc, valid_channels, xs_logp, xs_coh, xs_keep, xs_S, xs_in_S, x_in2=None, xs_in2_S=None, xs_D=None, xs_in_D=None, xs_in2_D=None, slots=None):
         """v17: x the (donor-style) input, xs_in_S its own cross-spectrum -> removal step -> encoder -> z; the original's statistics (xs_*) -> s and
         the decoder. The encoder never gets the original's statistics; the decoder is not told the donor."""
         B, C, N, L = x.shape; has_S = xs_S is not None
         if not has_S:                                                       # train_pretrain's first forward: identity spectra, no style
             xs_S = xs_in_S = torch.eye(C, device=x.device, dtype=torch.complex64).expand(B, 96, C, C)
+            if self.removal.rotate:
+                xs_D = xs_in_D = torch.zeros(B, 45, C, C, dtype=torch.complex64, device=x.device); slots = torch.arange(C, device=x.device)   # no direction: the rotation stays the identity
             xs_logp, xs_coh, xs_keep = x.new_zeros(B, C, 96), x.new_zeros(B, 8, C, C), vc
-        xa, rl = self.removal(x, xs_in_S, vc, mp, self.patch_stride)
+        xa, rl = self.removal(x, xs_in_S, vc, mp, self.patch_stride, xs_in_D, slots)
+        R = None
+        if self.removal.rotate:                                             # v21b: the original's own rotation, for the decoder
+            with torch.no_grad(), torch.autocast(device_type='cuda', enabled=False):
+                R = self.removal.frame(xs_S, self.removal.live(x, vc, mp, self.patch_stride), xs_D, slots)[1]
         isw = bool(self.isw_at) and x_in2 is not None and B > 1; self._isw_buf = [] if isw else None
         z, lb = self.stage_features(xa, coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels)
         fa, self._isw_buf = self._isw_buf, None
@@ -601,7 +609,7 @@ class SplitPretrain(MaskedBackbone):
 
         def decode(i, z=z):
             if self.decoder == 'maps':
-                return self._paint(z, s_ch[i], xs_S[i], vc)
+                return self._paint(z, s_ch[i], xs_S[i], vc, None if R is None else R[i])
             return self._decode(z, s_ch[i], s_glob[i], coords, vc, valid_channels)[1], {}
         same = torch.arange(B, device=x.device); recon, pl = decode(same)
         res = SimpleNamespace(recon=recon, h=None, amp=None, ranked=recon.unsqueeze(3), ffn_lb_loss=lb, s_glob=s_glob, valid_channels=valid_channels,
@@ -611,7 +619,7 @@ class SplitPretrain(MaskedBackbone):
         t = vc[:, :, None] & (x.abs().amax(dim=(1, 3)) > 0)[:, None, :]; t = t if mp is None else t & ~mp       # visible real tokens
         if self.training and x_in2 is not None:                             # v18: the same window in a second style, decoded to the same target
             self._isw_buf = [] if isw else None
-            z2, res.ffn_lb_loss2 = self.stage_features(self.removal(x_in2, xs_in2_S, vc, mp, self.patch_stride)[0], coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels)
+            z2, res.ffn_lb_loss2 = self.stage_features(self.removal(x_in2, xs_in2_S, vc, mp, self.patch_stride, xs_in2_D, slots)[0], coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels)
             fb, self._isw_buf = self._isw_buf, None
             if isw:                                                         # v19: the style-sensitive electrode correlations pushed to 0
                 res.isw_loss, share = self._isw_loss(fa, fb, t); res.film_log['isw'], res.film_log['isw_style_share'] = float(res.isw_loss.detach()), share
@@ -625,7 +633,7 @@ class SplitPretrain(MaskedBackbone):
             if B > 1 and x_in2 is not None:
                 with torch.no_grad():
                     self._isw_buf = [] if isw else None
-                    z2 = self.stage_features(self.removal(x_in2, xs_in2_S, vc, mp, self.patch_stride)[0], coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels)[0]
+                    z2 = self.stage_features(self.removal(x_in2, xs_in2_S, vc, mp, self.patch_stride, xs_in2_D, slots)[0], coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels)[0]
                     fb, self._isw_buf = self._isw_buf, None
                     if isw:
                         q, share = self._isw_loss(fa, fb, t); res.film_log['isw'], res.film_log['isw_style_share'] = float(q), share
@@ -795,13 +803,13 @@ class SplitPretrain(MaskedBackbone):
 
     def forward(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None, style=None, style_corr=None,
                 refs=None, ref_valid=None, ref_keep=None, xs_logp=None, xs_coh=None, xs_keep=None, x2=None, xs2_logp=None, xs2_coh=None,
-                xs_S=None, xs2_S=None, x_raw=None, xs_in_S=None, x_in2=None, xs_in2_S=None):
+                xs_S=None, xs2_S=None, x_raw=None, xs_in_S=None, x_in2=None, xs_in2_S=None, xs_D=None, xs_in_D=None, xs_in2_D=None, slots=None):
         B, C, N, L = x.shape
         vc = valid_channels if valid_channels is not None else torch.ones(B, C, dtype=torch.bool, device=x.device)
         if self.distill_teacher and x_raw is not None:
             return self._forward_distill(x, x_raw, coords, valid_channels)
         if self.style_encoder == 'swap':
-            return self._forward_swap(x, coords, time_idx, bool_masked_pos, vc, valid_channels, xs_logp, xs_coh, xs_keep, xs_S, xs_in_S, x_in2, xs_in2_S)
+            return self._forward_swap(x, coords, time_idx, bool_masked_pos, vc, valid_channels, xs_logp, xs_coh, xs_keep, xs_S, xs_in_S, x_in2, xs_in2_S, xs_D, xs_in_D, xs_in2_D, slots)
         if self.decoder == 'colour':
             return self._forward_colour(x, coords, time_idx, bool_masked_pos, vc, valid_channels, xs_S)
         if self.style_encoder in ('xspec_film', 'xspec_dec', 'xspec_align'):   # xspec_dec (D3, card 2026-12-16-split-content-style-rethink): the same path without FiLMs in the FM
@@ -906,7 +914,7 @@ def build_model(bp, num_channels):
     _check_removed(bp)
     moe, sb, st = bp.get('moe_ffn', {}), bp.get('tune_bank', {}), bp.get('style', {})
     return SplitPretrain(
-        d_style=st.get('d', 64), d_s=st.get('d_s', 32), style_heads=st.get('heads', 4), style_depth=st.get('depth', 2), decoder=st.get('decoder', 'linear'), n_style=st.get('n_style', N_STYLE), style_encoder=st.get('encoder', 'network'), bottleneck_sources=st.get('bottleneck_sources', 0), colour_fs=st.get('colour_fs', 200), distill_teacher=bp.get('distill_teacher'), distill_layers=bp.get('distill_layers', 'final'), isw_at=st.get('isw_at', ()), removal_shrink=st.get('removal_shrink', 0.05), norm_warmup=st.get('norm_warmup_epochs', 0), norm_ramp=st.get('norm_ramp_epochs', 0),   # 46 for v8 (preprocess_params.style_cmn)
+        d_style=st.get('d', 64), d_s=st.get('d_s', 32), style_heads=st.get('heads', 4), style_depth=st.get('depth', 2), decoder=st.get('decoder', 'linear'), n_style=st.get('n_style', N_STYLE), style_encoder=st.get('encoder', 'network'), bottleneck_sources=st.get('bottleneck_sources', 0), colour_fs=st.get('colour_fs', 200), distill_teacher=bp.get('distill_teacher'), distill_layers=bp.get('distill_layers', 'final'), isw_at=st.get('isw_at', ()), removal_shrink=st.get('removal_shrink', 0.05), finish=st.get('finish'), rotate=st.get('rotate', False), finish_shrink=st.get('finish_shrink', 0.001), removal_fixed=st.get('removal_fixed', False), removal_blend=st.get('removal_blend'), norm_warmup=st.get('norm_warmup_epochs', 0), norm_ramp=st.get('norm_ramp_epochs', 0),   # 46 for v8 (preprocess_params.style_cmn)
         embed_dim=bp.get('embed_dim', 100), enc_depth=bp.get('enc_depth', 12), mlp_ratio=moe.get('mlp_ratio', 4.0), patch_len=bp.get('patch_len', 20),
         spatial_heads=bp.get('spatial_heads', 8), dropout=bp.get('dropout', 0.0), num_channels=num_channels,
         spatial_embedding=bp.get('spatial_embedding', True), n_tunes=sb.get('n_tunes', 16), tune_hidden_width=sb.get('hidden_width', 16),
