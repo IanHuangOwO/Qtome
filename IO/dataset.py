@@ -899,7 +899,7 @@ class EEGDataset(Dataset):
                                       ).permutation(int(counts.sum()))
         if max_windows:
             order = order[:max_windows]
-        n_keep = max(1, int(round(frac * len(order))))
+        n_keep = max(1, int(round(frac * len(order))), min(int(self.assembly_params.get('min_windows_per_subject', 0)), len(order)))   # min_windows_per_subject (v26): a pool the recording batches draw from
         kept = np.sort(order[:n_keep])
         n_ref = int(self.assembly_params.get('style_refs', 0))   # S-raw (card 2026-12-15-split-raw-soft-in): the next n_ref windows of the same permutation, the style encoder's references
         if n_ref:

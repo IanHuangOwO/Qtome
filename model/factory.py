@@ -28,6 +28,8 @@ def checkpoint_build_config(config, mode='pretrain'):
         bc['normalization'] = norm
     if config.get('preprocess_params', {}).get('recording_level'):   # S(f) per cap placement (card 2026-12-23-identity-levels); absent = per subject file
         bc['recording_level'] = True
+    if config.get('preprocess_params', {}).get('context_patches'):   # v22b: the patches of a training window; at use, trials of one recording fill it together
+        bc['context_patches'] = int(config['preprocess_params']['context_patches'])
     if config.get('preprocess_params', {}).get('xspec_taper') is False:   # S(f) without the Hann window (card 2026-12-24-split-v21-1hz-rotation); absent = with it
         bc['xspec_taper'] = False
     return bc
@@ -55,23 +57,24 @@ def build_from_checkpoint(ckpt):
     return model
 
 
-def optimizer_param_groups(model, weight_decay):
+def optimizer_param_groups(model, weight_decay, lr=None, slow=None):
     """Splits model.parameters() into decay/no-decay groups for AdamW — ndim<=1 params
     (LayerNorm/RMSNorm weights, every bias) get weight_decay=0.0, everything else (linear/
     conv/embedding matrices, SourceBank's coef0 / MLPs, ...) gets the configured decay.
     Standard BERT/ViT-style recipe: decaying a norm's gain or a bias toward zero fights the
     norm's job and has no overfitting-prevention upside (biases have no capacity to
     memorize on their own), so excluding them is a strict improvement, not a tunable
-    tradeoff — unlike the decay *value* itself, which does trade fit against generalization."""
-    decay, no_decay = [], []
-    for p in model.parameters():
-        if not p.requires_grad:
-            continue
-        (no_decay if p.ndim <= 1 else decay).append(p)
-    return [
-        {'params': decay, 'weight_decay': weight_decay},
-        {'params': no_decay, 'weight_decay': 0.0},
-    ]
+    tradeoff — unlike the decay *value* itself, which does trade fit against generalization.
+    slow (training_params.pretrain.slow_lr, card 2026-12-25-split-v23-shared-style): {'prefixes': [...], 'factor': f}; those modules start from f * lr, in groups of their own, with their
+    gradient clipped apart from the rest (v23: the style parts' norm of 100-900 set the clipping of the whole model)."""
+    split = lambda ps, **kw: [{'params': [p for p in ps if p.ndim > 1], 'weight_decay': weight_decay, **kw}, {'params': [p for p in ps if p.ndim <= 1], 'weight_decay': 0.0, **kw}]
+    named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]; pre = tuple(slow['prefixes']) if slow else ()
+    if not slow:
+        return split([p for _, p in named])
+    late = [p for n, p in named if n.startswith(pre)]
+    if not late:
+        raise ValueError(f'slow_lr: no parameter starts with {pre}')
+    return split([p for n, p in named if not n.startswith(pre)]) + split(late, lr=lr * float(slow['factor']), own_clip=True)
 
 
 def load_backbone(config, checkpoint_path=None, mode='finetune'):

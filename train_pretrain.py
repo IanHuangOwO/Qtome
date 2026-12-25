@@ -17,7 +17,7 @@ from tqdm import tqdm
 
 from IO.dataset import build_dataset_from_config
 from IO.splits import split_pretrain_subjects
-from IO.wrappers import MontageBatchSampler
+from IO.wrappers import MontageBatchSampler, RecordingBatchSampler
 from IO.masking import build_masking_strategy_from_config
 from model.factory import build_pretrain_from_config, checkpoint_build_config, optimizer_param_groups, MODEL_REGISTRY
 from model.history import History
@@ -106,8 +106,15 @@ def main():
     train_dataset.two_views = 'corr_weight' in config['model_params'].get(train_params.get('model_type', 'Split'), {}).get('pretrain', {}).get('loss', {})   # v18
     logger.info(f"Dataset Sizes: Train={len(train_dataset)}, Val={len(val_dataset)}")
 
+    per = config['preprocess_params'].get('recording_windows')   # v26 (card 2026-12-25-hidden-adasn): every batch holds this many windows of each of its recordings; epoch_windows [train, val]: the windows of an epoch
+    samplers = {}
+    if per:
+        train_dataset.lazy_masks = val_dataset.lazy_masks = True
+        for d, sh, n in ((train_dataset, True, config['preprocess_params']['epoch_windows'][0]), (val_dataset, False, config['preprocess_params']['epoch_windows'][1])):
+            samplers[sh] = RecordingBatchSampler(d, train_params['batch_size'], sh, per, n); logger.info(f"Recording batches: {len(samplers[sh].rows)} recordings with {per} windows or more ({samplers[sh].skipped} without), {samplers[sh].n} per epoch")
+
     def _make_loader(dataset, shuffle):
-        return DataLoader(dataset, batch_sampler=MontageBatchSampler(dataset, train_params['batch_size'], shuffle),
+        return DataLoader(dataset, batch_sampler=samplers[shuffle] if per else MontageBatchSampler(dataset, train_params['batch_size'], shuffle),
                           num_workers=8, pin_memory=True, prefetch_factor=8, persistent_workers=True)
 
     train_loader = _make_loader(train_dataset, shuffle=True)
@@ -160,7 +167,7 @@ def main():
     # Built once, while every param is trainable: bypassed blocks and (later) frozen
     # Tunes just get grad=None, which AdamW skips.
     scaler    = torch.cuda.amp.GradScaler()
-    optimizer = optim.AdamW(optimizer_param_groups(model, train_params['weight_decay']), lr=train_params['learning_rate'])
+    optimizer = optim.AdamW(optimizer_param_groups(model, train_params['weight_decay'], train_params['learning_rate'], train_params.get('slow_lr')), lr=train_params['learning_rate'])
     cosine_t_max     = max(1, train_params['epochs'] - train_params['warmup_epochs'])
     main_scheduler   = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cosine_t_max, eta_min=train_params['min_learning_rate'])
     warmup_scheduler = optim.lr_scheduler.LinearLR(optimizer, start_factor=0.01, total_iters=train_params['warmup_epochs'])

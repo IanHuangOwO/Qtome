@@ -8,7 +8,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from IO.style_swap import BAND_BINS, N_BINS
+from IO.style_swap import BAND_BINS, N_BINS, ROT_BANDS
 
 
 class BandMap(nn.Module):
@@ -71,6 +71,23 @@ class BandMap(nn.Module):
         return torch.fft.irfft(Y * (lh[..., i0] * (1 - t) + lh[..., i0 + 1] * t).exp(), n=2 * T)[..., :T]
 
 
+class StyleMix(nn.Module):
+    """v22 (card 2026-12-24-split-v22-style-only-decoder): the decoder's maps from the style vectors s [B, C, d_s] alone; no S(f), no formula, linear in the signal. Per band
+    W_b[i, j] = 1(i = j) + [1, s_i] A_b [1, s_j]^T / (live electrodes), complex; per electrode a log gain on 0-95 Hz, linear in s. Starts at the identity."""
+    apply = BandMap.apply
+
+    def __init__(self, d_s, fs=200):
+        super().__init__(); self.fs = fs; self.A = nn.Parameter(torch.zeros(len(BAND_BINS), 2, d_s + 1, d_s + 1)); self.gain = nn.Linear(d_s, N_BINS); nn.init.zeros_(self.gain.weight); nn.init.zeros_(self.gain.bias)
+        band = torch.zeros(N_BINS, dtype=torch.long)
+        for i, b in enumerate(BAND_BINS): band[b] = i
+        band[N_BINS - 1] = len(BAND_BINS) - 1; self.register_buffer('band', band, persistent=False)
+
+    def maps(self, s, live):
+        l = live.float(); q = torch.cat([torch.ones_like(s[..., :1]), s], -1) * l[..., None]
+        M = torch.einsum('bid,ncde,bje->bncij', q, self.A, q) / l.sum(1).clamp_min(1)[:, None, None, None, None]; M = M.clamp(-3, 3); lh = self.gain(s).clamp(-BandMap.H_MAX, BandMap.H_MAX) * l[..., None]
+        return torch.complex(M[:, :, 0] + torch.eye(s.shape[1], device=s.device), M[:, :, 1]), lh, {'h_std': float(lh.detach()[live].std()) if live.any() else 0.0, 'mix': float(M.detach().pow(2).sum((-1, -2)).mean().sqrt())}
+
+
 def visible_window(x, mp, stride):
     """patches x [B, C, N, L], mp [B, C, N] or None -> (window [B, C, T], visible samples [B, C, T]: covered by a patch that is not masked)."""
     B, C, N, L = x.shape; w = x.new_zeros(B, C, (N - 1) * stride + L); vis = torch.zeros_like(w, dtype=torch.bool)
@@ -119,17 +136,18 @@ class _InvRoot(torch.autograd.Function):
         return V @ (-(V.mH @ G @ V) / (a * b * (a + b))) @ V.mH
 
 
-def turn_onto(D, ref, live, steps=20):
+def turn_onto(D, ref, live, steps=20, w=None, stay=0.0):
     """D [B, 3, C, C] symmetric, ref [3, C, C], live [B, C] -> R [B, C, C] orthogonal, near the best of sum_b tr(ref_b R D_b R^T) going up from the identity; the
-    identity on slots that are not live. The diagonal shifts leave the best R unchanged and make every step go up; the polar factor by Newton's iteration."""
-    C = D.shape[-1]; eye = torch.eye(C, device=D.device); l = live.float()[:, None]; k = l.sum(-1).clamp_min(1)[..., None, None]; ll = l[..., :, None] * l[..., None, :]
+    identity on slots that are not live. The diagonal shifts leave the best R unchanged and make every step go up; the polar factor by Newton's iteration.
+    w [3], stay (v21g, learned): band weights and the weight of an extra stay x tr(R), which holds R at the identity. Gradients reach ref, w and stay."""
+    C = D.shape[-1]; eye = torch.eye(C, device=D.device, dtype=D.dtype); l = live.to(D.dtype)[:, None]; k = l.sum(-1).clamp_min(1)[..., None, None]; ll = l[..., :, None] * l[..., None, :]
 
     def unit(A):                                                               # live block, traceless, norm 1, shifted to be positive
         A = A * ll; A = (A + A.mT) / 2; A = A - torch.diagonal(A, dim1=2, dim2=3).sum(-1)[..., None, None] / k * torch.diag_embed(l.expand(A.shape[:3]))
-        A = A / torch.linalg.matrix_norm(A).clamp_min(1e-12)[..., None, None]; return A + (1e-3 - _eigh(A)[0][..., :1, None]) * eye
+        A = A / torch.linalg.matrix_norm(A).clamp_min(1e-12)[..., None, None]; return A + (1e-3 - _eigh(A.detach())[0][..., :1, None]) * eye
     D, ref = unit(D), unit(ref[None].expand_as(D)); R = eye.expand(len(D), C, C)
     for _ in range(steps):
-        X = (ref @ R[:, None] @ D).sum(1); X = X / (X.abs().sum(-1).amax(-1) * X.abs().sum(-2).amax(-1)).sqrt()[:, None, None]
+        X = ref @ R[:, None] @ D; X = X.sum(1) if w is None else (w[:, None, None] * X).sum(1) + stay * eye; X = X / (X.abs().sum(-1).amax(-1) * X.abs().sum(-2).amax(-1)).sqrt()[:, None, None]
         for _ in range(20):
             X = 1.5 * X - 0.5 * X @ (X.mT @ X)
         R = X
@@ -141,8 +159,9 @@ class RemovalStep(BandMap):
     samples, patches again. A channel with no visible sample is not live, so it enters no map.
     v21 (card 2026-12-24-split-v21-1hz-rotation): finish, a file with a fixed spectrum and burst covariance: what the map leaves in every 1 Hz bin is whitened and given that
     spectrum; rotate: then one rotation per recording, from its burst covariance D (IO/dataset.py burst_xspec), onto the fixed one.
+    rotate 'learned' (v21g): the target, the bands' weights and how strongly to turn are learned; it starts at finish's target, barely turning (rot_stay).
     blend (v21e / f): instead of the finish, the learned map itself has one matrix per 1 Hz bin; no whitening formula, finish then only names the file with the rotation's target."""
-    ROT_BANDS = ((1, 13), (13, 30), (30, 45))
+    ROT_BANDS, ROT_LR, STAY = ROT_BANDS, 10.0, 0.3                             # ROT_LR: the learned rotation's log weights move this much faster than the learning rate; STAY: rot_stay's start
 
     def __init__(self, fs=200, shrink=0.05, finish=None, rotate=False, finish_shrink=0.001, fixed=False, blend=None):
         super().__init__(fs, shrink=shrink); self.finish, self.rotate, self.finish_shrink = bool(finish), bool(rotate), float(finish_shrink)   # finish_shrink: towards the band step's result, for short recordings
@@ -152,6 +171,10 @@ class RemovalStep(BandMap):
         if finish:
             with np.load(finish) as z:
                 self.register_buffer('to_spec', torch.as_tensor(z['spec'], dtype=torch.float32), persistent=False); self.register_buffer('to_burst', torch.as_tensor(z['burst'], dtype=torch.float32), persistent=False)
+        self.rot_learned = rotate == 'learned'; assert rotate in (False, True, 'learned'), f"style.rotate {rotate!r}: true, false or 'learned'"
+        if self.rot_learned:
+            b = self.to_burst; self.rot_ref = nn.Parameter(16 * b / torch.linalg.matrix_norm(b).clamp_min(1e-12)[:, None, None])      # only its direction counts (turn_onto); entries about 0.25, so one step moves it little
+            self.rot_w = nn.Parameter(torch.zeros(3)); self.rot_stay = nn.Parameter(torch.tensor(math.log(self.STAY) / self.ROT_LR))
 
     @full_precision
     def frame(self, S, live, D=None, slots=None):
@@ -171,8 +194,14 @@ class RemovalStep(BandMap):
             if D is None:
                 raise ValueError('style.rotate needs the burst covariance (preprocess_params.style_burst)')
             with torch.no_grad():
-                A = T[:, :45] @ D.to(torch.complex64) @ T[:, :45].mH; ref = self.to_burst if slots is None else self.to_burst[:, slots][:, :, slots]
-                R = turn_onto(torch.stack([A[:, a:b].sum(1).real for a, b in self.ROT_BANDS], 1), ref, live)
+                A = T[:, :45] @ D.to(torch.complex64) @ T[:, :45].mH; A = torch.stack([A[:, a:b].sum(1).real for a, b in self.ROT_BANDS], 1)
+            ref = self.rot_ref if self.rot_learned else self.to_burst; ref = ref if slots is None else ref[:, slots][:, :, slots]
+            if self.rot_learned:                                               # the burst covariance is a constant input, the gradient goes to rot_*
+                stay = (self.ROT_LR * self.rot_stay).exp(); R = turn_onto(A, ref, live, w=(self.ROT_LR * self.rot_w).exp(), stay=stay)
+                logs = {**logs, 'turn': float((l * (1 - torch.diagonal(R.detach(), dim1=1, dim2=2))).sum() / l.sum()), 'stay': float(stay.detach())}   # turn: 0 = none
+            else:
+                with torch.no_grad():
+                    R = turn_onto(A, ref, live)
             T = R[:, None].to(torch.complex64) @ T
         return T, R, logs
 
@@ -204,6 +233,9 @@ def _selfcheck():
     for p in m.parameters(): nn.init.normal_(p, std=0.1)
     W, lh, _ = m.maps(S, live); a, b = torch.randn(B, C, T), torch.randn(B, C, T); f = lambda v: m.apply(v, W, lh)
     assert torch.allclose(f(2 * a - 3 * b), 2 * f(a) - 3 * f(b), atol=1e-3)                            # linear in the signal
+    q = StyleMix(8); s_ = torch.randn(B, C, 8); W, lh, _ = q.maps(s_, live); assert torch.allclose(q.apply(w, W, lh), w, atol=1e-4)       # v22: starts at the identity, linear, a dead electrode stays out
+    for p in q.parameters(): nn.init.normal_(p, std=0.3)
+    W, lh, _ = q.maps(s_, live); f = lambda v: q.apply(v, W, lh); assert torch.allclose(f(2 * a - 3 * b), 2 * f(a) - 3 * f(b), atol=1e-3) and W[1, :, 4, :4].abs().max() == 0 and W[1, :, :4, 4].abs().max() == 0 and W[0, 0, 0, 1].abs() > 0
     m.g.forward = lambda q: -0.5 * q[..., :1]; W, _, _ = m.maps(S, live)                                      # the slope -1/2 whitens every band
     R = S[0, BAND_BINS[2]].sum(0); R = R / torch.diagonal(R).real.mean(); R = 0.95 * R + 0.05 * torch.eye(C); O = W[0, 2] @ R @ W[0, 2].mH; d = torch.diagonal(O).real.mean()
     assert (O / d - torch.eye(C)).abs().max() < 1e-3
@@ -224,6 +256,9 @@ def _selfcheck():
     K = torch.randn(B, C, C) * 0.15; K = K * live[:, :, None] * live[:, None]; K = torch.matrix_exp(K - K.mT); D = K.mT[:, None] @ (ref * (live[:, None, :, None] & live[:, None, None, :])) @ K[:, None]
     R = turn_onto(D, ref, live, 300); assert (R @ R.mT - torch.eye(C)).abs().max() < 1e-4 and (R - K).abs().max() < 0.05 and R[1, 4, :4].abs().max() < 1e-6, (R - K).abs().max()
     assert torch.allclose(turn_onto(D * 0, ref, live), torch.eye(C).expand(B, C, C), atol=1e-3)          # no direction known: no turn
+    w3, s0 = torch.ones(3, requires_grad=True), torch.tensor(0.3, requires_grad=True); rp = ref.clone().requires_grad_(); assert torch.allclose(turn_onto(D, ref, live), turn_onto(D, rp, live, w=w3, stay=0.0), atol=1e-5)   # v21g: without the hold it is the formula
+    assert (turn_onto(D, ref, live, w=w3, stay=1e4) - torch.eye(C)).abs().max() < 1e-3; u = turn_onto(D, rp, live, w=w3, stay=s0); (u * torch.randn_like(u)).sum().backward(); assert min(rp.grad.abs().sum(), w3.grad.abs().sum(), s0.grad.abs()) > 0 and torch.isfinite(rp.grad).all()
+    f64 = lambda s: (turn_onto(D.double()[:1], ref.double(), live[:1], w=torch.ones(3).double(), stay=s) * torch.arange(C * C).view(C, C)).sum(); s_ = torch.tensor(0.3, dtype=torch.float64, requires_grad=True); g_, = torch.autograd.grad(f64(s_), s_); assert (g_ - (f64(s_ + 1e-4) - f64(s_ - 1e-4)) / 2e-4).abs() < 1e-3 * g_.abs()
     q = RemovalStep(shrink=1e-6, blend=0.0); W, lh, _ = q.maps(S, live); assert W.shape[1] == 96 and torch.allclose(q(x, S, live, mp, 50)[0], RemovalStep()(x, S, live, mp, 50)[0], atol=1e-4)   # v21e: starts at the identity
     q.g.forward = lambda u: -0.5 * u[..., :1]; T, _, _ = q.frame(S, live); O = (T @ S @ T.mH)[0, 1:95]; O = O / (torch.diagonal(O, dim1=1, dim2=2).real.mean(1))[:, None, None]
     assert (O - torch.eye(C)).abs().max() < 0.02 and T[1, 5, 4, :4].abs().max() < 1e-6                  # slope -1/2 whitens every 1 Hz bin

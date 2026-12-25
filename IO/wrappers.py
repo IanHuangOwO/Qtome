@@ -88,6 +88,8 @@ class PretrainDataset(Dataset):
             if hasattr(mode, 'cap_idx') and mode.cap_idx is None:           # the distinct real caps of the corpus (valid channel sets)
                 mode.cap_idx = sorted({tuple(v.nonzero().flatten().tolist()) for v in bd.all_valid_channels if int(v.sum()) >= mode.min_keep})
                 mode.cap_idx = [list(c) for c in mode.cap_idx]
+        if getattr(self, 'lazy_masks', False):                              # v26: a window's mask is drawn when it is read (the pool is several times what an epoch uses)
+            self._masks = None; return
         self._masks = [masking_strategy.generate(bd.Nc, self.num_patches, self._valid_masks[i], bd.all_coords[bd.trial_to_coords_idx[i]])
                        for i in range(len(bd))]
 
@@ -168,7 +170,8 @@ class PretrainDataset(Dataset):
         import numpy as np
         from IO.style_swap import apply_maps, donor_on, swap_maps
         bd = self.base_dataset; rec = bd.trial_to_coords_idx[trial_idx]; S, pos, *D = bd.all_xspec[rec]; S = S.astype(np.complex128)
-        rng = np.random.default_rng(zlib.crc32(f"swap{'2' if second else ''}:{trial_idx}".encode()) if self.fixed_draws else int(torch.randint(2 ** 31, (1,))))
+        group = getattr(self, '_group', None)
+        rng = np.random.default_rng(zlib.crc32(f"swap{'2' if second else ''}:{trial_idx if group is None else f'group{group}'}".encode()) if self.fixed_draws or group is not None else int(torch.randint(2 ** 31, (1,))))
         a, e = int(bd.row_valid_start[trial_idx]), int(bd.row_valid_end[trial_idx]); x = bd.data[trial_idx].double().numpy()
         seen = np.zeros(x.shape, bool)                                         # a sample is visible if any patch over it is
         for n in range(hid.shape[1]):
@@ -176,8 +179,8 @@ class PretrainDataset(Dataset):
         x = np.where(seen, x, 0.0); see = np.flatnonzero(seen[pos][:, a:e].any(1)); p = pos[see]; S1 = S[:, see][:, :, see]; D1 = [q[:, see][:, :, see] for q in D]
         d = self._donor(rec, rng) if self.pair_on and (rng.random() >= self.OWN_STYLE or second) and len(see) >= 2 else None
         if d is not None:
-            co = np.asarray(bd.all_coords[rec], np.float64)[p]; Sd, pd = bd.all_xspec[d][:2]
-            M = swap_maps(S1, donor_on(Sd.astype(np.complex128), np.asarray(bd.all_coords[d], np.float64)[pd], co), bd.assembly_params.get('swap_shrink', 0.05), bd.assembly_params.get('swap_bins', 'band'))
+            co = np.asarray(bd.all_coords[rec], np.float64)[p]; Sd, pd, *Dd = bd.all_xspec[d]; on = lambda q: donor_on(q.astype(np.complex128), np.asarray(bd.all_coords[d], np.float64)[pd], co)
+            M = swap_maps(S1, on(Sd), bd.assembly_params.get('swap_shrink', 0.05), bd.assembly_params.get('swap_bins', 'band'), (D1[0], on(Dd[0])) if bd.assembly_params.get('swap_rotation') else None)   # swap_rotation (v21g): the donor's rotation too
             y = np.zeros_like(x); y[p, a:e] = apply_maps(x[p, a:e], M, bd.assembly_params['sample_freq']); x = np.where(seen, y, 0.0)
             S1 = M @ S1 @ M.conj().transpose(0, 2, 1); D1 = [M[:45] @ q @ M[:45].conj().transpose(0, 2, 1) for q in D1]
 
@@ -187,7 +190,14 @@ class PretrainDataset(Dataset):
                 **({'xs_in_D': on_slots(D1[0], p), 'xs_D': on_slots(D[0], pos)} if D else {})}   # v21b (card 2026-12-24-split-v21-1hz-rotation): the burst covariances
 
     def __getitem__(self, trial_idx):
-        mask = self._masks[trial_idx]
+        self._group = None                         # v26 (RecordingBatchSampler): (window, seed); the windows of one recording in a batch share the seed, so they get the same donors
+        if isinstance(trial_idx, tuple):
+            trial_idx, self._group = trial_idx
+        if self._masks is not None: mask = self._masks[trial_idx]
+        else:                                      # v26: the windows of a group share one mask, so the hidden AdaSN measures the same electrodes in all of them
+            with torch.random.fork_rng(devices=[]):
+                if self._group is not None: torch.manual_seed(self._group)
+                mask = self.masking_strategy.generate(self.base_dataset.Nc, self.num_patches, self._valid_masks[trial_idx], self.base_dataset.all_coords[self.base_dataset.trial_to_coords_idx[trial_idx]])
         if self.base_dataset.assembly_params.get('unmasked_input'):   # card 2026-12-22-split-v10-distill: no mask, so the visible-set input is the whole-set one finetune reads
             mask = torch.zeros_like(mask)
 
@@ -228,7 +238,7 @@ class PretrainDataset(Dataset):
                 if (self.fixed_draws or self.two_views) and self.pair_on:
                     v2 = self._style_swap(trial_idx, hid, second=True); y.update(x_in2=v2['x_in'], xs_in2_S=v2['xs_in_S'], **({'xs_in2_D': v2['xs_in_D']} if 'xs_in_D' in v2 else {}))
                 lp, coh = xspec_inputs(*(torch.as_tensor(t) for t in xspec_style(xs[0].real.astype(np.float64), np.ones(len(xs[1]), bool), xs[1], self.base_dataset.Nc)), valid_channels)
-                y.update(xs_logp=lp, xs_coh=coh, xs_keep=valid_channels)   # the style network reads the whole recording: s reaches the decoder only
+                y.update(xs_logp=lp, xs_coh=coh, xs_keep=valid_channels, xs_rec=int(coords_idx))   # the style network reads the whole recording: s reaches the decoder only
             elif xs[0].ndim == 3:                  # option 1 (card 2026-12-16-split-style-perturbation): the full S on the live channels
                 y.update(self._xspec_full(trial_idx, xs, keep))
                 if 'x_in' in y:                    # D3: the model reads the swapped window, the target stays the original
@@ -273,6 +283,35 @@ class MontageBatchSampler(Sampler):
 
     def __len__(self):
         return sum(-(-len(g) // self.batch_size) for g in self.groups)
+
+
+class RecordingBatchSampler(Sampler):
+    """v26 (card 2026-12-25-hidden-adasn): batches of whole groups, `per` windows of one recording each, one montage per batch, so a hidden AdaSN can measure a recording. An epoch has about `windows` windows (what the plain batches
+    of the tiny corpus have); the recordings take turns, everyone once before anyone twice. Yields (window, seed): a group's seed gives all its windows the same donors. shuffle=False: the same recordings, windows and seeds every time."""
+    def __init__(self, dataset, batch_size, shuffle, per, windows):
+        assert batch_size % per == 0, 'preprocess_params.recording_windows must divide the batch size'
+        bd = dataset.base_dataset; rows: Dict[int, List[int]] = {}
+        for i in range(len(bd)): rows.setdefault(int(bd.trial_to_coords_idx[i]), []).append(i)
+        self.rows = {r: v for r, v in rows.items() if len(v) >= per}; self.key = {r: tuple(bd.all_valid_channels[r].nonzero().flatten().tolist()) for r in self.rows}
+        self.batch, self.per, self.shuffle, self.n = batch_size, per, shuffle, max(1, min(len(self.rows), windows // per)); self.queue: List[int] = []; self.skipped = len(rows) - len(self.rows)
+
+    def _next(self):
+        recs = list(self.rows)
+        if not self.shuffle: return [recs[int(j)] for j in torch.linspace(0, len(recs) - 1, self.n).round().long().unique()]
+        if len(self.queue) < self.n: self.queue += [recs[j] for j in torch.randperm(len(recs)).tolist()]
+        out, self.queue = self.queue[:self.n], self.queue[self.n:]; return list(dict.fromkeys(out))      # a recording at the seam of two rounds counts once
+
+    def __iter__(self):
+        by: Dict[tuple, List[int]] = {}; g = self.batch // self.per; out = []
+        for r in self._next(): by.setdefault(self.key[r], []).append(r)
+        for v in by.values():
+            for k in range(0, len(v), g):
+                b = []
+                for r in v[k:k + g]: w = self.rows[r]; w = [w[j] for j in (torch.randperm(len(w)).tolist() if self.shuffle else range(len(w)))[:self.per]]; seed = int(torch.randint(2 ** 31, (1,))) if self.shuffle else r; b += [(i, seed) for i in w]
+                out.append(b)
+        return iter([out[j] for j in torch.randperm(len(out)).tolist()] if self.shuffle else out)
+
+    def __len__(self): return -(-self.n * self.per // self.batch)
 
 
 class FinetuneDataset(Dataset):

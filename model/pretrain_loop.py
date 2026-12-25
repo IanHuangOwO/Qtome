@@ -40,6 +40,8 @@ def _model_inputs(batch, device, model):
             out['xs_S'] = y['xs_S'][:, :, keep][:, :, :, keep].to(device)
         if 'xs_in_S' in y:                 # v17 (card 2026-12-22-split-v17-style-swap-training): the swapped input's cross-spectrum, for the removal step
             out['xs_in_S'] = y['xs_in_S'][:, :, keep][:, :, :, keep].to(device)
+        if 'xs_rec' in y:                  # v26: which recording a window is from, for the hidden AdaSN
+            out['xs_rec'] = torch.as_tensor(y['xs_rec']).to(device)
         if 'x_in2' in y:                   # v17 validation, v18 training too: the same window in another donor's style
             out['x_in2'], out['xs_in2_S'] = y['x_in2'][:, keep].to(device), y['xs_in2_S'][:, :, keep][:, :, :, keep].to(device)
         for k in ('xs_D', 'xs_in_D', 'xs_in2_D'):   # v21b (card 2026-12-24-split-v21-1hz-rotation): burst covariances for the rotation
@@ -127,7 +129,10 @@ def train_one_epoch(model, trainer, data_loader, optimizer, scaler, device, epoc
         scaler.scale(l_total / accum).backward()
         if (batch_idx + 1) % accum == 0 or batch_idx + 1 == len(data_loader):
             scaler.unscale_(optimizer)
-            grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)  # total norm before clipping
+            own = [p for g in optimizer.param_groups if g.get('own_clip') for p in g['params']]; ids = {id(p) for p in own}      # training_params.pretrain.slow_lr
+            grad_norm = torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if id(p) not in ids], max_norm=1.0)  # total norm before clipping
+            if own:
+                totals["grad_norm_style"] = totals.get("grad_norm_style", 0.0) + float(torch.nn.utils.clip_grad_norm_(own, max_norm=1.0)) * accum
             scaler.step(optimizer)
             scaler.update()
             totals["grad_norm"] = totals.get("grad_norm", 0.0) + float(grad_norm) * accum   # epoch mean over batches = mean over steps

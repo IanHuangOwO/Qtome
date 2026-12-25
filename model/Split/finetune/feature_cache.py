@@ -40,7 +40,7 @@ def _mne_version():
 
 _CODE_FILES = ('model/Split/backbone.py', 'model/Split/patches.py', 'model/Split/embeddings.py', 'model/Split/ffn.py',
                'model/Split/encoder.py', 'model/Split/source_bank.py', 'model/Split/head/extractor.py',
-               'model/Split/finetune/feature_cache.py', 'model/Split/plugin.py', 'model/Split/band_map.py')
+               'model/Split/finetune/feature_cache.py', 'model/Split/plugin.py', 'model/Split/band_map.py', 'model/Split/adasn.py', 'IO/style_swap.py', 'IO/dataset.py')
 
 
 def _code_hash():
@@ -272,24 +272,32 @@ def _build_subject(config, dataset_name, subject, backbone, device, batch_size, 
         with torch.no_grad():
             s_ch = backbone.style_enc(lp[None].to(device), ch[None].to(device), valid[None].to(device), coords[None].to(device),
                                       slots[None].to(device))[0]   # [1, C, d_s]
-    out, zs = [], []
-    for i in range(0, len(base.data), batch_size):
-        x = base.data[i:i + batch_size]                                   # [b, C, T]
+    out, zs = [], []; order, back, k = torch.arange(len(base.data)), None, 1
+    if pp.get('context_patches'):
+        from model.Split.head.extractor import trial_packs
+        assert rec is not None and getattr(backbone, 'style_encoder', None) == 'swap', 'context_patches needs the trials\' recordings'
+        order, back, k = trial_packs(rec, slice_patches(base.data[:1], patch_len, patch_stride)[0].shape[2], pp['context_patches']); batch_size = max(1, batch_size // k) * k
+    batches = [order[i:i + batch_size] for i in range(0, len(order), batch_size)]; by_rec = getattr(backbone, 'hidden_adasn', None) is not None
+    if by_rec:                                                             # v26: a hidden AdaSN measures the batch: one recording per batch, in random order (sessions run class by class), no small rest
+        assert rec is not None and not pp.get('context_patches'), "a hidden AdaSN needs the trials' recordings"
+        batches = [q for r in range(int(rec.max()) + 1) for q in (lambda t: t[torch.from_numpy(np.random.default_rng(r).permutation(len(t)))].tensor_split(max(1, len(t) // batch_size)))(torch.nonzero(rec == r).flatten())]; back = torch.cat(batches).argsort()
+    for ix in batches:
+        x = base.data[ix]                    # [b, C, T]
         xp, _ = slice_patches(x, patch_len, patch_stride)                 # [b, C, N', L]
         b, P = xp.shape[0], xp.shape[2]
         if S_slots is not None:   # imputed slots: no signal, so W leaves them out (dead in the alignment); the backbone imputes them as before
-            Sb, vb = (S_slots[None].expand(b, -1, -1, -1) if rec is None else S_slots[rec[i:i + b]]).to(device), valid[None].expand(b, -1).to(device)
-            xp = (backbone.removal(xp.to(device), Sb, vb, None, patch_stride, None if D_slots is None else D_slots[rec[i:i + b]].to(device)) if S_slots.is_complex() else backbone.align(xp.to(device), Sb, vb))[0].cpu()
+            Sb, vb = (S_slots[None].expand(b, -1, -1, -1) if rec is None else S_slots[rec[ix]]).to(device), valid[None].expand(b, -1).to(device)
+            xp = (backbone.removal(xp.to(device), Sb, vb, None, patch_stride, None if D_slots is None else D_slots[rec[ix]].to(device)) if S_slots.is_complex() else backbone.align(xp.to(device), Sb, vb))[0].cpu()
         amp = extractor(xp.to(device), coords.unsqueeze(0).expand(b, -1, -1).to(device),
                         torch.arange(P, device=device).unsqueeze(0).expand(b, P),
                         valid.unsqueeze(0).expand(b, -1).to(device), impute_missing=impute,
-                        return_z=latent, block_hook=_film_hook(backbone, s_ch, valid, impute, device, xp.shape[0])
+                        return_z=latent, pack=k, **({'S': Sb} if getattr(backbone, 'adasn', None) is not None else {}), block_hook=_film_hook(backbone, s_ch, valid, impute, device, xp.shape[0])
                         if getattr(backbone, 'style_encoder', None) == 'xspec_film' else _v15_hook(backbone, s_ch, xp, valid, impute, device))                                  # [b, N', Cv, S] fp32 (+ z)
         if latent:
             amp, z = amp
             zs.append(z.half().cpu())
         out.append(amp.cpu())
-    amp = torch.cat(out)
+    amp = torch.cat(out); amp, zs = (amp, zs) if back is None else (amp[back], [torch.cat(zs)[back]] if zs else zs)
     if ds_args.get('subject_scale'):   # each channel x tune gain over its rms across the subject's trials and patches
         amp = amp / amp.float().pow(2).mean((0, 1), keepdim=True).sqrt().clamp_min(1e-8)
     if not torch.isfinite(amp).all() or amp.abs().max() >= 6e4:
@@ -341,6 +349,8 @@ def follow_backbone_normalization(config, build_config):
         pp['normalization'] = want
     if build_config.get('recording_level'):   # S(f) per session, as pretrained; an older backbone reads it only when the run config asks (a test)
         pp['recording_level'] = True
+    if build_config.get('context_patches'):   # v22b: several trials of a recording per input (head/extractor.py trial_packs)
+        pp['context_patches'] = build_config['context_patches']
     if build_config.get('xspec_taper') is False:
         pp['xspec_taper'] = False
 

@@ -11,13 +11,16 @@ from types import SimpleNamespace
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import json
 import math
+import os
 
 import numpy as np
 
 from model.Split.backbone import MaskedBackbone
 from model.Split.patches import overlap_add_patches
-from model.Split.band_map import BandMap, RemovalStep
+from model.Split.adasn import AdaSN, AdaSNPaint, AdaSNPaintVector, AdaSNVector, BlockAdaSN, HiddenAdaSN, TableStyle, band_projection, band_synthesis, cycle_loss
+from model.Split.band_map import BandMap, StyleMix, RemovalStep, visible_window
 from model.Split.embeddings import FOURIER_DIM, RelativeSpatialBias, fourier_features
 from model.Split.backbone import MaskedTrainer, _check_removed
 from model.Split.source_bank import SourceBank
@@ -364,17 +367,17 @@ def colour_patches(y, A, stride, fs):
 class SplitPretrain(MaskedBackbone):
     accepts_style = True                                                    # model/pretrain_loop.py model_inputs
 
-    def __init__(self, d_style=64, d_s=32, style_heads=4, style_depth=2, decoder='linear', n_style=N_STYLE, style_encoder='network', norm_warmup=0, norm_ramp=0, bottleneck_sources=0, colour_fs=200, distill_teacher=None, distill_layers='final', isw_at=(), removal_shrink=0.05, finish=None, rotate=False, finish_shrink=0.001, removal_fixed=False, removal_blend=None, **choir_kw):
+    def __init__(self, d_style=64, d_s=32, style_heads=4, style_depth=2, decoder='linear', n_style=N_STYLE, style_encoder='network', norm_warmup=0, norm_ramp=0, bottleneck_sources=0, colour_fs=200, distill_teacher=None, distill_layers='final', isw_at=(), removal_shrink=0.05, finish=None, rotate=False, finish_shrink=0.001, removal_fixed=False, removal_blend=None, corr_balanced=False, adasn_passes=0, d_branch=128, adasn_from='links', block_adasn=False, input_adasn=True, table_layers=6, hidden_adasn=False, **choir_kw):
         super().__init__(**choir_kw)
         self.distill_teacher = distill_teacher   # card 2026-12-22-split-v10-distill: a checkpoint path; its frozen encoder on the processed input is the target z
         assert distill_layers in ('final', 'all'), f"distill_layers {distill_layers!r}: 'final' or 'all'"
         self.distill_layers = distill_layers     # 'all': every encoder block's output is matched, each over the teacher's variance there
-        if decoder not in ('linear', 'colour', 'maps'):                             # the bank decoder (v2 / v3) was removed 2026-12-14
-            raise ValueError(f"style.decoder {decoder!r}: 'linear', 'colour' or 'maps' (the bank decoder of v2 / v3 was removed 2026-12-14)")
+        if decoder not in ('linear', 'colour', 'maps', 'style', 'adasn'):                             # the bank decoder (v2 / v3) was removed 2026-12-14
+            raise ValueError(f"style.decoder {decoder!r}: 'linear', 'colour', 'maps', 'style' or 'adasn' (the bank decoder of v2 / v3 was removed 2026-12-14)")
         # colour (card 2026-12-21-split-colour-decoder): no style network; the linear head's output coloured by the recording's own band covariance
         assert (decoder == 'colour') == (style_encoder == 'none'), "style.decoder 'colour' goes with style.encoder 'none' (and only it)"
-        assert decoder != 'maps' or style_encoder == 'swap', "style.decoder 'maps' (v17's D(s) z) needs style.encoder 'swap'"
-        self.decoder = decoder
+        assert decoder not in ('maps', 'style', 'adasn') or style_encoder == 'swap', "style.decoder 'maps' (v17's D(s) z), 'style' (v22, from s alone) and 'adasn' (v24) need style.encoder 'swap'"
+        self.decoder = decoder; self.corr_balanced = bool(corr_balanced)
         assert style_encoder in ('network', 'raw', 'refs', 'xspec', 'xspec_film', 'xspec_dec', 'xspec_align', 'none', 'swap'), \
             f'style.encoder {style_encoder!r}: network, raw, refs, xspec, xspec_film, xspec_dec, xspec_align or swap'
         raw = style_encoder == 'raw'
@@ -386,7 +389,7 @@ class SplitPretrain(MaskedBackbone):
             if style_encoder in ('xspec', 'xspec_film', 'xspec_dec', 'xspec_align', 'swap') else \
             RefStyle(self.patch_len, d_style, d_s, style_heads, style_depth) if style_encoder == 'refs' else \
             RawStyle(d_s, n_style) if raw else StyleEncoder(d_style, d_s, style_heads, style_depth, n_style)
-        if style_encoder != 'none' and decoder != 'maps':
+        if style_encoder != 'none' and decoder not in ('maps', 'style', 'adasn'):
             self.mixer = StyleMixer(self.head_dim, d_s, choir_kw.get('spatial_heads', 8), corr_bias=raw)
             # card 2026-12-11-simple-decoder: FiLM of s_ch on the mixed z, then one Linear per token; plain MSE (SplitTrainer)
             self.film = nn.Linear(d_s, 2 * self.head_dim)
@@ -397,6 +400,28 @@ class SplitPretrain(MaskedBackbone):
             if decoder == 'maps':
                 self.paint = BandMap(colour_fs, power_after=False)
                 self.s_gain = nn.Linear(d_s, 96); nn.init.zeros_(self.s_gain.weight); nn.init.zeros_(self.s_gain.bias)   # the style network's log gain, 0-95 Hz
+            elif decoder == 'style':        # v22 (card 2026-12-24-split-v22-style-only-decoder)
+                self.paint = StyleMix(d_s, colour_fs)
+        self.adasn = None
+        assert adasn_from in ('links', 'vector') and (adasn_from == 'links' or decoder == 'adasn') and (not block_adasn or adasn_from == 'vector'), "style.adasn_from 'vector' (v25) needs style.decoder 'adasn'; style.block_adasn needs style.adasn_from 'vector'"
+        assert input_adasn or block_adasn or hidden_adasn, 'style.input_adasn false leaves the cleaning to style.hidden_adasn (or block_adasn)'
+        assert not hidden_adasn or adasn_from == 'vector', "style.hidden_adasn (v26) uses the layers of the style network of style.adasn_from 'vector'"
+        assert decoder != 'adasn' or adasn_passes, "style.decoder 'adasn' (v24) runs AdaSN backwards: it needs style.adasn_passes"
+        if adasn_passes:                    # v23 (card 2026-12-25-split-v23-shared-style): one style branch gives donor_s (AdaSN on the projected patches) and target_s (the decoder)
+            assert style_encoder == 'swap' and decoder in ('style', 'adasn'), "style.adasn_passes needs style.encoder 'swap' and style.decoder 'style' or 'adasn'"
+            # proj is a fixed split of the patch into frequency features, embed.after the learned projection: a trained proj let the groups share frequencies, each group has its own mixing, and the donor came
+            # back in the links between features (0.26 -> 0.86 after 4 short epochs)
+            w, sizes = band_projection(self.patch_len, self.head_dim, colour_fs); self.embed.proj.weight.data.copy_(w); self.embed.proj.bias.data.zero_(); self.embed.proj.requires_grad_(False)
+            self.embed.after = nn.Linear(self.head_dim, self.head_dim); nn.init.eye_(self.embed.after.weight); nn.init.zeros_(self.embed.after.bias)
+            self.style_enc = XSpecStyle(self.head_dim, 1, d_branch, d_s, style_heads, style_depth, n_bands=len(sizes), stats=False); self.adasn = AdaSN(sizes, d_s, adasn_passes, no_flip=decoder == 'adasn')
+            if decoder == 'adasn':          # v24 (card 2026-12-25-split-v24-adasn-decoder): a second AdaSN with its own weights paints target_s back; self.head then gives frequency features
+                self.paint = AdaSNPaint(sizes, d_s, adasn_passes); self.register_buffer('synth', band_synthesis(self.patch_len, self.head_dim, colour_fs), persistent=False)
+            if adasn_from == 'vector':      # v25 (card 2026-12-25-split-v25-vector-only): every AdaSN works from the style vector alone, in one mixing; only the style network reads S(f), once
+                with open(os.path.join(os.path.dirname(__file__), '../../configs/Split/style_places.json')) as f: places = json.load(f)['places']
+                assert d_s == TableStyle.size(sizes, len(places)), f"style.adasn_from 'vector' needs style.d_s {TableStyle.size(sizes, len(places))}"
+                self.style_enc = TableStyle(XSpecStyle(self.head_dim, 1, d_branch, TableStyle.ATT, style_heads, style_depth, n_bands=len(sizes), stats=False), sizes, table_layers, places); self.adasn = AdaSNVector(sizes, places, w, colour_fs); self.paint = AdaSNPaintVector(sizes, places)
+        self.block_adasn = BlockAdaSN(len(self.encoder.blocks), self.head_dim, d_s, choir_kw.get('spatial_heads', 8), len(sizes)) if block_adasn else None; self.input_adasn = bool(input_adasn)
+        self.hidden_adasn = HiddenAdaSN(len(self.encoder.blocks), self.head_dim, choir_kw.get('spatial_heads', 8)) if hidden_adasn else None      # v26 (card 2026-12-25-hidden-adasn)
         if style_encoder == 'xspec_film':   # option 1 (card 2026-12-16-split-style-perturbation): a FiLM of s_ch after every FM block, zero at the start
             self.block_film = nn.ModuleList([nn.Linear(d_s, 2 * self.head_dim) for _ in self.encoder.blocks])
             for f in self.block_film:
@@ -421,8 +446,8 @@ class SplitPretrain(MaskedBackbone):
         for p in self.tunes.parameters():   # shortcut: bank kept, frozen and unused in training, only so TuneExtractor's amp path runs (the zfilter head reads z); drop it if a z-only extractor is added
             p.requires_grad_(False)
 
-    def stage_features(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None, block_hook=None):
-        """The encoder's z; with style.bottleneck_sources K, z through the K-source pool and back to channels from the sources and the
+    def stage_features(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None, block_hook=None, S=None, rec=None):
+        """rec (v26): [B] which recording each window is from, for the hidden AdaSN; None: all windows are one recording. The encoder's z; with style.bottleneck_sources K, z through the K-source pool and back to channels from the sources and the
         coordinates only (card 2026-12-21-split-source-bottleneck), so every reader and the decoder see the bottlenecked z."""
         if self.isw_at and self._isw_buf is not None:                       # v19: the features at the ISW places, for the loss (the forward is unchanged)
             outer = block_hook
@@ -430,7 +455,27 @@ class SplitPretrain(MaskedBackbone):
             def block_hook(i, h):
                 h = outer(i, h) if outer is not None else h
                 return self._isw_place(h) if i in self.isw_at else h
-        z, lb = super().stage_features(x, coords, time_idx=time_idx, bool_masked_pos=bool_masked_pos, valid_channels=valid_channels, block_hook=block_hook)
+        if self.adasn is not None:                                          # S: the input recording's own S(f) (donor style in training), on x's electrodes
+            if S is None:
+                raise ValueError("an AdaSN backbone needs the input recording's S(f): stage_features(..., S=)")
+            live = (x.abs().amax(-1) > 0) if bool_masked_pos is None else (x.abs().amax(-1) > 0) & ~bool_masked_pos; live = live.any(-1) & (torch.diagonal(S[:, 1:-1], dim1=2, dim2=3).real.sum(1) > 0); live = live if valid_channels is None else live & valid_channels
+            W, R, gain, p = self.adasn.maps(self.style_enc, S, live, coords, self.embed.proj.weight, self.colour_fs); self.adasn.last = (R, live, p, *self._cross()); self.embed.mix = lambda y, hidden: self.adasn.apply_to(y, W, hidden, gain) if self.input_adasn else self.adasn.apply_to(y, torch.eye(W.shape[-1], device=W.device).expand_as(W), hidden)
+            if self.block_adasn is not None:                                # v25: the same donor_s before the first block and after every block, before any other hook
+                donor_s, real, after = (self.adasn.s, W), valid_channels if valid_channels is not None else torch.ones_like(live), block_hook; self.embed.latent = lambda y: self.block_adasn(0, y, donor_s, real)
+
+                def block_hook(i, h):
+                    h = self.block_adasn(i + 1, h, donor_s, real); return after(i, h) if after is not None else h
+        if self.hidden_adasn is not None:                                   # v26: after every block, before any other hook
+            real = valid_channels if valid_channels is not None else torch.ones(x.shape[:2], dtype=torch.bool, device=x.device); t_ = (x.abs().amax(-1) > 0) & real[..., None]; t_ = t_ if bool_masked_pos is None else t_ & ~bool_masked_pos
+            with torch.autocast(device_type='cuda', enabled=False): state = self.hidden_adasn.start(rec, coords, t_.any(-1))
+            self.hidden_out, self.hidden_goal, then = [], state[-1], block_hook
+
+            def block_hook(i, h):
+                h = self.hidden_adasn(i, h, t_, state, self.style_enc); self.hidden_out.append(h); return then(i, h) if then is not None else h
+        try:
+            z, lb = super().stage_features(x, coords, time_idx=time_idx, bool_masked_pos=bool_masked_pos, valid_channels=valid_channels, block_hook=block_hook)
+        finally:
+            self.embed.mix = self.embed.latent = None
         if not self.bottleneck_sources:
             return z, lb
         B, C, N, _ = z.shape
@@ -453,10 +498,13 @@ class SplitPretrain(MaskedBackbone):
         recon = self.head(zs * (1 + g) + b)                                   # [B, C, N, L]
         return SimpleNamespace(h=None, amp=None), recon, recon.unsqueeze(3)   # ranked [B, C, N, 1, L]: nested sizes [1] = plain MSE
 
+    progress = float('inf')   # epochs done, for loss.corr_ramp (v22); inf when loaded: the full weight
+
     def set_progress(self, p):
         """v15 ramp (card 2026-12-15-split-v15-predicted-norm): p = epochs done (float; the loop sets it per batch, and to the epoch's end
         before validation). The FM gets h + alpha (norm(h) - h), alpha = (p - norm_warmup) / norm_ramp clipped to [0, 1]: off during the
         warm-up, then rising linearly per step (user 2026-12-15: from the start, over 10 epochs)."""
+        self.progress = p
         self.norm_alpha = float(min(max((p - self.norm_warmup) / max(self.norm_ramp, 1e-9), 0.0), 1.0))
 
     V15_LOG = ('norm_m2', 'norm_pre', 'norm_post', 'removed', 'match_mu_num', 'match_mu_den', 'match_m2_num', 'match_m2_den', 'match_cov_num',
@@ -516,15 +564,15 @@ class SplitPretrain(MaskedBackbone):
         return res
 
     @staticmethod
-    def _donor_shift(a, b, t):
+    def _donor_shift(a, b, t, nx=1):
         """a, b [B, C, N, F] the same windows in two styles, t [B, C, N] their visible real tokens -> (mean squared change a -> b, mean squared distance to
         the next window of the batch at the same token), per feature over its batch variance. Ratio 0: the style is gone; 1: a new style
         moves the representation as far as another window does."""
-        a, b = a.float(), b.float(); u = t & t.roll(1, 0)
+        a, b = a.float(), b.float(); u = t & t.roll(nx, 0)
         if int(u.sum()) < 2:
             return 0.0, 0.0
         v = a[u].var(0).clamp_min(1e-12)
-        return float((((a - b)[u]) ** 2 / v).mean()), float((((a - a.roll(1, 0))[u]) ** 2 / v).mean())
+        return float((((a - b)[u]) ** 2 / v).mean()), float((((a - a.roll(nx, 0))[u]) ** 2 / v).mean())
 
     def _isw_place(self, h):
         """v19: keep h [B, C, N, D] at an ISW place for the loss; the forward is not changed (the smoke run with RobustNet's instance standardisation
@@ -565,30 +613,57 @@ class SplitPretrain(MaskedBackbone):
                 losses.append((Ra.abs()[sel].sum() + Rb.abs()[sel].sum()) / (2 * sel.sum()).clamp_min(1)); shares.append(float(m[pair].float().mean()) if pair.any() else 0.0)
             return torch.stack(losses).mean(), sum(shares) / max(len(shares), 1)
 
+    corr_balanced = False   # style.corr_balanced (card 2026-12-25-split-v22b-30s)
+
     @staticmethod
-    def _corr_shift(a, b, t, min_tokens=3):
+    def _balance(a, b, tf, ridge=1e-3):
+        """v22b: both views' z with what all electrodes share at a token taken out and every direction of the features at equal power (whitened by both views' pooled covariance), so one large
+        signal cannot set the electrode correlation (v22's collapse). The gradient goes through the whitening: a pure rescaling or mixing of the features changes nothing."""
+        w = tf[..., None].double(); out = []
+        for z in (a, b):
+            c = z.double(); c = (c - (c * w).sum(1, keepdim=True) / w.sum(1, keepdim=True).clamp_min(1)) * w; out.append((c - (c * w).sum(2, keepdim=True) / w.sum(2, keepdim=True).clamp_min(1)) * w)   # the electrodes' mean first: exact where electrodes show different tokens
+        S = sum(torch.einsum('bcnd,bcne->de', c, c) for c in out) / (2 * w.sum()).clamp_min(1); D = S.shape[0]
+        L = torch.linalg.cholesky(S + (ridge * torch.diagonal(S).mean() + 1e-12) * torch.eye(D, device=S.device, dtype=S.dtype))
+        return [torch.linalg.solve_triangular(L, c.flatten(0, 2).T, upper=False).T.reshape(c.shape).float() for c in out]
+
+    @staticmethod
+    def _corr_shift(a, b, t, min_tokens=3, balanced=False, nx=1):
         """v18 (card 2026-12-22-split-v18-consistency): a, b [B, C, N, D] the same windows in two styles, t [B, C, N] their visible real tokens. R = the
         window's electrode correlation of z (time mean removed, pooled over the tokens both electrodes show and the features). -> (mean squared
         change of R between the styles, its mean squared distance to the next window of the batch, detached), with gradient in the first."""
         with torch.autocast(device_type='cuda', enabled=False):
             tf = t.float(); n = torch.einsum('bcn,ben->bce', tf, tf); corr = lambda z: SplitPretrain._elec_corr(z, tf)
-            C = t.shape[1]; ok = (n >= min_tokens) & torch.ones(C, C, dtype=torch.bool, device=t.device).triu(1); nxt = ok & ok.roll(1, 0)
+            C = t.shape[1]; ok = (n >= min_tokens) & torch.ones(C, C, dtype=torch.bool, device=t.device).triu(1); nxt = ok & ok.roll(nx, 0)
             if len(t) < 2 or not nxt.any():
                 return a.new_zeros(()).float(), a.new_zeros(()).float()
+            if balanced: a, b = SplitPretrain._balance(a, b, tf)
             Ra, Rb = corr(a), corr(b); Rd = Ra.detach()
-            return ((Ra - Rb)[ok] ** 2).mean(), ((Rd - Rd.roll(1, 0))[nxt] ** 2).mean().clamp_min(1e-4)
+            return ((Ra - Rb)[ok] ** 2).mean(), ((Rd - Rd.roll(nx, 0))[nxt] ** 2).mean().clamp_min(1e-4)
+
+    @staticmethod
+    def _wide_shift(a, b, t, nx=1):
+        """v25 (card 2026-12-25-split-v25-vector-only): what _corr_shift does not see. a, b [B, C, N, D] the same windows in two styles, t [B, C, N] their visible real tokens. Per window: every feature's time average, its log power, and
+        the links between the features. -> per part (mean squared change between the styles, mean squared distance to the next window of the batch, detached), with gradient in the first."""
+        with torch.autocast(device_type='cuda', enabled=False):
+            w = t.float()[..., None]; n = w.sum((1, 2)).clamp_min(1); out = []
+            for z in (a, b):
+                z = z.float(); m = (z * w).sum((1, 2)) / n; c = (z - (z * w).sum(2, keepdim=True) / w.sum(2, keepdim=True).clamp_min(1)) * w; K = torch.einsum('bcnd,bcne->bde', c, c) / n[..., None]; p = torch.diagonal(K, dim1=1, dim2=2).clamp_min(1e-9)
+                i, j = torch.triu_indices(K.shape[1], K.shape[1], 1, device=z.device); out.append({'average': m, 'strength': p.log(), 'links': (K / (p[:, :, None] * p[:, None]).sqrt())[:, i, j]})
+            return {k: (((out[0][k] - out[1][k]) ** 2).mean(), ((out[0][k].detach() - out[0][k].detach().roll(nx, 0)) ** 2).mean().clamp_min(1e-6)) for k in out[0]}
+
+    def _cross(self): return (self.adasn.cross,) if self.decoder == 'adasn' else ()   # v24: the cleaning's goal also asks for no twist
 
     def _paint(self, z, s_ch, S, live, R=None):
         """D(s) z: the linear head's window through maps made from the original recording's statistics only; linear in z. R: v21b, the original
         recording's rotation on the visible electrodes, undone first."""
         with torch.autocast(device_type='cuda', enabled=False):
-            W, lh, logs = self.paint.maps(S, live)
-            lh = (lh + self.s_gain(s_ch.float()) * live[..., None]).clamp(-BandMap.H_MAX, BandMap.H_MAX)
+            W, lh, logs = self.paint.maps(s_ch.float() if self.decoder == 'style' else S, live)
+            lh = lh if self.decoder == 'style' else (lh + self.s_gain(s_ch.float()) * live[..., None]).clamp(-BandMap.H_MAX, BandMap.H_MAX)
             y = overlap_add_patches(F.linear(z.float(), self.head.weight.float(), self.head.bias.float()), self.patch_stride) * live[..., None]
             y = y if R is None else R.mT @ y
             return (self.paint.apply(y, W, lh) * live[..., None]).unfold(-1, self.patch_len, self.patch_stride), logs
 
-    def _forward_swap(self, x, coords, time_idx, mp, vc, valid_channels, xs_logp, xs_coh, xs_keep, xs_S, xs_in_S, x_in2=None, xs_in2_S=None, xs_D=None, xs_in_D=None, xs_in2_D=None, slots=None):
+    def _forward_swap(self, x, coords, time_idx, mp, vc, valid_channels, xs_logp, xs_coh, xs_keep, xs_S, xs_in_S, x_in2=None, xs_in2_S=None, xs_D=None, xs_in_D=None, xs_in2_D=None, slots=None, xs_rec=None):
         """v17: x the (donor-style) input, xs_in_S its own cross-spectrum -> removal step -> encoder -> z; the original's statistics (xs_*) -> s and
         the decoder. The encoder never gets the original's statistics; the decoder is not told the donor."""
         B, C, N, L = x.shape; has_S = xs_S is not None
@@ -600,15 +675,25 @@ class SplitPretrain(MaskedBackbone):
         xa, rl = self.removal(x, xs_in_S, vc, mp, self.patch_stride, xs_in_D, slots)
         R = None
         if self.removal.rotate:                                             # v21b: the original's own rotation, for the decoder
-            with torch.no_grad(), torch.autocast(device_type='cuda', enabled=False):
+            with torch.set_grad_enabled(torch.is_grad_enabled() and self.removal.rot_learned), torch.autocast(device_type='cuda', enabled=False):   # v21g: the learned rotation gets the decoder's gradient too
                 R = self.removal.frame(xs_S, self.removal.live(x, vc, mp, self.patch_stride), xs_D, slots)[1]
         isw = bool(self.isw_at) and x_in2 is not None and B > 1; self._isw_buf = [] if isw else None
-        z, lb = self.stage_features(xa, coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels)
-        fa, self._isw_buf = self._isw_buf, None
-        s_ch, s_glob = self.style_enc(xs_logp.float(), xs_coh.float(), xs_keep, coords, vc); pl = {}
+        own = (lambda S_: {'S': S_, **({} if self.hidden_adasn is None else {'rec': xs_rec})}) if self.adasn is not None else (lambda S_: {}); clean = []
+        nx = 1 if xs_rec is None or bool((xs_rec == xs_rec[0]).all()) else int((xs_rec == xs_rec[0]).sum()) if self.hidden_adasn is not None else 1      # v26: a batch holds several windows per recording, the next recording is this many windows on
+        z, lb = self.stage_features(xa, coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels, **own(xs_in_S))
+        fa, self._isw_buf = self._isw_buf, None; ha = getattr(self, 'hidden_out', None)
+        if self.adasn is None:
+            s_ch, s_glob = self.style_enc(xs_logp.float(), xs_coh.float(), xs_keep, coords, vc)
+        else:
+            clean.append(self.adasn.white_loss(*self.adasn.last)); s_ch = self.adasn.style(self.style_enc, xs_S, vc, coords); s_glob = s_ch.sum(1) / vc.sum(1, keepdim=True).clamp_min(1)
+        pl = {}
+        if self.decoder == 'adasn':                                         # v24: the mirror of the embedding: z -> self.head -> frequency features -> the painting AdaSN with target_s -> patches
+            alive = vc & (torch.diagonal(xs_S[:, 1:-1], dim1=2, dim2=3).real.sum(1) > 0); P, back = self.paint.maps(self.adasn, s_ch, xs_S, alive, self.embed.proj.weight, self.colour_fs, coords)
 
         def decode(i, z=z):
-            if self.decoder == 'maps':
+            if self.decoder == 'adasn':
+                return self.paint.apply_to(F.linear(z.float(), self.head.weight.float(), self.head.bias.float()) * vc[:, :, None, None], P[i], back[i], self.synth, self.patch_stride) * vc[:, :, None, None], {'mix': float(P.detach().pow(2).sum((-1, -2)).mean().sqrt())}
+            if self.decoder in ('maps', 'style'):
                 return self._paint(z, s_ch[i], xs_S[i], vc, None if R is None else R[i])
             return self._decode(z, s_ch[i], s_glob[i], coords, vc, valid_channels)[1], {}
         same = torch.arange(B, device=x.device); recon, pl = decode(same)
@@ -619,13 +704,28 @@ class SplitPretrain(MaskedBackbone):
         t = vc[:, :, None] & (x.abs().amax(dim=(1, 3)) > 0)[:, None, :]; t = t if mp is None else t & ~mp       # visible real tokens
         if self.training and x_in2 is not None:                             # v18: the same window in a second style, decoded to the same target
             self._isw_buf = [] if isw else None
-            z2, res.ffn_lb_loss2 = self.stage_features(self.removal(x_in2, xs_in2_S, vc, mp, self.patch_stride, xs_in2_D, slots)[0], coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels)
+            z2, res.ffn_lb_loss2 = self.stage_features(self.removal(x_in2, xs_in2_S, vc, mp, self.patch_stride, xs_in2_D, slots)[0], coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels, **own(xs_in2_S))
+            if self.adasn is not None: clean.append(self.adasn.white_loss(*self.adasn.last))
             fb, self._isw_buf = self._isw_buf, None
             if isw:                                                         # v19: the style-sensitive electrode correlations pushed to 0
                 res.isw_loss, share = self._isw_loss(fa, fb, t); res.film_log['isw'], res.film_log['isw_style_share'] = float(res.isw_loss.detach()), share
             res.recon2, res.pair_same, res.inv = decode(same, z2)[0], True, 0.0
-            num, den = self._corr_shift(z, z2, t); res.corr_loss = num / den if den > 0 else num
+            if self.hidden_adasn is not None:                               # every layer's own goal: the two donor versions agree there, token by token
+                tw = t[..., None].float(); nt = tw.sum().clamp_min(1); ag = []
+                for a_, b_ in zip(ha, self.hidden_out): a_, b_ = a_.float(), b_.float(); mu_ = ((a_ * tw).sum((0, 1, 2)) / nt).detach(); ag.append((((a_ - b_) ** 2) * tw).sum() / (((a_.detach() - mu_) ** 2) * tw).sum().clamp_min(1e-9))
+                res.hidden_loss = torch.stack(ag).mean(); res.typical_loss = torch.stack(self.hidden_goal).mean(); res.film_log.update({'hidden': float(res.hidden_loss.detach()), 'typical': float(res.typical_loss.detach())})
+            num, den = self._corr_shift(z, z2, t, balanced=self.corr_balanced, nx=nx); res.corr_loss = num / den if den > 0 else num
             res.film_log['corr_shift_num'], res.film_log['corr_shift_den'] = float(num.detach()), float(den)
+            if B > 1:
+                wide = {k: n_ / d_ for k, (n_, d_) in self._wide_shift(z, z2, t, nx).items()}; res.wide_loss = sum(wide.values()) / len(wide); res.film_log.update({f'wide_{k}': float(v.detach()) for k, v in wide.items()})
+        if self.adasn is not None:                                          # the cleaning's own goal, in training also on a random cap: a subset of electrodes, positions moved by about 4 mm, 3-8 passes
+            if self.training and has_S and int(vc.sum(1).min()) >= 8:
+                r = torch.rand(vc.shape, device=x.device).masked_fill(~vc, 2.); k = torch.randint(8, int(vc.sum(1).min()) + 1, (1,)).item(); sub = r <= r.kthvalue(k, dim=1, keepdim=True).values
+                _, R, _, p = self.adasn.maps(self.style_enc, xs_S, sub, coords + .004 * torch.randn_like(coords.float()), self.embed.proj.weight, self.colour_fs, passes=torch.randint(3, 9, (1,)).item()); clean.append(self.adasn.white_loss(R, sub, p, *self._cross()))
+            res.clean_loss = torch.stack(clean).mean(); res.film_log['clean'] = float(clean[0].detach())
+            if self.decoder == 'adasn' and has_S:                           # v24: the painting's own goal next to the cleaning's: the target's recording cleaned and painted is itself; the cleaning weights get no gradient from it
+                with torch.no_grad(): Wt, _, gt, _ = self.adasn.maps(self.style_enc, xs_S, alive, coords, self.embed.proj.weight, self.colour_fs)
+                cyc = cycle_loss(Wt, gt, P, back, self.adasn, xs_S, alive, self.embed.proj.weight, self.colour_fs); res.clean_loss = res.clean_loss + cyc; res.film_log['cycle'] = float(cyc.detach())
         if not self.training and has_S:
             with torch.no_grad(), torch.autocast(device_type='cuda', enabled=False):
                 ev = torch.linalg.eigvalsh(torch.cov(z.double()[t].T)).clamp_min(0); p = ev / ev.sum().clamp_min(1e-12)
@@ -633,15 +733,15 @@ class SplitPretrain(MaskedBackbone):
             if B > 1 and x_in2 is not None:
                 with torch.no_grad():
                     self._isw_buf = [] if isw else None
-                    z2 = self.stage_features(self.removal(x_in2, xs_in2_S, vc, mp, self.patch_stride, xs_in2_D, slots)[0], coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels)[0]
+                    z2 = self.stage_features(self.removal(x_in2, xs_in2_S, vc, mp, self.patch_stride, xs_in2_D, slots)[0], coords, time_idx=time_idx, bool_masked_pos=mp, valid_channels=valid_channels, **own(xs_in2_S))[0]
                     fb, self._isw_buf = self._isw_buf, None
                     if isw:
                         q, share = self._isw_loss(fa, fb, t); res.film_log['isw'], res.film_log['isw_style_share'] = float(q), share
                     for n_, a, b in (('input', x, x_in2), ('z', z, z2), ('head', self.head(z), self.head(z2))):   # head: what the decoder reads
-                        num, den = self._donor_shift(a, b, t); res.film_log[f'donor_shift_{n_}_num'], res.film_log[f'donor_shift_{n_}_den'] = num, den
-                    num, den = self._corr_shift(z, z2, t); res.film_log['corr_shift_num'], res.film_log['corr_shift_den'] = float(num), float(den)
+                        num, den = self._donor_shift(a, b, t, nx); res.film_log[f'donor_shift_{n_}_num'], res.film_log[f'donor_shift_{n_}_den'] = num, den
+                    num, den = self._corr_shift(z, z2, t, balanced=self.corr_balanced, nx=nx); res.film_log['corr_shift_num'], res.film_log['corr_shift_den'] = float(num), float(den); res.film_log.update({f'wide_{k}': float(n_ / d_) for k, (n_, d_) in self._wide_shift(z, z2, t, nx).items()})
             if B > 1:                                                       # swap test: each window decoded with the next window's recording
-                perm = torch.roll(same, 1); res.swap_ok = (s_glob - s_glob[perm]).abs().amax(1) > 1e-6
+                perm = torch.roll(same, nx); res.swap_ok = (s_glob - s_glob[perm]).abs().amax(1) > 1e-6
                 with torch.no_grad():
                     res.recon_swap = decode(perm)[0]
         return res
@@ -803,13 +903,13 @@ class SplitPretrain(MaskedBackbone):
 
     def forward(self, x, coords, time_idx=None, bool_masked_pos=None, valid_channels=None, style=None, style_corr=None,
                 refs=None, ref_valid=None, ref_keep=None, xs_logp=None, xs_coh=None, xs_keep=None, x2=None, xs2_logp=None, xs2_coh=None,
-                xs_S=None, xs2_S=None, x_raw=None, xs_in_S=None, x_in2=None, xs_in2_S=None, xs_D=None, xs_in_D=None, xs_in2_D=None, slots=None):
+                xs_S=None, xs2_S=None, x_raw=None, xs_in_S=None, x_in2=None, xs_in2_S=None, xs_D=None, xs_in_D=None, xs_in2_D=None, slots=None, xs_rec=None):
         B, C, N, L = x.shape
         vc = valid_channels if valid_channels is not None else torch.ones(B, C, dtype=torch.bool, device=x.device)
         if self.distill_teacher and x_raw is not None:
             return self._forward_distill(x, x_raw, coords, valid_channels)
         if self.style_encoder == 'swap':
-            return self._forward_swap(x, coords, time_idx, bool_masked_pos, vc, valid_channels, xs_logp, xs_coh, xs_keep, xs_S, xs_in_S, x_in2, xs_in2_S, xs_D, xs_in_D, xs_in2_D, slots)
+            return self._forward_swap(x, coords, time_idx, bool_masked_pos, vc, valid_channels, xs_logp, xs_coh, xs_keep, xs_S, xs_in_S, x_in2, xs_in2_S, xs_D, xs_in_D, xs_in2_D, slots, xs_rec)
         if self.decoder == 'colour':
             return self._forward_colour(x, coords, time_idx, bool_masked_pos, vc, valid_channels, xs_S)
         if self.style_encoder in ('xspec_film', 'xspec_dec', 'xspec_align'):   # xspec_dec (D3, card 2026-12-16-split-content-style-rethink): the same path without FiLMs in the FM
@@ -914,7 +1014,7 @@ def build_model(bp, num_channels):
     _check_removed(bp)
     moe, sb, st = bp.get('moe_ffn', {}), bp.get('tune_bank', {}), bp.get('style', {})
     return SplitPretrain(
-        d_style=st.get('d', 64), d_s=st.get('d_s', 32), style_heads=st.get('heads', 4), style_depth=st.get('depth', 2), decoder=st.get('decoder', 'linear'), n_style=st.get('n_style', N_STYLE), style_encoder=st.get('encoder', 'network'), bottleneck_sources=st.get('bottleneck_sources', 0), colour_fs=st.get('colour_fs', 200), distill_teacher=bp.get('distill_teacher'), distill_layers=bp.get('distill_layers', 'final'), isw_at=st.get('isw_at', ()), removal_shrink=st.get('removal_shrink', 0.05), finish=st.get('finish'), rotate=st.get('rotate', False), finish_shrink=st.get('finish_shrink', 0.001), removal_fixed=st.get('removal_fixed', False), removal_blend=st.get('removal_blend'), norm_warmup=st.get('norm_warmup_epochs', 0), norm_ramp=st.get('norm_ramp_epochs', 0),   # 46 for v8 (preprocess_params.style_cmn)
+        d_style=st.get('d', 64), d_s=st.get('d_s', 32), style_heads=st.get('heads', 4), style_depth=st.get('depth', 2), decoder=st.get('decoder', 'linear'), n_style=st.get('n_style', N_STYLE), style_encoder=st.get('encoder', 'network'), bottleneck_sources=st.get('bottleneck_sources', 0), colour_fs=st.get('colour_fs', 200), distill_teacher=bp.get('distill_teacher'), distill_layers=bp.get('distill_layers', 'final'), isw_at=st.get('isw_at', ()), removal_shrink=st.get('removal_shrink', 0.05), finish=st.get('finish'), rotate=st.get('rotate', False), finish_shrink=st.get('finish_shrink', 0.001), removal_fixed=st.get('removal_fixed', False), removal_blend=st.get('removal_blend'), corr_balanced=st.get('corr_balanced', False), adasn_passes=st.get('adasn_passes', 0), adasn_from=st.get('adasn_from', 'links'), block_adasn=st.get('block_adasn', False), input_adasn=st.get('input_adasn', True), hidden_adasn=st.get('hidden_adasn', False), table_layers=st.get('table_layers', 6), d_branch=st.get('d_branch', 128), norm_warmup=st.get('norm_warmup_epochs', 0), norm_ramp=st.get('norm_ramp_epochs', 0),   # 46 for v8 (preprocess_params.style_cmn)
         embed_dim=bp.get('embed_dim', 100), enc_depth=bp.get('enc_depth', 12), mlp_ratio=moe.get('mlp_ratio', 4.0), patch_len=bp.get('patch_len', 20),
         spatial_heads=bp.get('spatial_heads', 8), dropout=bp.get('dropout', 0.0), num_channels=num_channels,
         spatial_embedding=bp.get('spatial_embedding', True), n_tunes=sb.get('n_tunes', 16), tune_hidden_width=sb.get('hidden_width', 16),
@@ -971,8 +1071,13 @@ class SplitTrainer(MaskedTrainer):
         if getattr(out, 'film_log', None) is not None:
             terms = dict(out.film_log)
             if pair:
+                w_corr = float(hparams.get('corr_weight', 0.0)) * min(1.0, model.progress / max(float(hparams.get('corr_ramp', 0)), 1e-9))   # corr_ramp (v22): from 0 to full over this many epochs
+                w_hid = float(hparams.get('hidden_weight', 0.0)) * min(1.0, model.progress / max(float(hparams.get('corr_ramp', 0)), 1e-9))   # v26: the same ramp
+                w_wide = float(hparams.get('wide_weight', 0.0)) * min(1.0, model.progress / max(float(hparams.get('corr_ramp', 0)), 1e-9))   # v25: the same ramp
+                if hparams.get('corr_ramp'): terms['corr_w'] = w_corr
                 res = ((res[0] + l2[0]) / 2 + float(hparams.get('inv_weight', 0.0)) * out.inv
-                       + float(hparams.get('corr_weight', 0.0)) * getattr(out, 'corr_loss', 0.0)
+                       + w_corr * getattr(out, 'corr_loss', 0.0) + w_wide * getattr(out, 'wide_loss', 0.0) + w_hid * getattr(out, 'hidden_loss', 0.0) + .1 * getattr(out, 'typical_loss', 0.0)
+                       + float(hparams.get('clean_weight', 0.0)) * getattr(out, 'clean_loss', 0.0)
                        + float(hparams.get('isw_weight', 0.0)) * getattr(out, 'isw_loss', 0.0)
                        + float(hparams.get('var_weight', 0.0)) * getattr(out, 'var_hinge', 0.0)
                        + float(hparams.get('cov_weight', 0.0)) * getattr(out, 'cov_hinge', 0.0)
@@ -1150,22 +1255,28 @@ def _selfcheck():
     _selfcheck_distill(bp, x, coords, valid, mp, st, sc)
     # v17: both decoders train; with 'maps' the reconstruction is linear in z and the style network and both maps get a gradient
     A_ = torch.randn(B, 96, C, C + 1, dtype=torch.complex64); Sc = A_ @ A_.mH; lp_, ch_ = torch.randn(B, C, 96), torch.randn(B, 8, C, C)
-    for dec in ('linear', 'maps'):
+    for dec in ('linear', 'maps', 'style'):
         torch.manual_seed(0); mv = build_model({**bp, 'style': {**bp['style'], 'encoder': 'swap', 'decoder': dec}}, 6); mv.enter_masked_phase(freeze_tunes=False); mv.train()
         kw = dict(bool_masked_pos=mp, valid_channels=valid, xs_logp=lp_, xs_coh=ch_, xs_keep=valid, xs_S=Sc, xs_in_S=Sc.roll(1, 0)); out = mv(x, coords, **kw)
         tot = SplitTrainer().compute_loss(mv, x, out, mp, unmasked_weight=1.0, ffn_lb_weight=0.0)[0]; tot.backward()
         assert out.recon.shape == x.shape and torch.isfinite(tot) and mv.removal.g[-1].weight.grad.abs().sum() > 0
-        assert dec == 'linear' or (mv.paint.g[-1].weight.grad.abs().sum() > 0 and mv.s_gain.weight.grad.abs().sum() > 0 and not hasattr(mv, 'mixer'))
+        assert dec != 'style' or (mv.paint.A.grad.abs().sum() > 0 and mv.paint.gain.weight.grad.abs().sum() > 0 and not hasattr(mv, 'mixer') and not hasattr(mv, 's_gain'))
+        assert dec != 'maps' or (mv.paint.g[-1].weight.grad.abs().sum() > 0 and mv.s_gain.weight.grad.abs().sum() > 0 and not hasattr(mv, 'mixer'))
         mv.eval(); out = mv(x, coords, **kw, x_in2=x, xs_in2_S=Sc.roll(1, 0)); assert bool(out.swap_ok.all()) and out.recon_swap.shape == x.shape
         assert out.film_log['donor_shift_z_num'] < 1e-6 < out.film_log['donor_shift_z_den']                 # the same view twice: no shift
         assert mv(x, coords, **kw, x_in2=x.roll(1, 2), xs_in2_S=Sc).film_log['donor_shift_z_num'] > 1e-3
         # v18: two styles of a window. The correlation term is 0 for equal views and blind to z's scale, reaches the removal step alone, and at weight 0 the loss is the mean of both views' losses
         za, zb, tk = torch.randn(B, C, N, 32), torch.randn(B, C, N, 32), valid[:, :, None] & ~mp; q0, d0 = mv._corr_shift(za, zb, tk, 1); q1, d1 = mv._corr_shift(3 * za, 5 * zb, tk, 1)
         assert float(mv._corr_shift(za, za, tk, 1)[0]) < 1e-10 < float(q0) and torch.allclose(q0, q1) and torch.allclose(d0, d1)
+        big = 100 * torch.randn(B, 1, N, 1) * torch.randn(32); Q_ = torch.diag((0.5 * torch.randn(32)).exp()); bs = lambda p_, q_: mv._corr_shift(p_, q_, tk, 1, balanced=True); n0, m0_ = bs(za, zb)   # v22b: v22's shortcut (one large signal on every electrode) lowers the plain shift, not the balanced one; hidden tokens play no part
+        r_ = lambda t_: float(t_[0] / t_[1]); assert r_(mv._corr_shift(za + big, zb + big, tk, 1)) < 0.2 * r_((q0, d0)) and abs(r_(bs(za + big, zb + big)) / r_((n0, m0_)) - 1) < 0.15 and torch.allclose(bs(za @ Q_, zb @ Q_)[0], n0, rtol=0.1) and float(bs(za, za)[0]) < 1e-10
+        zi = torch.where(tk[..., None], za, torch.randn_like(za)); assert torch.allclose(bs(zi, zb)[0], n0, rtol=1e-4)
         zh = torch.where(tk[..., None], za, torch.randn_like(za)); assert torch.allclose(mv._corr_shift(zh, zb, tk, 1)[0], q0)          # masked and padded tokens play no part
         L_ = lambda o, **h: SplitTrainer().compute_loss(mv, x, o, mp, unmasked_weight=1.0, ffn_lb_weight=0.0, **h)[0]; one = lambda x_, S_: L_(mv(x_, coords, **{**kw, 'xs_in_S': S_}))
         mv.train(); [setattr(m_, 'p', 0.0) for m_ in mv.modules() if isinstance(m_, nn.Dropout)]; x2_ = x.roll(1, 2); o2_ = mv(x, coords, **kw, x_in2=x2_, xs_in2_S=Sc)
         assert torch.allclose(L_(o2_, corr_weight=0.0), (one(x, kw['xs_in_S']) + one(x2_, Sc)) / 2, rtol=1e-3) and torch.allclose(L_(o2_, corr_weight=2.0) - L_(o2_), 2 * o2_.corr_loss, rtol=1e-3)
+        for p_, w_ in ((0.0, 0.0), (5.0, 0.5), (10.0, 1.0), (25.0, 1.0)):   # v22: the correlation term's weight rises linearly over corr_ramp epochs, then stays
+            mv.set_progress(p_); assert torch.allclose(L_(o2_, corr_weight=2.0, corr_ramp=10) - L_(o2_), 2 * w_ * o2_.corr_loss, rtol=1e-3, atol=1e-6) and torch.equal(L_(o2_, corr_weight=2.0), L_(o2_, corr_weight=2.0, corr_ramp=0))
         mv.zero_grad(); o2_.corr_loss.backward(); assert float(o2_.corr_loss.detach()) > 0 and mv.removal.g[-1].weight.grad.abs().sum() > 0 and mv.head.weight.grad is None
         if dec == 'maps':   # v19: ISW places and loss; the loss is 0 for equal views, blind to scale, ignores hidden and padded tokens, reaches the encoder and the removal step
             torch.manual_seed(0); mi = build_model({**bp, 'style': {**bp['style'], 'encoder': 'swap', 'decoder': 'maps', 'isw_at': [-1, 0]}}, 6); mi.enter_masked_phase(freeze_tunes=False); mi.train()
@@ -1183,6 +1294,83 @@ def _selfcheck():
             for p in (*mv.paint.parameters(), *mv.s_gain.parameters()): nn.init.normal_(p, std=0.1)
             z1, z2, s_ = torch.randn(B, C, N, 32), torch.randn(B, C, N, 32), torch.randn(B, C, 8); f_ = lambda q: mv._paint(q, s_, Sc, valid)[0]; o_ = f_(torch.zeros_like(z1))
             assert torch.allclose(f_(2 * z1 - z2) - o_, 2 * (f_(z1) - o_) - (f_(z2) - o_), atol=1e-3)
+        if dec == 'style':   # v22: linear in z, S(f) reaches the output through s alone, and with the removal step at the identity the encoder's input does not depend on any S(f)
+            for p in mv.paint.parameters(): nn.init.normal_(p, std=0.1)
+            z1, z2, s_ = torch.randn(B, C, N, 32), torch.randn(B, C, N, 32), torch.randn(B, C, 8); f_ = lambda q, S_=Sc: mv._paint(q, s_, S_, valid)[0]; o_ = f_(torch.zeros_like(z1))
+            assert torch.allclose(f_(2 * z1 - z2) - o_, 2 * (f_(z1) - o_) - (f_(z2) - o_), atol=1e-3) and torch.equal(f_(z1), f_(z1, Sc.roll(1, 0)))
+
+
+def _selfcheck_adasn():
+    """v23: the encoder reads only the input's own S(f) and refuses to run without it; hidden patches change nothing; the branch is shared; every new part gets a gradient; the cleaning's own goal is added once."""
+    torch.manual_seed(0); B, C, N, L = 3, 10, 7, 100; bp = {'embed_dim': 100, 'patch_len': L, 'patch_stride': 50, 'enc_depth': 1, 'spatial_heads': 5, 'moe_ffn': {}, 'tune_bank': {'n_tunes': 4, 'hidden_width': 4}, 'style': {'encoder': 'swap', 'decoder': 'style', 'd_s': 16, 'd_branch': 32, 'depth': 1, 'adasn_passes': 3, 'corr_balanced': True}}
+    m = build_model(bp, C); m.enter_masked_phase(freeze_tunes=False); m.enable_spatial() if hasattr(m, 'enable_spatial') else None; [nn.init.normal_(q, std=.1) for q in (m.adasn.A, m.adasn.U, m.paint.A)]
+    x = torch.randn(B, C, 400).unfold(-1, L, 50); co = torch.randn(B, C, 3) * .05; vc = torch.ones(B, C, dtype=torch.bool); mp = torch.zeros(B, C, N, dtype=torch.bool); mp[0, 2] = True; mp[1, 1, 3:6] = True; A = torch.randn(B, 96, C, C + 2, dtype=torch.complex64); S = A @ A.mH
+    kw = dict(bool_masked_pos=mp, valid_channels=vc, xs_logp=torch.zeros(B, C, 96), xs_coh=torch.zeros(B, 8, C, C), xs_keep=vc, xs_S=S, xs_in_S=S.roll(1, 0)); m.eval(); f = lambda x_=x, **k: m(x_, co, **{**kw, **k})
+    z = lambda S_, x_=x: m.stage_features(x_, co, bool_masked_pos=mp, valid_channels=vc, S=S_)[0]; assert not torch.allclose(z(S), z(S.roll(1, 0)), atol=1e-3)
+    w, vis = visible_window(x, mp, 50); x2 = torch.where(vis, w, torch.randn_like(w)).unfold(-1, L, 50); assert torch.allclose(f().recon, f(x2).recon, atol=1e-4)
+    try: m.stage_features(x, co, bool_masked_pos=mp, valid_channels=vc); raise SystemExit('ran without S(f)')
+    except ValueError: pass
+    m.train(); o = m(x, co, **kw, x_in2=x.roll(1, 2), xs_in2_S=S); L_ = lambda **h: SplitTrainer().compute_loss(m, x, o, mp, unmasked_weight=1.0, ffn_lb_weight=0.0, **h)[0]; assert torch.allclose(L_(clean_weight=.5) - L_(), .5 * o.clean_loss, rtol=1e-3)
+    L_(clean_weight=.1, corr_weight=.1).backward(); assert all(q.grad is not None and torch.isfinite(q.grad).all() and q.grad.abs().sum() > 0 for q in (m.adasn.A, m.adasn.U, m.adasn.level, m.adasn.g_own, m.style_enc.out.weight, m.paint.A, m.embed.after.weight)) and m.embed.proj.weight.grad is None; m.eval(); assert bool(f(x_in2=x, xs_in2_S=S.roll(1, 0)).swap_ok.all()); print('v23 selfcheck ok')
+
+
+def _selfcheck_vector():
+    """v25: only the style network reads S(f). With the vectors held fixed another S(f) changes nothing; the blocks' AdaSN does nothing at the start and reads donor_s after; the target never reaches the encoder; the decoder is linear
+    in z; padded electrodes stay out; every part gets a gradient."""
+    torch.manual_seed(0); B, C, N, L = 3, 10, 7, 100; st = {'encoder': 'swap', 'decoder': 'adasn', 'd_s': 792, 'd_branch': 32, 'depth': 2, 'adasn_passes': 1, 'corr_balanced': True, 'adasn_from': 'vector'}; bp = {'embed_dim': 100, 'patch_len': L, 'patch_stride': 50, 'enc_depth': 2, 'spatial_heads': 5, 'moe_ffn': {}, 'tune_bank': {'n_tunes': 4, 'hidden_width': 4}, 'style': {**st, 'block_adasn': True}}
+    m = build_model(bp, C); m.enter_masked_phase(freeze_tunes=False); plain = build_model({**bp, 'style': st}, C); plain.enter_masked_phase(freeze_tunes=False); assert plain.block_adasn is None; plain.load_state_dict({k: v for k, v in m.state_dict().items() if not k.startswith('block_adasn')}); m.eval(); plain.eval()
+    x = torch.randn(B, C, 400).unfold(-1, L, 50); co = torch.randn(B, C, 3) * .05; vc = torch.ones(B, C, dtype=torch.bool); vc[2, 8:] = False; x = x * vc[:, :, None, None]; mp = torch.zeros(B, C, N, dtype=torch.bool); mp[0, 2] = True; A = torch.randn(B, 96, C, C + 2, dtype=torch.complex64); S = (A @ A.mH) * (vc[:, None, :, None] & vc[:, None, None])
+    kw = dict(bool_masked_pos=mp, valid_channels=vc, xs_logp=torch.zeros(B, C, 96), xs_coh=torch.zeros(B, 8, C, C), xs_keep=vc, xs_S=S, xs_in_S=S.flip(1)); same = lambda a, b: torch.allclose(a, b, atol=1e-5); assert same(m(x, co, **kw).recon, plain(x, co, **kw).recon)
+    [nn.init.normal_(q, std=.05) for n_, q in m.named_parameters() if n_.startswith(('adasn.mix.gain', 'paint.mix.gain', 'block_adasn.A', 'block_adasn.gain', 'block_adasn.use'))]; [nn.init.normal_(q[2].weight, std=.01) for q in m.style_enc.layers]
+    z = lambda S_: m.stage_features(x, co, bool_masked_pos=mp, valid_channels=vc, S=S_)[0]; w = m.embed.proj.weight; assert not same(z(S), z(S.flip(1)))
+    s = m.adasn.style(m.style_enc, S, vc, co); assert s[2, 8:].abs().max() == 0; P, g = m.paint.maps(m.adasn, s, S, vc, w, 200, co); P2, g2 = m.paint.maps(m.adasn, s, None, vc, w, 200, co); assert torch.equal(P, P2) and torch.equal(g, g2) and P[2, :, :8, 8:].abs().max() == 0 and P[2, :, 8:].abs().max() == 0
+    style, fixed = m.adasn.style, [s]; m.adasn.style = lambda *_: fixed[0]; assert same(z(S), z(S.flip(1))); W = m.adasn.maps(None, S, vc, co, w, 200)[0]; z1 = z(S); fixed[0] = s.roll(1, 1); assert not same(m.adasn.maps(None, S, vc, co, w, 200)[0], W) and not same(z(S), z1); m.adasn.style = style
+    h = torch.randn(B, C, N, 100); k = m.block_adasn; ds = (s, W); assert not same(k(0, h, ds, vc), k(0, h, (s.roll(1, 1), W), vc)) and not same(k(0, h, ds, vc), k(0, h, (s, W.roll(1, 1)), vc)) and not same(k(0, h, ds, vc), k(1, h, ds, vc))
+    u_, a_, g_ = (q.detach().clone() for q in (k.use, k.A, k.gain)); on = torch.zeros(7, 100); on[torch.arange(7).repeat_interleave(torch.tensor(m.adasn.sizes)), torch.arange(100)] = 1.; k.use.data[0], k.A.data[0], k.gain.data[0] = on, 0., 0.; y_ = k(0, h, ds, vc); assert same(y_[:2], m.adasn.apply_to(h, W)[:2]) and same(y_[2, 8:], h[2, 8:]); k.use.data, k.A.data, k.gain.data = u_, a_, g_      # every feature on its own group = the input AdaSN; a dead electrode stays
+    m.input_adasn = False; hid = x.clone(); hid[0, 2] = 5 * torch.randn_like(hid[0, 2]); zh = [m.stage_features(q, co, bool_masked_pos=mp, valid_channels=vc, S=S)[0] for q in (x, hid)]; assert same(*zh) and not same(zh[0], z(S.flip(1))); m.input_adasn = True      # blocks alone: they do read S(f)'s vector, and hidden patches do not leak
+    seen = []; base = m.stage_features; m.stage_features = lambda *q, **k: (lambda o: (seen.append(o[0]), o)[1])(base(*q, **k)); o1 = m(x, co, **kw); o2 = m(x, co, **{**kw, 'xs_S': S.roll(5, 1)}); assert torch.equal(seen[0], seen[1]) and not torch.allclose(o1.recon, o2.recon, atol=1e-4) and float(o1.recon[2, 8:].abs().max()) == 0; del m.stage_features
+    f = lambda q: m.paint.apply_to(F.linear(q, m.head.weight), P, g, m.synth, 50); a, b = torch.randn(2, B, C, N, 100); assert torch.allclose(f(a + 2 * b), f(a) + 2 * f(b), atol=1e-3 * float(f(b).detach().abs().max()))
+    m.train(); o = m(x, co, **kw, x_in2=x.roll(1, 2), xs_in2_S=S); SplitTrainer().compute_loss(m, x, o, mp, unmasked_weight=1.0, ffn_lb_weight=0.0, clean_weight=.1, corr_weight=.1)[0].backward()
+    dead = [n_ for n_, q in m.named_parameters() if 'bias.mlp.0' not in n_ and n_.startswith(('style_enc', 'adasn', 'paint', 'block_adasn', 'head', 'embed.after')) and (q.grad is None or not torch.isfinite(q.grad).all() or q.grad.abs().sum() == 0)]; assert not dead, dead      # bias.mlp.0: behind a layer that starts at zero, its gradient comes after the first step
+    a, b = torch.randn(2, B, C, N, 32); t = torch.rand(B, C, N) > .3; sh = SplitPretrain._wide_shift; q0 = sh(a, b, t); hid = torch.where(t[..., None], a, torch.randn_like(a)); assert all(float(v[0]) < 1e-9 for v in sh(a, a, t).values()) and all(torch.allclose(q0[k][0], v[0], rtol=1e-4) for k, v in sh(hid, b, t).items())      # the same z costs nothing, hidden tokens play no part
+    gone = {k: float(v[0]) for k, v in sh(a, a * torch.linspace(.5, 2, 32), t).items()}; assert gone['strength'] > .05 and gone['links'] < 1e-9; gone = {k: float(v[0]) for k, v in sh(a, a + torch.randn(32), t).items()}; assert gone['average'] > .05 and gone['strength'] < 1e-9      # each part sees its own change and not the others'
+    lw = lambda **k: SplitTrainer().compute_loss(m, x, o, mp, unmasked_weight=1.0, ffn_lb_weight=0.0, **k)[0]; o = m(x, co, **kw, x_in2=x.roll(1, 2), xs_in2_S=S); assert torch.allclose(lw(wide_weight=2.) - lw(), 2 * o.wide_loss, rtol=1e-3); m.zero_grad(); o.wide_loss.backward(); assert m.block_adasn.gain.grad.abs().sum() > 0
+    print('v25 selfcheck ok')
+
+
+def _selfcheck_hidden():
+    """v26: a hidden AdaSN whose layer already looks typical changes nothing; a recording's style put on the features is taken out; recordings in a batch do not touch each other and one window more or less changes nothing else than the
+    measurement; hidden and padded tokens are not measured; every part gets a gradient."""
+    from model.Split.adasn import HiddenAdaSN
+    torch.manual_seed(0); B, C, N, L = 8, 10, 7, 100; st = {'encoder': 'swap', 'decoder': 'adasn', 'd_s': 792, 'd_branch': 32, 'depth': 2, 'adasn_passes': 1, 'corr_balanced': True, 'adasn_from': 'vector', 'hidden_adasn': True, 'input_adasn': False}; bp = {'embed_dim': 100, 'patch_len': L, 'patch_stride': 50, 'enc_depth': 2, 'spatial_heads': 5, 'moe_ffn': {}, 'tune_bank': {'n_tunes': 4, 'hidden_width': 4}, 'style': st}
+    m = build_model(bp, C); m.enter_masked_phase(freeze_tunes=False); same = lambda a, b, tol=1e-4: torch.allclose(a, b, atol=tol); rec = torch.tensor([5, 5, 5, 5, 9, 9, 9, 9]); co = (torch.randn(1, C, 3) * .05).expand(B, -1, -1); vc = torch.ones(B, C, dtype=torch.bool)
+    from model.Split.adasn import limited; q_ = torch.randn(3, 20, 20); q_ = (q_ + q_.mT) * torch.tensor([.01, 1., 100.])[:, None, None]; e_ = torch.linalg.eigvalsh(limited(q_, 30.).double()).abs().amax(-1); assert float(e_.max()) <= 2 * math.log(30) + 1e-3 and torch.allclose(limited(q_, 30.)[0], q_[0], rtol=1e-3); k = HiddenAdaSN(2, 20, 5).eval(); net = m.style_enc; h = torch.randn(B, C, 200, 20); t = torch.ones(B, C, 200, dtype=torch.bool); go = lambda h_, r_=rec, t_=t: k(0, h_, t_[:len(h_)], k.start(r_, co[:len(h_)], t_[:len(h_)].any(-1)), net)
+    c0 = h.reshape(-1, 20); k.mean[0] = c0.mean(0); k.links[0] = k._log(net, torch.cov(c0.T, correction=0)[None, None], torch.ones(1, 20, dtype=torch.bool), 1e-3)[0, 0]; y0 = go(h); assert float((y0 - h).norm() / h.norm()) < .12      # plain noise is typical here (typical links: none): only sampling error is taken out
+    Q = torch.linalg.qr(torch.randn(20, 20))[0]; M = (Q * torch.linspace(-.8, .8, 20).exp()) @ Q.T; E_ = torch.eye(C) + .5 * torch.ones(C, C) / C * 3; styled = h.clone(); styled[4:] = torch.einsum('ij,bjnd->bind', E_, h[4:] @ M) + 2.; y = go(styled); err = lambda q: float((q[4:] - h[4:]).norm() / h[4:].norm()); assert err(y) < .25 * err(styled) and same(y[:4], y0[:4])      # the second recording's style is gone, the first is untouched
+    k.take.data.zero_(); assert same(go(styled), styled); k.take.data.fill_(1.); assert same(go(styled[4:], None), y[4:])      # one recording alone = the same recording in a batch
+    t2 = t.clone(); t2[4, 3] = False; junk = styled.clone(); junk[4, 3] = 50.; a, b = go(styled, t_=t2), go(junk, t_=t2); keep = t2.clone(); keep[4] = False; assert same(a[keep], b[keep])      # what is hidden is not measured
+    x = torch.randn(B, C, 400).unfold(-1, L, 50); mp = torch.zeros(B, C, N, dtype=torch.bool); mp[0, 2] = True; A = torch.randn(2, 96, C, C + 2, dtype=torch.complex64); S = (A @ A.mH)[torch.tensor([0] * 4 + [1] * 4)]; kw = dict(bool_masked_pos=mp, valid_channels=vc, xs_logp=torch.zeros(B, C, 96), xs_coh=torch.zeros(B, 8, C, C), xs_keep=vc, xs_S=S, xs_in_S=S.flip(1), xs_rec=rec)
+    m.train(); o = m(x, co, **kw, x_in2=x.roll(1, 2), xs_in2_S=S); loss = lambda **q: SplitTrainer().compute_loss(m, x, o, mp, unmasked_weight=1.0, ffn_lb_weight=0.0, **q)[0]; assert torch.allclose(loss(hidden_weight=2.) - loss(), 2 * o.hidden_loss, rtol=1e-3) and int(m.hidden_adasn.seen[0]) == 2
+    loss(hidden_weight=1., clean_weight=.1).backward(); dead = [n_ for n_, q in m.named_parameters() if n_.startswith(('hidden_adasn', 'style_enc.layers')) and not n_.startswith('hidden_adasn.cap.') and n_.endswith(('take', '2.weight')) and (q.grad is None or not torch.isfinite(q.grad).all() or q.grad.abs().sum() == 0)]; assert not dead and m.hidden_adasn.cap.own.weight.grad.abs().sum() > 0, dead
+    m.eval(); o = m(x, co, **kw, x_in2=x.roll(1, 2), xs_in2_S=S); assert bool(o.swap_ok.all()) and torch.isfinite(o.recon).all(); f = lambda q: m.stage_features(q, co, bool_masked_pos=mp, valid_channels=vc, S=S, rec=rec)[0]; junk, far = x.clone(), x.clone(); junk[0, 2] = 9.; far[0, 2] = 900. * torch.randn_like(far[0, 2]); assert same(f(x), f(junk), 1e-3) and same(f(x), f(far), 1e-3)      # 1e-3: rounding in the projection, 1e-6, comes out about 100 times larger
+    print('v26 selfcheck ok')
+
+
+def _selfcheck_adasn_decoder():
+    """v24: the decoder is linear in z and takes its weights from the target's S(f) alone; the encoder never sees that S(f); cleaning and painting share the style branch and nothing else; padded electrodes stay out; every part gets a gradient."""
+    from model.Split.patches import fold_sum
+    torch.manual_seed(0); B, C, N, L = 3, 10, 7, 100; bp = {'embed_dim': 100, 'patch_len': L, 'patch_stride': 50, 'enc_depth': 1, 'spatial_heads': 5, 'moe_ffn': {}, 'tune_bank': {'n_tunes': 4, 'hidden_width': 4}, 'style': {'encoder': 'swap', 'decoder': 'adasn', 'd_s': 16, 'd_branch': 32, 'depth': 1, 'adasn_passes': 3, 'corr_balanced': True}}
+    m = build_model(bp, C); m.enter_masked_phase(freeze_tunes=False); [nn.init.normal_(q, std=.02) for q in (m.adasn.A, m.adasn.U, m.adasn.g_own, m.paint.A, m.paint.U)]; assert not hasattr(m, 'mixer')
+    x = torch.randn(B, C, 400).unfold(-1, L, 50); co = torch.randn(B, C, 3) * .05; vc = torch.ones(B, C, dtype=torch.bool); vc[2, 8:] = False; x = x * vc[:, :, None, None]; mp = torch.zeros(B, C, N, dtype=torch.bool); mp[0, 2] = True; A = torch.randn(B, 96, C, C + 2, dtype=torch.complex64); S = (A @ A.mH) * (vc[:, None, :, None] & vc[:, None, None])
+    kw = dict(bool_masked_pos=mp, valid_channels=vc, xs_logp=torch.zeros(B, C, 96), xs_coh=torch.zeros(B, 8, C, C), xs_keep=vc, xs_S=S, xs_in_S=S); w = m.embed.proj.weight
+    Pm, back = m.paint.maps(m.adasn, m.adasn.style(m.style_enc, S, vc, co), S, vc, w, 200); assert Pm[2, :, :8, 8:].abs().max() == 0 and Pm[2, :, 8:].abs().max() == 0
+    r = (m.embed.proj(x) @ m.synth).float(); r = fold_sum(r, 50) / fold_sum(torch.hann_window(L).expand(N, L), 50).clamp_min(.1); assert torch.allclose(r[..., 50:-50], fold_sum(x / 2, 50)[..., 50:-50], atol=1e-4)   # the fixed split and synthesis lose nothing inside the window
+    f = lambda q: m.paint.apply_to(F.linear(q, m.head.weight), Pm, back, m.synth, 50); a, b = torch.randn(2, B, C, N, 100); assert torch.allclose(f(a + 2 * b), f(a) + 2 * f(b), atol=1e-3 * float(f(b).abs().max()))
+    m.eval(); seen = []; h = m.head.register_forward_hook(lambda *_: None); base = m.stage_features; m.stage_features = lambda *q, **k: (lambda o: (seen.append(o[0]), o)[1])(base(*q, **k))
+    o1 = m(x, co, **kw); o2 = m(x, co, **{**kw, 'xs_S': S.flip(1)}); assert torch.equal(seen[0], seen[1]) and not torch.allclose(o1.recon, o2.recon, atol=1e-3) and float(o1.recon[2, 8:].abs().max()) == 0; del m.stage_features; h.remove()
+    m.train(); o = m(x, co, **kw, x_in2=x.roll(1, 2), xs_in2_S=S.flip(1)); SplitTrainer().compute_loss(m, x, o, mp, unmasked_weight=1.0, ffn_lb_weight=0.0, clean_weight=.1, corr_weight=.1)[0].backward()
+    assert all(q.grad is not None and torch.isfinite(q.grad).all() and q.grad.abs().sum() > 0 for q in (m.adasn.A, m.adasn.U, m.adasn.g_own, m.head.weight, m.style_enc.out.weight, m.embed.after.weight, m.paint.A, m.paint.U, m.paint.own))
+    m.zero_grad(); o = m(x, co, **kw); (o.recon ** 2).mean().backward(); m2 = [q.grad.abs().sum() > 0 for q in (m.paint.U, m.style_enc.out.weight)]; assert all(m2); print('v24 selfcheck ok')
 
 
 def _selfcheck_distill(bp, x, coords, valid, mp, st, sc):
@@ -1259,4 +1447,4 @@ def _selfcheck_align():
 
 
 if __name__ == '__main__':
-    _selfcheck(); _selfcheck_align(); print('Split selfcheck ok')
+    _selfcheck_adasn(); _selfcheck_adasn_decoder(); _selfcheck_vector(); _selfcheck_hidden(); _selfcheck(); _selfcheck_align(); print('Split selfcheck ok')

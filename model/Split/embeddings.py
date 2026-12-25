@@ -95,6 +95,8 @@ class SpatialTemporalEmbeddings(nn.Module):
         self.norm = nn.LayerNorm(dim)
         # No absolute time term: time enters temporal attention through FoPE (TSAEncoder).
         self.spatial_active = False
+        self.latent = None   # v25: an AdaSN on the projected patches, set like mix; it runs before the mask token and the position code come in
+        self.mix = None   # AdaSN (model/Split/adasn.py): set by SplitPretrain.stage_features for one forward, projected patches and the hidden ones -> mixed
         # mask_position (the time-hole test): a masked token also gets how far the nearest visible patch of its own channel is, to the left and to the right
         # (in patches, capped at MASK_DIST_CAP; the cap also stands for 'none'). Two zero-initialised tables, so it starts as the plain mask token. The mask token
         # alone says nothing about where in a hole a token sits: FoPE only rotates q and k.
@@ -120,6 +122,8 @@ class SpatialTemporalEmbeddings(nn.Module):
     def forward(self, x, coords=None, bool_masked_pos=None, mask_token=None):
         B, C, N, L = x.shape
         z = self.proj(x.reshape(B * C, N, L))  # [B*C, N, D]
+        if self.mix is not None:
+            z = self.after(self.mix(z.reshape(B, C, N, -1), bool_masked_pos).reshape(B * C, N, -1)); z = z if self.latent is None else self.latent(z.reshape(B, C, N, -1)).reshape(B * C, N, -1)   # after: the learned projection, on the mixed frequency features
         if bool_masked_pos is not None:
             # masked content -> mask_token BEFORE the position terms below (see MaskedBackbone)
             mt = mask_token.reshape(1, 1, -1).to(z.dtype)
